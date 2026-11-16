@@ -389,10 +389,6 @@ func doBuild(ctx *context.Context, ko config.Ko) error {
 		summary.Appendf("Pushed Docker image `%s`", dst)
 	}
 
-	if len(opts.imageRepos) == 1 {
-		return nil
-	}
-
 	dsts := secondaryDestinations(opts)
 	if len(dsts) == 0 {
 		return nil
