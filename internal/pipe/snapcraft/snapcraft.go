@@ -6,6 +6,7 @@ package snapcraft
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -208,14 +209,31 @@ func doRun(ctx *context.Context, snap config.Snapcraft) error {
 	if len(snap.IDs) > 0 {
 		filters = append(filters, artifact.ByIDs(snap.IDs...))
 	}
-	for _, binaries := range ctx.Artifacts.Filter(
+	groups := ctx.Artifacts.Filter(
 		artifact.And(filters...),
-	).GroupByPlatform() {
+	).GroupByPlatform()
+	names := map[string]string{}
+	for _, platform := range slices.Sorted(maps.Keys(groups)) {
+		binaries := groups[platform]
 		arch := snapArch(binaries[0])
 		if !isValidArch(arch) {
 			log.WithField("arch", arch).Warn("ignored unsupported arch")
 			continue
 		}
+		// variants that the name template does not tell apart would be
+		// built into the same folder, so only the first one is built.
+		name, err := tmpl.New(ctx).WithArtifact(binaries[0]).Apply(snap.NameTemplate)
+		if err != nil {
+			return err
+		}
+		if other, ok := names[name]; ok {
+			log.WithField("name", name).
+				WithField("platform", platform).
+				WithField("built", other).
+				Warn("ignored platform: name_template gives it the same name as another one")
+			continue
+		}
+		names[name] = platform
 		g.Go(func() error {
 			return create(ctx, snap, arch, binaries)
 		})
