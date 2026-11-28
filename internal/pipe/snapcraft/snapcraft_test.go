@@ -978,6 +978,30 @@ func TestRunPipeMultipleVariants(t *testing.T) {
 	}
 }
 
+func TestRunPipeSameNameForDifferentArchs(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+	fakeSnapcraft(t)
+	folder := t.TempDir()
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.Mkdir(dist, 0o755))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Dist:        dist,
+		Snapcrafts: []config.Snapcraft{
+			{
+				NameTemplate: "{{ .ProjectName }}_{{ .Version }}",
+				Summary:      "test summary",
+				Description:  "test description",
+			},
+		},
+	}, testctx.WithCurrentTag("v1.2.3"), testctx.WithVersion("1.2.3"))
+
+	ctx.Parallelism = 1
+
+	addBinaries(t, ctx, "foo", dist)
+	require.ErrorContains(t, Pipe{}.Run(ctx), "failed to copy binary")
+}
+
 func TestLinuxArch(t *testing.T) {
 	for key, want := range map[string]string{
 		// direct mapping via archToSnap
