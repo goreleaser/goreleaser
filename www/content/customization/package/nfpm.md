@@ -103,7 +103,10 @@ nfpms:
 
     # Packages it provides. (overridable)
     #
-    # Templates: allowed.
+    # Note that nFPM writes deb pre-release versions with a '~' ('1.0.0~rc1'),
+    # but '{{ .Version }}' has a '-' ('1.0.0-rc1').
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21" >}}
     provides:
       - bar
 
