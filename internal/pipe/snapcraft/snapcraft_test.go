@@ -851,8 +851,10 @@ func Test_isValidArch(t *testing.T) {
 		{"arm64", true},
 		{"armhf", true},
 		{"i386", true},
+		{"riscv64", true},
 		{"mips", false},
 		{"armel", false},
+		{"powerpc", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.arch, func(t *testing.T) {

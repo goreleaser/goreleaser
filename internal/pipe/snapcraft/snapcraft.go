@@ -224,8 +224,8 @@ func doRun(ctx *context.Context, snap config.Snapcraft) error {
 }
 
 func isValidArch(arch string) bool {
-	// https://snapcraft.io/docs/architectures
-	return slices.Contains([]string{"s390x", "ppc64el", "arm64", "armhf", "i386", "amd64"}, arch)
+	// https://ubuntu.com/docs/snapcraft/9/reference/platforms/
+	return slices.Contains([]string{"amd64", "arm64", "armhf", "i386", "ppc64el", "riscv64", "s390x"}, arch)
 }
 
 // Publish packages.
