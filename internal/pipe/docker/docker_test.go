@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gerrors"
+	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
@@ -93,6 +96,55 @@ func TestRunCommandEnvPrecedence(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRunCommandRedactsDebugArgs(t *testing.T) {
+	// The helpers finish their work before exit; keep race checks but skip the exit sleep.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
+
+	const secret = "synthetic-docker-v1-build-token"
+	const plain = "public-build-value"
+
+	t.Setenv("GO_WANT_DOCKER_COMMAND_HELPER", "1")
+	t.Setenv("DOCKER_ENV_HELPER_RECORD", "")
+
+	ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+		"API_TOKEN":   secret,
+		"PUBLIC_NAME": plain,
+	}))
+	args := []string{
+		"-test.run=TestDockerCommandHelper",
+		"--",
+		"--build-arg=TOKEN=" + secret,
+		"--build-arg=NAME=" + plain,
+	}
+
+	t.Run("without output", func(t *testing.T) {
+		var logs bytes.Buffer
+		previous := log.Log
+		log.Log = log.New(gio.Safe(&logs))
+		log.SetLevel(log.DebugLevel)
+		t.Cleanup(func() { log.Log = previous })
+
+		require.NoError(t, runCommand(ctx, t.TempDir(), os.Args[0], args...))
+		require.Contains(t, logs.String(), "TOKEN=$API_TOKEN")
+		require.Contains(t, logs.String(), "NAME="+plain)
+		require.NotContains(t, logs.String(), secret)
+	})
+
+	t.Run("with output", func(t *testing.T) {
+		var logs bytes.Buffer
+		previous := log.Log
+		log.Log = log.New(gio.Safe(&logs))
+		log.SetLevel(log.DebugLevel)
+		t.Cleanup(func() { log.Log = previous })
+
+		_, err := runCommandWithOutput(ctx, t.TempDir(), os.Args[0], args...)
+		require.NoError(t, err)
+		require.Contains(t, logs.String(), "TOKEN=$API_TOKEN")
+		require.Contains(t, logs.String(), "NAME="+plain)
+		require.NotContains(t, logs.String(), secret)
+	})
 }
 
 func TestDockerCommandHelper(_ *testing.T) {
