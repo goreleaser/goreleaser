@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.5 - multi languages, 8th anniversary edition
+description: "GoReleaser v2.5 celebrates eight years with initial multi-language build support for Rust and Zig."
 date: 2024-12-15
 slug: goreleaser-v2.5
 tags: [announcements]

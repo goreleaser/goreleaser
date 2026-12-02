@@ -1,5 +1,6 @@
 ---
 title: Use GoReleaser With Azure DevOps
+description: "Step-by-step guide to automating software releases with GoReleaser in Azure DevOps pipelines."
 date: 2022-02-20
 slug: azure-devops
 tags:

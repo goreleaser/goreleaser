@@ -1,5 +1,6 @@
 ---
 title: "DockerHub"
+description: "Update DockerHub repository short and full descriptions automatically on release with GoReleaser Pro."
 weight: 80
 ---
 

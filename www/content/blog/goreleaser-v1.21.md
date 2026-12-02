@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.21 - mostly bug fixes
+description: "GoReleaser v1.21 brings SemVer tag sorting in Pro, Docker 503 push retries, and stability bug fixes."
 date: 2023-09-22
 slug: goreleaser-v1.21
 tags:

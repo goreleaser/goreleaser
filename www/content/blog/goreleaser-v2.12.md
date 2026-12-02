@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.12
+description: "GoReleaser v2.12 introduces Docker v2, Docker image attestations, Makeself packaging, and Go 1.25 support."
 date: 2025-08-03
 slug: goreleaser-v2.12
 tags: [announcements]

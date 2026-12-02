@@ -1,5 +1,6 @@
 ---
 title: "Telegram"
+description: "Announce GoReleaser releases in a Telegram channel using a Telegram bot token."
 weight: 120
 ---
 

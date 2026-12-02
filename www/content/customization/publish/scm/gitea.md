@@ -1,5 +1,6 @@
 ---
 title: "Gitea"
+description: "Configure Gitea attachment types and release settings for publishing GoReleaser artifacts."
 weight: 30
 ---
 

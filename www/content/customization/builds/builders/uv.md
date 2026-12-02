@@ -1,5 +1,6 @@
 ---
 title: UV
+description: "Build Python wheel and sdist packages with uv build using GoReleaser's uv builder."
 weight: 70
 ---
 

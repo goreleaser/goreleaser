@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.10
+description: "GoReleaser v2.10 introduces Homebrew Casks support, an experimental MCP server, and many improvements."
 date: 2025-06-08
 slug: goreleaser-v2.10
 tags: [announcements]

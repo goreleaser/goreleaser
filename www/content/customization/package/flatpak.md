@@ -1,5 +1,6 @@
 ---
 title: "Flatpak Packages"
+description: "Create sandboxed Linux Flatpak bundles (.flatpak) for desktop applications with GoReleaser."
 linkTitle: Flatpak
 weight: 110
 ---

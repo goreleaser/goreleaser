@@ -1,5 +1,6 @@
 ---
 title: "Links"
+description: "Official GoReleaser links: GitHub repository, social channels, blog RSS, discussions, and community guidelines."
 weight: 9000
 ---
 

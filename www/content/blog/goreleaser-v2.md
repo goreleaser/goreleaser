@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2
+description: "GoReleaser v2 arrives with a cleaner configuration schema, removing deprecated v1 options for future growth."
 date: 2024-06-04
 slug: goreleaser-v2
 tags:

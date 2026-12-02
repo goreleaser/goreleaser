@@ -1,5 +1,6 @@
 ---
 title: "macOS Pkg"
+description: "Create macOS .pkg installer packages using pkgbuild with GoReleaser Pro."
 linkTitle: Pkg
 weight: 70
 ---

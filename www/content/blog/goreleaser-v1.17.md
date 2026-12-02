@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.17 — the late Easter release
+description: "GoReleaser v1.17 brings clearer Docker build error output, new features, and bug fixes."
 date: 2023-04-10
 slug: goreleaser-v1.17
 tags:

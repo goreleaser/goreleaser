@@ -1,5 +1,6 @@
 ---
 title: "Semantic Versioning"
+description: "How GoReleaser requires Semantic Versioning tags and why non-SemVer versioning schemes are not supported."
 weight: 20
 ---
 

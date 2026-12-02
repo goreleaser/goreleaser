@@ -1,5 +1,6 @@
 ---
 title: "Signing archives, installers, packages, and checksums"
+description: "Sign GoReleaser archives, packages, installers, and checksum files with GPG or custom signing tools."
 linkTitle: "Archives, installers, packages, and checksums"
 weight: 20
 ---

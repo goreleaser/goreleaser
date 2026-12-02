@@ -1,5 +1,6 @@
 ---
 title: "GoReleaser Pro"
+description: "GoReleaser Pro adds native macOS and Windows installers, signing and notarization, monorepo releases, nightlies, verification, and air-gapped licenses."
 breadcrumbs: false
 weight: 400
 sidebar:

@@ -1,5 +1,6 @@
 ---
 title: "Archive has different count of binaries for each platform"
+description: "Resolve the GoReleaser error when multiple builds target different platforms inside a single archive."
 weight: 100
 ---
 

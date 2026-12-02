@@ -1,5 +1,6 @@
 ---
 title: Building Go modules
+description: "Enable GoReleaser's gomod proxy to embed Go module version information for debug.BuildInfo and go version -m."
 weight: 60
 ---
 

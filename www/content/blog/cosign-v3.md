@@ -1,5 +1,6 @@
 ---
 title: Upgrading to Cosign v3
+description: "How to update your GoReleaser signing configuration for Cosign v3 and its streamlined --bundle workflow."
 date: 2025-11-05
 slug: cosign-v3
 tags:

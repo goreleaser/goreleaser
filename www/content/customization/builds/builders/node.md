@@ -1,5 +1,6 @@
 ---
 title: Node.js
+description: "Build Node.js Single Executable Application (SEA) binaries using GoReleaser's experimental Node.js builder."
 weight: 25
 ---
 

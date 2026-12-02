@@ -1,5 +1,6 @@
 ---
 title: "Travis CI"
+description: "Configure Travis CI to automatically run GoReleaser when new Git tags are pushed."
 weight: 110
 ---
 

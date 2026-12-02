@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.26 - The last v1, probably
+description: "GoReleaser v1.26 is the final v1 minor release before v2 removes deprecated configuration options."
 date: 2024-05-11
 slug: goreleaser-v1.26
 tags: [announcements]

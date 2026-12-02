@@ -1,5 +1,6 @@
 ---
 title: Cloudsmith - apt, rpm, and alpine repositories
+description: "Publish deb, rpm, and alpine packages to Cloudsmith repositories with GoReleaser Pro."
 linkTitle: Cloudsmith
 weight: 60
 ---

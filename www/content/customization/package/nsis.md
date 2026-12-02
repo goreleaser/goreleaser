@@ -1,5 +1,6 @@
 ---
 title: "NSIS"
+description: "Build Windows NSIS installers using makensis with GoReleaser Pro."
 weight: 90
 ---
 

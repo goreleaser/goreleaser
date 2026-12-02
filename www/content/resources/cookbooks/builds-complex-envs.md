@@ -1,5 +1,6 @@
 ---
 title: "Builds: using complex template environment variables"
+description: "Use GoReleaser template expressions in build env vars to select per-platform compilers like CC and CXX."
 weight: 40
 ---
 

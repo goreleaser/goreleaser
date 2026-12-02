@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.16
+description: "GoReleaser v2.16 ships immutable releases, a Node.js builder, stable dockers_v2, and removes legacy brews."
 date: 2026-05-24
 slug: goreleaser-v2.16
 tags: [announcements]

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.15 — the first of 2023
+description: "GoReleaser v1.15 introduces ko container image integration along with bug fixes and quality-of-life updates."
 date: 2023-01-30
 slug: goreleaser-v1.15
 tags:

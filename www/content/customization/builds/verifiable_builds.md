@@ -1,5 +1,6 @@
 ---
 title: Verifiable Builds
+description: "Create verifiable Go builds in GoReleaser via gomod proxy with embedded module and checksum metadata."
 weight: 110
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Maintainers"
+description: "Meet the maintainers and emeritus contributors behind GoReleaser and its ecosystem tools."
 weight: 10
 ---
 

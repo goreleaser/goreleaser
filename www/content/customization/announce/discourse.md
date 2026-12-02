@@ -1,5 +1,6 @@
 ---
 title: "Discourse"
+description: "Create new Discourse forum topics automatically when GoReleaser publishes a release."
 weight: 30
 ---
 

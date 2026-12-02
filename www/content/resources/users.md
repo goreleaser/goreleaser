@@ -1,5 +1,6 @@
 ---
 title: "Users"
+description: "Notable organizations and open source projects using GoReleaser to automate software releases."
 weight: 20
 ---
 

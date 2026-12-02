@@ -1,5 +1,6 @@
 ---
 title: "Woodpecker"
+description: "Configure Woodpecker CI with Git tag fetching to release projects with GoReleaser and Gitea."
 weight: 120
 ---
 

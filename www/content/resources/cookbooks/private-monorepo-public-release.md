@@ -1,5 +1,6 @@
 ---
 title: "Building in a private monorepo, publishing in to a public repository"
+description: "Build binaries inside a private monorepo and publish releases to a separate public repository with GoReleaser Pro."
 weight: 30
 ---
 

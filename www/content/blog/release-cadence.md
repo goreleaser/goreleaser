@@ -1,5 +1,6 @@
 ---
 title: "Version strategy and release cadence: the future"
+description: "GoReleaser's updated versioning strategy keeping deprecated options until major releases instead of minor ones."
 date: 2023-09-27
 slug: release-cadence
 tags:

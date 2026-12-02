@@ -1,5 +1,6 @@
 ---
 title: "Model Context Protocol (MCP) Server Registry"
+description: "Generate and publish server.json manifests to the Model Context Protocol Registry with GoReleaser."
 linkTitle: MCP Registry
 weight: 160
 ---

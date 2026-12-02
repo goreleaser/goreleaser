@@ -1,5 +1,6 @@
 ---
 title: How GoReleaser strengthened security through GitHub's Secure Open Source Fund
+description: "How GoReleaser improved supply-chain security through session three of GitHub's Secure Open Source Fund."
 date: 2026-02-17
 slug: github-secure-fund
 tags: [announcements]

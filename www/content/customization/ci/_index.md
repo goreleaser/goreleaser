@@ -1,5 +1,6 @@
 ---
 title: "Continuous Integration"
+description: "Guides and workflow examples for running GoReleaser in GitHub Actions, GitLab CI, CircleCI, and other CI providers."
 weight: 70
 ---
 

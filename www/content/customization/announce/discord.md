@@ -1,5 +1,6 @@
 ---
 title: "Discord"
+description: "Post GoReleaser release announcements to a Discord channel using an incoming webhook."
 weight: 20
 ---
 

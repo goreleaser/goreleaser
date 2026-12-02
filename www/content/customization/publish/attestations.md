@@ -1,5 +1,6 @@
 ---
 title: "Attestations"
+description: "Generate build provenance attestations for GoReleaser release artifacts in GitHub Actions."
 weight: 170
 ---
 

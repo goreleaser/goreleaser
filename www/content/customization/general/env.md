@@ -1,5 +1,6 @@
 ---
 title: "Environment Variables"
+description: "Define global environment variables in .goreleaser.yaml passed to all GoReleaser hooks and builds."
 weight: 80
 ---
 

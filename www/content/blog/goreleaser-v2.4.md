@@ -6,6 +6,7 @@ tags:
 authors:
   - caarlos0
 title: Announcing GoReleaser v2.4
+description: "GoReleaser v2.4 adds macOS .app bundle creation in Pro along with new release improvements."
 ---
 
 New release coming in hot!

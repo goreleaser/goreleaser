@@ -1,5 +1,6 @@
 ---
 title: "OpenCollective"
+description: "Publish GoReleaser release updates to your OpenCollective page using a personal token."
 weight: 70
 ---
 

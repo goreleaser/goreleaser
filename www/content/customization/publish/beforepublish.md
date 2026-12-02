@@ -1,5 +1,6 @@
 ---
 title: "Hooks"
+description: "Run custom before_publish hooks against built artifacts prior to publishing with GoReleaser Pro."
 weight: 10
 ---
 

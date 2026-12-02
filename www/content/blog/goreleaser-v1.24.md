@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.24 - the first of 2024
+description: "GoReleaser v1.24 fixes CVE-2024-23840 verbose env logging and adds macOS DMG creation in Pro."
 date: 2024-02-05
 slug: goreleaser-v1.24
 tags: [announcements]

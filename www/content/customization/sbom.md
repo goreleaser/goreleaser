@@ -1,5 +1,6 @@
 ---
 title: "SBOMs"
+description: "Generate Software Bill of Materials (SBOM) files for GoReleaser build artifacts and archives."
 weight: 35
 ---
 

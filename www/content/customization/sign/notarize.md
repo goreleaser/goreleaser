@@ -1,5 +1,6 @@
 ---
 title: "Notarize macOS Applications"
+description: "Sign and notarize macOS binaries, app bundles, and DMG installers using quill or native codesign and xcrun."
 linkTitle: "Notarization"
 weight: 40
 ---

@@ -1,5 +1,6 @@
 ---
 title: "Experimental features"
+description: "Opt-in experimental GoReleaser features enabled via the GORELEASER_EXPERIMENTAL environment variable."
 weight: 40
 ---
 
