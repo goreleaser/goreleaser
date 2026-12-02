@@ -55,19 +55,27 @@ Those commands will create the needed artifacts for each platform in
 You can also specify `GOARCH` and `GGOARCH`, which only take effect if you set
 `partial.by` to `target`.
 
-When splitting by target, set `TARGET` to select a target explicitly. Use the
-target spelling for your builder. For example, a Rust build targeting Linux
-on ARM64 can use:
+When splitting by target, set `TARGET` to an exact entry from the build's
+`targets` list, including any suffix. For example, if a Rust build lists
+`aarch64-unknown-linux-gnu.2.17`, run:
 
 ```bash
-TARGET=aarch64-unknown-linux-gnu goreleaser release --clean --split
+TARGET=aarch64-unknown-linux-gnu.2.17 goreleaser release --clean --split
 ```
 
 `TARGET` takes precedence over OS and architecture variables. Without it,
 GoReleaser uses `GGOOS` and `GGOARCH`, falling back independently to `GOOS`
-and `GOARCH`, then to the host OS and architecture. For non-Go builders,
-GoReleaser tries to match that pair to a configured target. Set `TARGET` when
-the pair is ambiguous, such as when both GNU and musl targets are configured.
+and `GOARCH`, then to the host OS and architecture.
+
+If the configuration includes a Go build, GoReleaser uses the Go target filter.
+Otherwise, it selects the first target matching the OS and architecture in each
+build's `targets` list. If several builds match, the last matching build
+determines the target. For example, if both GNU and musl targets match in one
+build, list the preferred one first or set `TARGET` to select it explicitly.
+
+Automatic matching for non-Go builds covers `linux`, `darwin`, and `windows`
+with `arm64`, `amd64`, or `386`. If no target matches, the split fails. Set
+`TARGET` explicitly for other architectures such as `riscv64`.
 
 Now, to continue, run:
 
