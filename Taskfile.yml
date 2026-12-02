@@ -175,7 +175,7 @@ tasks:
     desc: Download and resize images
     cmds:
       - wget -O www/static/favicon.svg https://raw.githubusercontent.com/goreleaser/artwork/refs/heads/master/goreleaser.svg
-      - wget -O www/static/card.png https://raw.githubusercontent.com/goreleaser/artwork/master/twitter-card.png
+      # www/static/card.png is maintained at 1200x630; upstream artwork twitter-card.png is 640x360.
       - wget -O www/static/hero.png https://raw.githubusercontent.com/goreleaser/artwork/master/hero.png
       - convert -background none www/static/favicon.svg -define icon:auto-resize=64,48,32,16 www/static/favicon.ico
       - convert -background none www/static/favicon.svg -resize 16x16 -depth 8 www/static/favicon-16x16.png
