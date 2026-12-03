@@ -6,6 +6,7 @@ GoReleaser is used by [~50k][search] open source repositories!
 
 Here's a running list of some organizations using GoReleaser[^1]:
 
+1. [AllSwap](https://allswap.io/tools/address-validator)
 1. [Anchore](https://anchore.com)
 1. [Apache](https://www.apache.org)
 1. [Apex](https://github.com/apex)
