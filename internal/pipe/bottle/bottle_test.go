@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
@@ -293,4 +294,50 @@ func untar(t *testing.T, path string) map[string]string {
 		}
 		out[h.Name] = string(b)
 	}
+}
+
+func TestBottleArm64BaselineOnly(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	// the same build also targets ARM64 with LSE, which the generic
+	// arm64 tags cannot carry: Homebrew pours them on CPUs without it.
+	for _, goos := range []string{"darwin", "linux"} {
+		path := filepath.Join(ctx.Config.Dist, goos+"_arm64_v8.0_lse", "foo")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(goos+"lse"), 0o755))
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    "foo",
+			Path:    path,
+			Goos:    goos,
+			Goarch:  "arm64",
+			Goarm64: "v8.0,lse",
+			Extra: map[string]any{
+				artifact.ExtraID:     "foo",
+				artifact.ExtraBinary: "foo",
+			},
+		})
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+
+	got := map[string]string{}
+	for _, b := range ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottle)).List() {
+		got[b.Name] = untar(t, b.Path)["foo/1.2.3/bin/foo"]
+	}
+	require.Equal(t, "darwinarm64", got["foo-1.2.3.arm64_monterey.bottle.tar.gz"])
+	require.Equal(t, "linuxarm64", got["foo-1.2.3.arm64_linux.bottle.tar.gz"])
+}
+
+func TestBottleRejectsDuplicateKegPaths(t *testing.T) {
+	dir := t.TempDir()
+	var bins []*artifact.Artifact
+	for _, name := range []string{"a", "b"} {
+		path := filepath.Join(dir, name, "foo")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o755))
+		bins = append(bins, &artifact.Artifact{Name: "foo", Path: path})
+	}
+	dst := filepath.Join(dir, "foo.bottle.tar.gz")
+	err := writeBottle(dst, "foo", "1.2.3", time.Time{}, bins, nil)
+	require.ErrorContains(t, err, "would both be installed at foo/1.2.3/bin/foo")
+	require.NoFileExists(t, dst)
 }
