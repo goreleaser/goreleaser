@@ -44,6 +44,15 @@ Homebrew pours a macOS bottle on its tagged release and every newer one, so
 `bottles.macos` should be the oldest macOS your binaries support. It defaults
 to `monterey`, the oldest release current Go toolchains support.
 
+A bottle tag carries no CPU feature level, so Homebrew pours an arm64 bottle
+on any ARM64 CPU. Only binaries built for the baseline `goarm64` (`v8.0`) are
+bottled; variants such as `v8.0,lse` are left out, because they cannot run on
+every CPU the tag covers. In the same way, only amd64 binaries matching
+`goamd64` (default `v1`) are bottled.
+
+Two binaries that would land at the same path in a bottle (for example, two
+builds producing the same binary name) are an error.
+
 Bottles are named `<name>-<version>.<tag>.bottle.tar.gz`, which is the name
 Homebrew downloads from the formula's `root_url`.
 
@@ -52,7 +61,10 @@ Homebrew downloads from the formula's `root_url`.
 By default the formula's `install` block rebuilds each bottled binary with
 `go build` and Homebrew's `std_go_args`, reusing the build's `main`, `dir`,
 rendered `ldflags` and `CGO_ENABLED` setting, and `go` is added as a build
-dependency. Set `install` to replace that, for example for non-Go builders.
+dependency. When `main` is an ellipsis pattern such as `./...`, the formula
+builds the main package GoReleaser resolved for that binary, since `go build`
+cannot write several packages to one output file. Set `install` to replace
+all of that, for example for non-Go builders.
 
 The default only works when it builds the same binary as the bottle, so
 GoReleaser fails and asks you to set `install` if a build uses anything it
