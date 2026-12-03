@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1766,6 +1767,7 @@ func TestArchiveOutputMetadata(t *testing.T) {
 						Goos:    "linux",
 						Goarch:  "amd64",
 						Goamd64: "v1",
+						GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
 						Extra: map[string]any{
 							artifact.ExtraID:      "default",
 							artifact.ExtraBuilder: "go",
@@ -1812,6 +1814,7 @@ func TestArchiveOutputMetadata(t *testing.T) {
 			Goos:    "windows",
 			Goarch:  "amd64",
 			Goamd64: "v1",
+			GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
 			Extra: map[string]any{
 				artifact.ExtraID:      "default",
 				artifact.ExtraBinary:  "mytool",
@@ -1960,6 +1963,58 @@ func TestArchiveOutputMetadata(t *testing.T) {
 			require.Len(t, got, 1)
 			require.NotNil(t, got[0].ArchiveOutput)
 			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, `"rust"`)
+		})
+
+		t.Run("Go binary without recorded output kind", func(t *testing.T) {
+			ctx := newCtx(t, []string{"tar.gz"})
+			p := filepath.Join(ctx.Config.Dist, "tool")
+			require.NoError(t, os.WriteFile(p, []byte("bin"), 0o755))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.Binary, Name: "tool", Path: p, Goos: "linux", Goarch: "amd64", Goamd64: "v1",
+				Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, got, 1)
+			require.NotNil(t, got[0].ArchiveOutput)
+			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "output kind was not recorded")
+		})
+
+		t.Run("symlink executable source preserves archive and records unsupported reason", func(t *testing.T) {
+			outsideTarget := filepath.Join(t.TempDir(), "outside-tool")
+			require.NoError(t, os.WriteFile(outsideTarget, []byte("outside-binary"), 0o755))
+
+			for _, format := range []string{"tar.gz", "zip"} {
+				t.Run(format, func(t *testing.T) {
+					ctx := newCtx(t, []string{format})
+					linkPath := filepath.Join(ctx.Config.Dist, "tool")
+					if err := os.Symlink(outsideTarget, linkPath); err != nil {
+						if runtime.GOOS == "windows" {
+							t.Skipf("symlink creation unavailable on windows: %v", err)
+						}
+						require.NoError(t, err)
+					}
+					ctx.Artifacts.Add(&artifact.Artifact{
+						Type:    artifact.Binary,
+						Name:    "tool",
+						Path:    linkPath,
+						Goos:    "linux",
+						Goarch:  "amd64",
+						Goamd64: "v1",
+						GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+						Extra:   map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+					})
+					require.NoError(t, Pipe{}.Default(ctx))
+					require.NoError(t, Pipe{}.Run(ctx))
+
+					got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+					require.Len(t, got, 1)
+					require.Equal(t, []string{"tool"}, testlib.LsArchive(t, got[0].Path, format))
+					require.NotNil(t, got[0].ArchiveOutput)
+					require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "not a regular file")
+				})
+			}
 		})
 	})
 }

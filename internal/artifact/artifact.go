@@ -274,6 +274,24 @@ func (e Extras) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// GoOutputKind identifies the effective output kind produced by the Go builder.
+type GoOutputKind string
+
+const (
+	// GoOutputExecutable is a runnable Go executable (default, exe, or pie buildmode).
+	GoOutputExecutable GoOutputKind = "executable"
+	// GoOutputLibrary is a non-executable Go library or plugin (c-archive, c-shared,
+	// shared, archive, or plugin buildmode).
+	GoOutputLibrary GoOutputKind = "library"
+)
+
+// GoBuildOutput holds producer-recorded metadata for a Go builder output.
+// It stays internal to the process and is excluded from artifacts.json.
+type GoBuildOutput struct {
+	OutputKind GoOutputKind
+	Buildmode  string
+}
+
 // ArchiveOutput holds producer-recorded metadata for an archive or raw binary
 // output. It stays internal to the process and is excluded from artifacts.json.
 type ArchiveOutput struct {
@@ -314,6 +332,7 @@ type Artifact struct {
 	Type          Type           `json:"internal_type,omitempty"`
 	TypeS         string         `json:"type,omitempty"`
 	Extra         Extras         `json:"extra,omitempty"`
+	GoBuild       *GoBuildOutput `json:"-"`
 	ArchiveOutput *ArchiveOutput `json:"-"`
 }
 

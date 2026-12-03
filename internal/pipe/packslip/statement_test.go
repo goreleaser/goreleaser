@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/archive"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
+	"github.com/goreleaser/goreleaser/v2/pkg/build"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	upstream "github.com/jdx/packslip/go"
 	"github.com/stretchr/testify/require"
@@ -117,17 +120,20 @@ func TestBuildStatementFromRealArchivesAndRaw(t *testing.T) {
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Type: artifact.Binary, Name: "bin/tool", Path: linuxBin,
 		Goos: "linux", Goarch: "amd64", Goamd64: "v1",
-		Extra: map[string]any{artifact.ExtraID: "go-build", artifact.ExtraBuilder: "go"},
+		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+		Extra:   map[string]any{artifact.ExtraID: "go-build", artifact.ExtraBuilder: "go"},
 	})
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Type: artifact.Binary, Name: "bin/tool.exe", Path: winBin,
 		Goos: "windows", Goarch: "arm64", Goarm64: "v8.0",
-		Extra: map[string]any{artifact.ExtraID: "go-build", artifact.ExtraExt: ".exe", artifact.ExtraBuilder: "go"},
+		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+		Extra:   map[string]any{artifact.ExtraID: "go-build", artifact.ExtraExt: ".exe", artifact.ExtraBuilder: "go"},
 	})
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Type: artifact.Binary, Name: "tool", Path: macBin,
 		Goos: "darwin", Goarch: "arm64", Goarm64: "v8.0",
-		Extra: map[string]any{artifact.ExtraID: "go-build", artifact.ExtraBuilder: "go"},
+		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+		Extra:   map[string]any{artifact.ExtraID: "go-build", artifact.ExtraBuilder: "go"},
 	})
 
 	require.NoError(t, archive.Pipe{}.Default(ctx))
@@ -249,7 +255,8 @@ func TestArchiveEntryPathWithRealWriter(t *testing.T) {
 			ctx.Artifacts.Add(&artifact.Artifact{
 				Type: artifact.Binary, Name: tt.binary, Path: binPath,
 				Goos: "darwin", Goarch: "arm64", Goarm64: "v8.0",
-				Extra: map[string]any{artifact.ExtraID: "tool", artifact.ExtraBuilder: "go"},
+				GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+				Extra:   map[string]any{artifact.ExtraID: "tool", artifact.ExtraBuilder: "go"},
 			})
 
 			require.NoError(t, archive.Pipe{}.Default(ctx))
@@ -621,5 +628,160 @@ func TestSourceRepo(t *testing.T) {
 		"file:///acme/tool": "",
 	} {
 		require.Equal(t, want, sourceRepo(in), in)
+	}
+}
+
+func buildFakeGoTool(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	const code = `package main
+
+import (
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "-o" {
+			out := os.Args[i+1]
+			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(out, []byte("built-output"), 0o755); err != nil {
+				panic(err)
+			}
+			return
+		}
+	}
+}
+`
+	require.NoError(t, os.WriteFile(src, []byte(code), 0o644))
+	bin := filepath.Join(dir, "fakego")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, src).CombinedOutput()
+	require.NoError(t, err, string(out))
+	return bin
+}
+
+func TestGoProducerToStatement(t *testing.T) {
+	fakeGo := buildFakeGoTool(t)
+
+	runPipeline := func(t *testing.T, b config.Build) PreparedStatement {
+		t.Helper()
+		dist := t.TempDir()
+		b.ID = "tool"
+		b.Tool = fakeGo
+		b.Command = "build"
+		b.NoMainCheck = true
+		b.Main = "."
+
+		target, err := golang.Default.Parse("linux_amd64_v1")
+		require.NoError(t, err)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist:   dist,
+			Builds: []config.Build{b},
+			Archives: []config.Archive{{
+				ID:           "default",
+				Formats:      []string{"tar.gz"},
+				NameTemplate: "tool_1.0.0_linux_amd64",
+			}},
+		})
+
+		outPath := filepath.Join(dist, "linux_amd64_v1", "tool")
+		require.NoError(t, golang.Default.Build(ctx, b, build.Options{
+			Target: target,
+			Name:   "tool",
+			Path:   outPath,
+		}))
+		require.NoError(t, archive.Pipe{}.Default(ctx))
+		require.NoError(t, archive.Pipe{}.Run(ctx))
+
+		archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+		require.Len(t, archives, 1)
+
+		prepared, err := PrepareStatement([]StatementCandidate{{
+			Artifact:    archives[0],
+			DownloadURL: "https://github.com/acme/tools/releases/download/v1.0.0/" + archives[0].Name,
+		}})
+		require.NoError(t, err)
+		return prepared
+	}
+
+	t.Run("default executable is described", func(t *testing.T) {
+		prepared := runPipeline(t, config.Build{})
+		require.False(t, prepared.Empty())
+	})
+
+	t.Run("plugin buildmode is not advertised as a command", func(t *testing.T) {
+		prepared := runPipeline(t, config.Build{
+			Buildmode: "plugin",
+		})
+		require.True(t, prepared.Empty())
+	})
+
+	t.Run("target override to c-archive is not advertised as a command", func(t *testing.T) {
+		prepared := runPipeline(t, config.Build{
+			BuildDetailsOverrides: []config.BuildDetailsOverride{{
+				Goos:      "linux",
+				Goarch:    "amd64",
+				Buildmode: "c-archive",
+			}},
+		})
+		require.True(t, prepared.Empty())
+	})
+}
+
+func TestSymlinkExecutableRejected(t *testing.T) {
+	outsideTarget := filepath.Join(t.TempDir(), "outside-tool")
+	require.NoError(t, os.WriteFile(outsideTarget, []byte("outside-binary"), 0o755))
+
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			dist := t.TempDir()
+			linkPath := filepath.Join(dist, "tool")
+			if err := os.Symlink(outsideTarget, linkPath); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("symlink creation unavailable on windows: %v", err)
+				}
+				require.NoError(t, err)
+			}
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				Archives: []config.Archive{{
+					ID:           "default",
+					Formats:      []string{format},
+					NameTemplate: "tool_1.0.0_linux_amd64",
+				}},
+			})
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type:    artifact.Binary,
+				Name:    "tool",
+				Path:    linkPath,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+				Extra:   map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+			})
+
+			require.NoError(t, archive.Pipe{}.Default(ctx))
+			require.NoError(t, archive.Pipe{}.Run(ctx))
+
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, archives, 1)
+			require.Equal(t, []string{"tool"}, testlib.LsArchive(t, archives[0].Path, format))
+
+			_, err := PrepareStatement([]StatementCandidate{{
+				Artifact:    archives[0],
+				DownloadURL: "https://github.com/acme/tools/releases/download/v1.0.0/" + archives[0].Name,
+			}})
+			require.ErrorContains(t, err, "not a regular file")
+		})
 	}
 }

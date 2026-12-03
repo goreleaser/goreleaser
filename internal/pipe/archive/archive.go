@@ -422,9 +422,11 @@ func isExecutableArtifact(a *artifact.Artifact) bool {
 	switch a.Type {
 	case artifact.Header, artifact.CArchive, artifact.CShared:
 		return false
-	default:
-		return true
 	}
+	if a.GoBuild != nil && a.GoBuild.OutputKind != artifact.GoOutputExecutable {
+		return false
+	}
+	return true
 }
 
 func goTargetFromArtifact(a *artifact.Artifact) artifact.GoTarget {
@@ -454,6 +456,19 @@ func unsupportedExecutableReason(a *artifact.Artifact) string {
 			return "executable was not built by the Go builder"
 		}
 		return fmt.Sprintf("builder %q is not supported", builder)
+	}
+	if a.GoBuild == nil {
+		return "Go builder output kind was not recorded"
+	}
+	if a.GoBuild.OutputKind != artifact.GoOutputExecutable {
+		return fmt.Sprintf("Go buildmode %q does not produce an executable", a.GoBuild.Buildmode)
+	}
+	info, err := os.Lstat(a.Path)
+	if err != nil {
+		return fmt.Sprintf("executable source %q cannot be inspected: %v", a.Path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Sprintf("executable source %q is not a regular file", a.Path)
 	}
 	return ""
 }

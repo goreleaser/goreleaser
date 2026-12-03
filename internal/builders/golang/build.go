@@ -325,7 +325,9 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		return err
 	}
 
+	goBuild := goBuildOutput(effectiveBuildmode(cmd))
 	for _, a := range allbinaries {
+		a.GoBuild = goBuild
 		if err := base.ChTimes(build, tpl.WithArtifact(a), a); err != nil {
 			return err
 		}
@@ -489,6 +491,41 @@ func artifactType(t Target, buildmode string) artifact.Type {
 		}
 	}
 	return artifact.Binary
+}
+
+func effectiveBuildmode(cmd []string) string {
+	var mode string
+	for i := 2; i < len(cmd); i++ {
+		arg := cmd[i]
+		if arg == "--" || arg == "-o" {
+			break
+		}
+		if v, ok := strings.CutPrefix(arg, "-buildmode="); ok {
+			mode = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(arg, "--buildmode="); ok {
+			mode = v
+			continue
+		}
+		if (arg == "-buildmode" || arg == "--buildmode") && i+1 < len(cmd) {
+			i++
+			mode = cmd[i]
+		}
+	}
+	return mode
+}
+
+func goBuildOutput(buildmode string) *artifact.GoBuildOutput {
+	kind := artifact.GoOutputLibrary
+	switch buildmode {
+	case "", "default", "exe", "pie":
+		kind = artifact.GoOutputExecutable
+	}
+	return &artifact.GoBuildOutput{
+		OutputKind: kind,
+		Buildmode:  buildmode,
+	}
 }
 
 func getHeaderArtifactForLibrary(build config.Build, t Target, fullPathWithoutExt string) *artifact.Artifact {
