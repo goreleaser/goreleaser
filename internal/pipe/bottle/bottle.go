@@ -29,6 +29,11 @@ const (
 	// defaultMacOS matches the oldest macOS supported by current Go
 	// toolchains. Homebrew pours a bottle on its tagged release and newer.
 	defaultMacOS = "monterey"
+
+	// baselineGoarm64 is Go's default GOARM64. Bottle tags carry no CPU
+	// feature level, so Homebrew pours an arm64 bottle on any ARM64 CPU:
+	// only a baseline binary is safe to put in one.
+	baselineGoarm64 = "v8.0"
 )
 
 // ErrNoBinaries happens when no darwin/linux binaries match a config.
@@ -90,7 +95,7 @@ func binaries(ctx *context.Context, cfg config.HomebrewBottle) (map[string][]*ar
 		artifact.Or(artifact.ByGoos("darwin"), artifact.ByGoos("linux")),
 		artifact.Or(
 			artifact.And(artifact.ByGoarch("amd64"), artifact.ByGoamd64(cfg.Goamd64)),
-			artifact.ByGoarch("arm64"),
+			artifact.And(artifact.ByGoarch("arm64"), byGoarm64(baselineGoarm64)),
 			artifact.ByGoarch("all"),
 		),
 		artifact.OnlyReplacingUnibins,
@@ -109,6 +114,13 @@ func binaries(ctx *context.Context, cfg config.HomebrewBottle) (map[string][]*ar
 		return nil, ErrNoBinaries
 	}
 	return byTag, nil
+}
+
+// byGoarm64 filters by GOARM64, treating missing metadata as the baseline.
+func byGoarm64(s string) artifact.Filter {
+	return func(a *artifact.Artifact) bool {
+		return s == a.Goarm64 || (a.Goarm64 == "" && s == baselineGoarm64)
+	}
 }
 
 // tagsFor maps a GOOS/GOARCH pair to Homebrew bottle tags.
@@ -178,14 +190,6 @@ func buildBottles(ctx *context.Context, cfg config.HomebrewBottle) error {
 // writeBottle writes a bottle tarball laid out as Homebrew expects:
 // <name>/<version>/bin/<binary>, plus any extra files under the keg.
 func writeBottle(dst, name, version string, mtime time.Time, bins []*artifact.Artifact, files []config.HomebrewBottleFile) (err error) {
-	f, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-
-	gw := gzip.NewWriter(f)
-	tw := tar.NewWriter(gw)
 	keg := path.Join(name, version)
 
 	type entry struct{ src, dst string }
@@ -196,6 +200,23 @@ func writeBottle(dst, name, version string, mtime time.Time, bins []*artifact.Ar
 	for _, file := range files {
 		entries = append(entries, entry{file.Src, path.Join(keg, path.Clean(file.Dst))})
 	}
+	paths := map[string]string{}
+	for _, e := range entries {
+		if other, ok := paths[e.dst]; ok {
+			return fmt.Errorf("%s and %s would both be installed at %s", other, e.src, e.dst)
+		}
+		paths[e.dst] = e.src
+	}
+
+	f, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+
 	seen := map[string]bool{}
 	for _, e := range entries {
 		for d := path.Dir(e.dst); d != "." && !seen[d]; d = path.Dir(d) {
