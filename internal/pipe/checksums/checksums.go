@@ -194,16 +194,22 @@ func buildArtifactList(ctx *context.Context) ([]*artifact.Artifact, error) {
 	)
 	artifactList := ctx.Artifacts.Filter(filter).List()
 
-	extraFiles, err := extrafiles.Find(ctx, ctx.Config.Checksum.ExtraFiles)
-	if err != nil {
-		return nil, err
-	}
-
+	// a file left out of the checksums, such as a packslip manifest, is
+	// written after they were first created. When they are refreshed it must
+	// not make a glob with a name_template match several files, nor be added
+	// through a glob without one.
+	var skipped []string
 	skipPaths := map[string]bool{}
 	for _, art := range ctx.Artifacts.List() {
 		if artifact.ExtraOr(*art, artifact.ExtraSkipChecksum, false) {
+			skipped = append(skipped, art.Path)
 			skipPaths[canonicalPath(art.Path)] = true
 		}
+	}
+
+	extraFiles, err := extrafiles.FindExcept(ctx, ctx.Config.Checksum.ExtraFiles, skipped)
+	if err != nil {
+		return nil, err
 	}
 	for name, path := range extraFiles {
 		if skipPaths[canonicalPath(path)] {

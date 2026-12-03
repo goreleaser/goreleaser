@@ -260,6 +260,20 @@ func TestPublishRefreshKeepsSignedChecksumStableAfterPackslip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the test signer uses cp")
 	}
+	// with a name_template the glob must match one file, and the bundle is a
+	// second match by the time the checksums are refreshed.
+	for name, nameTemplate := range map[string]string{
+		"glob":         "",
+		"renamed glob": "meta.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			testPublishRefreshAfterPackslip(t, nameTemplate)
+		})
+	}
+}
+
+func testPublishRefreshAfterPackslip(t *testing.T, nameTemplate string) {
+	t.Helper()
 	distPath := t.TempDir()
 	workingDir, err := os.Getwd()
 	require.NoError(t, err)
@@ -274,7 +288,10 @@ func TestPublishRefreshKeepsSignedChecksumStableAfterPackslip(t *testing.T) {
 		ProjectName: "tool",
 		Checksum: config.Checksum{
 			NameTemplate: "checksums.txt",
-			ExtraFiles:   []config.ExtraFile{{Glob: filepath.Join(dist, "*.json")}},
+			ExtraFiles: []config.ExtraFile{{
+				Glob:         filepath.Join(dist, "*.json"),
+				NameTemplate: nameTemplate,
+			}},
 		},
 		Signs: []config.Sign{{
 			Cmd:       "cp",
@@ -299,6 +316,11 @@ func TestPublishRefreshKeepsSignedChecksumStableAfterPackslip(t *testing.T) {
 	before, err := os.ReadFile(checksum.Path)
 	require.NoError(t, err)
 	require.Equal(t, before, mustReadFile(t, signature.Path))
+	extraName := "metadata.json"
+	if nameTemplate != "" {
+		extraName = nameTemplate
+	}
+	require.Contains(t, string(before), "  "+extraName+"\n")
 
 	manifest := filepath.Join(dist, "packslip.sigstore.json")
 	require.NoError(t, os.WriteFile(manifest, []byte(`{"bundle":true}`), 0o644))
