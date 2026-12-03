@@ -130,6 +130,9 @@ archives:
 
     # Additional files/globs you want to add to the archive.
     #
+    # If more than one entry ends up at the same path inside the archive, the
+    # first one listed wins and the others are ignored (a warning is logged).
+    #
     # Default: [ 'license*', 'LICENSE*', 'readme*', 'README*', 'changelog*', 'CHANGELOG*' ].
     # Templates: allowed.
     files:

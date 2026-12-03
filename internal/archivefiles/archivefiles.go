@@ -67,7 +67,7 @@ func Eval(template *tmpl.Template, files []config.File) ([]config.File, error) {
 		}
 	}
 
-	slices.SortFunc(result, func(a, b config.File) int {
+	slices.SortStableFunc(result, func(a, b config.File) int {
 		return cmp.Compare(a.Destination, b.Destination)
 	})
 
