@@ -326,7 +326,7 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		return err
 	}
 
-	cmdBuildmode := effectiveBuildmode(cmd)
+	cmdBuildmode := effectiveBuildmode(cmd, env)
 	for _, a := range allbinaries {
 		a.GoBuild = classifyGoBuildOutput(a.Path, cmdBuildmode)
 		if err := base.ChTimes(build, tpl.WithArtifact(a), a); err != nil {
@@ -494,24 +494,38 @@ func artifactType(t Target, buildmode string) artifact.Type {
 	return artifact.Binary
 }
 
-func effectiveBuildmode(cmd []string) string {
+func effectiveBuildmode(cmd, env []string) string {
+	var goflags string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "GOFLAGS="); ok {
+			goflags = v
+		}
+	}
+	mode := parseBuildmodeFlag(strings.Fields(goflags))
+	if cmdMode := parseBuildmodeFlag(cmd[2:]); cmdMode != "" {
+		mode = cmdMode
+	}
+	return mode
+}
+
+func parseBuildmodeFlag(args []string) string {
 	var mode string
-	for i := 2; i < len(cmd); i++ {
-		arg := cmd[i]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" || arg == "-o" {
 			break
 		}
 		if v, ok := strings.CutPrefix(arg, "-buildmode="); ok {
-			mode = v
+			mode = strings.Trim(v, `"'`)
 			continue
 		}
 		if v, ok := strings.CutPrefix(arg, "--buildmode="); ok {
-			mode = v
+			mode = strings.Trim(v, `"'`)
 			continue
 		}
-		if (arg == "-buildmode" || arg == "--buildmode") && i+1 < len(cmd) {
+		if (arg == "-buildmode" || arg == "--buildmode") && i+1 < len(args) {
 			i++
-			mode = cmd[i]
+			mode = strings.Trim(args[i], `"'`)
 		}
 	}
 	return mode

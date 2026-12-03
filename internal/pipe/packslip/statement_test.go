@@ -735,6 +735,14 @@ func TestGoProducerToStatement(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, prepared.Empty())
 	})
+
+	t.Run("GOFLAGS c-archive buildmode is not advertised as a command", func(t *testing.T) {
+		prepared, err := runPipeline(t, mainSrc, hostTarget, config.Build{
+			Env: []string{"CGO_ENABLED=1", "GOFLAGS=-buildmode=c-archive"},
+		})
+		require.NoError(t, err)
+		require.True(t, prepared.Empty())
+	})
 }
 
 func TestSymlinkExecutableRejected(t *testing.T) {
