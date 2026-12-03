@@ -511,43 +511,44 @@ func effectiveBuildmode(cmd, env []string) string {
 	return mode
 }
 
-// splitGoFlags tokenizes GOFLAGS using Go's quoted.Split rules (single and
-// double quotes without backslash escaping).
+// splitGoFlags tokenizes GOFLAGS using Go's quoted.Split rules: quotes are
+// recognized only at the start of a whitespace-delimited field and end at the
+// matching quote followed by whitespace or end of input.
 func splitGoFlags(s string) ([]string, bool) {
+	isSpace := func(c byte) bool {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+	}
 	var args []string
-	var cur strings.Builder
-	inToken := false
-	var quote byte
-	for i := range len(s) {
-		c := s[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			} else {
-				cur.WriteByte(c)
+	i := 0
+	for i < len(s) {
+		for i < len(s) && isSpace(s[i]) {
+			i++
+		}
+		if i == len(s) {
+			break
+		}
+		if s[i] == '\'' || s[i] == '"' {
+			quote := s[i]
+			i++
+			start := i
+			for i < len(s) && s[i] != quote {
+				i++
+			}
+			if i == len(s) {
+				return nil, false
+			}
+			args = append(args, s[start:i])
+			i++
+			if i < len(s) && !isSpace(s[i]) {
+				return nil, false
 			}
 			continue
 		}
-		switch c {
-		case ' ', '\t', '\n', '\r':
-			if inToken {
-				args = append(args, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		case '\'', '"':
-			quote = c
-			inToken = true
-		default:
-			cur.WriteByte(c)
-			inToken = true
+		start := i
+		for i < len(s) && !isSpace(s[i]) {
+			i++
 		}
-	}
-	if quote != 0 {
-		return nil, false
-	}
-	if inToken {
-		args = append(args, cur.String())
+		args = append(args, s[start:i])
 	}
 	return args, true
 }
