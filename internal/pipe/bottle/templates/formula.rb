@@ -6,8 +6,10 @@ class {{ .Class }} < Formula
   desc {{ ruby .Desc }}
   homepage {{ ruby .Homepage }}
   url {{ ruby .SourceURL }}
+  {{- with .Version }}
+  version {{ ruby . }}
+  {{- end }}
   sha256 "{{ .SourceSHA256 }}"
-  version {{ ruby .Version }}
   {{- with .License }}
   license {{ ruby . }}
   {{- end }}
@@ -15,7 +17,7 @@ class {{ .Class }} < Formula
   bottle do
     root_url {{ ruby .RootURL }}
     {{- range .Bottles }}
-    sha256 cellar: :any_skip_relocation, {{ .Tag }}: "{{ .SHA256 }}"
+    sha256 cellar: :any_skip_relocation, {{ .Key }} "{{ .SHA256 }}"
     {{- end }}
   end
   {{- if .Dependencies }}
