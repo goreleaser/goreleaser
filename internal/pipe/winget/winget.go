@@ -177,7 +177,7 @@ func (p Pipe) doRun(ctx *context.Context, winget config.Winget, cl client.Releas
 	if winget.Path == "" {
 		winget.Path = path.Join(
 			"manifests",
-			strings.ToLower(string(winget.PackageIdentifier[0])),
+			strings.ToLower(string([]rune(winget.PackageIdentifier)[0])),
 			strings.ReplaceAll(winget.PackageIdentifier, ".", "/"),
 			ctx.Version,
 		)
