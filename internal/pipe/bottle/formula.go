@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"text/template"
@@ -78,7 +79,9 @@ func (Formula) Publish(ctx *context.Context) error {
 }
 
 type bottleData struct {
-	Tag    string
+	// Key is the bottle tag with its colon, padded so the digests line up
+	// the way brew audit expects.
+	Key    string
 	SHA256 string
 }
 
@@ -201,9 +204,17 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 			return data, err
 		}
 		data.Bottles = append(data.Bottles, bottleData{
-			Tag:    artifact.MustExtra[string](*b, extraTag),
+			Key:    artifact.MustExtra[string](*b, extraTag) + ":",
 			SHA256: sum,
 		})
+	}
+
+	width := 0
+	for _, b := range data.Bottles {
+		width = max(width, len(b.Key))
+	}
+	for i := range data.Bottles {
+		data.Bottles[i].Key = fmt.Sprintf("%-*s", width, data.Bottles[i].Key)
 	}
 
 	install, err := installFor(ctx, cfg)
@@ -239,7 +250,7 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 		Class:        formulaClass(cfg.Name),
 		Desc:         desc,
 		Homepage:     homepage,
-		Version:      ctx.Version,
+		Version:      explicitVersion(sourceURL, ctx.Version),
 		License:      cfg.License,
 		SourceURL:    sourceURL,
 		SourceSHA256: sourceSum,
@@ -262,6 +273,32 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 	}
 	return data, nil
 }
+
+// explicitVersion returns the version the formula has to state, or "" when
+// Homebrew scans the same version from the source URL, which brew audit
+// flags as redundant. Homebrew's scan misreads some names (a snapshot
+// suffix, a name with no version), so the version is left out only for a
+// plain numeric version right before the archive extension.
+func explicitVersion(sourceURL, version string) string {
+	if !plainVersion.MatchString(version) {
+		return version
+	}
+	base := path.Base(sourceURL)
+	for _, ext := range []string{".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".zip"} {
+		stem, ok := strings.CutSuffix(base, ext)
+		if !ok {
+			continue
+		}
+		for _, sep := range []string{"-", "_", "-v", "_v"} {
+			if name, ok := strings.CutSuffix(stem, sep+version); ok && name != "" {
+				return ""
+			}
+		}
+	}
+	return version
+}
+
+var plainVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
 
 // bottleOrder sorts bottles the way Homebrew writes them: macOS ARM, macOS
 // Intel, then Linux.
@@ -312,7 +349,7 @@ func installFor(ctx *context.Context, cfg config.HomebrewBottle) ([]string, erro
 	}
 	var lines []string
 	for _, name := range names {
-		l, err := goBuildLines(ctx, byName[name])
+		l, err := goBuildLines(ctx, cfg.Name, byName[name])
 		if err != nil {
 			return nil, err
 		}
@@ -323,7 +360,7 @@ func installFor(ctx *context.Context, cfg config.HomebrewBottle) ([]string, erro
 
 // goBuildLines returns the go build for one binary name. bins are that
 // binary's artifacts for every bottled target, all from the same build.
-func goBuildLines(ctx *context.Context, bins []*artifact.Artifact) ([]string, error) {
+func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifact) ([]string, error) {
 	bin := bins[0]
 	id := artifact.ExtraOr(*bin, artifact.ExtraID, "")
 	idx := slices.IndexFunc(ctx.Config.Builds, func(b config.Build) bool { return b.ID == id })
@@ -364,13 +401,27 @@ func goBuildLines(ctx *context.Context, bins []*artifact.Artifact) ([]string, er
 		main = "./" + main
 	}
 
-	args := []string{fmt.Sprintf("output: bin/%s", rubyQuote(bin.Name))}
+	// std_go_args passes -s -w itself since Homebrew 6.0.13, so passing
+	// them again only repeats them. An older Homebrew builds an unstripped
+	// binary, which behaves the same.
+	ldflags = stripLinkerStrip(ldflags)
+	var args []string
 	if ldflags != "" {
-		args = append([]string{"ldflags: " + rubyQuote(ldflags)}, args...)
+		args = append(args, "ldflags:")
+	}
+	// std_go_args writes to bin/<formula name> by default.
+	if bin.Name != formula {
+		args = append(args, fmt.Sprintf("output: bin/%s", rubyQuote(bin.Name)))
 	}
 	cmd := fmt.Sprintf(`system "go", "build", *std_go_args(%s), %s`, strings.Join(args, ", "), rubyQuote(main))
+	if len(args) == 0 {
+		cmd = fmt.Sprintf(`system "go", "build", *std_go_args, %s`, rubyQuote(main))
+	}
 
 	var lines []string
+	if ldflags != "" {
+		lines = append(lines, "ldflags = "+rubyQuote(ldflags))
+	}
 	for _, env := range build.Env {
 		if k, v, ok := strings.Cut(env, "="); ok && k == "CGO_ENABLED" {
 			lines = append(lines, fmt.Sprintf(`ENV["CGO_ENABLED"] = %s`, rubyQuote(v)))
@@ -380,6 +431,20 @@ func goBuildLines(ctx *context.Context, bins []*artifact.Artifact) ([]string, er
 		return append(lines, fmt.Sprintf("cd %s do", rubyQuote(dir)), "  "+cmd, "end"), nil
 	}
 	return append(lines, cmd), nil
+}
+
+// stripLinkerStrip removes the -s and -w linker flags from ldflags, leaving
+// the values of flags such as -X alone.
+func stripLinkerStrip(ldflags string) string {
+	fields := strings.Fields(ldflags)
+	out := make([]string, 0, len(fields))
+	for i, f := range fields {
+		if (f == "-s" || f == "-w") && (i == 0 || !strings.HasPrefix(fields[i-1], "-") || fields[i-1] == "-s" || fields[i-1] == "-w") {
+			continue
+		}
+		out = append(out, f)
+	}
+	return strings.Join(out, " ")
 }
 
 // resolveMain returns the main package an ellipsis pattern resolved to for

@@ -61,7 +61,10 @@ Homebrew downloads from the formula's `root_url`.
 By default the formula's `install` block rebuilds each bottled binary with
 `go build` and Homebrew's `std_go_args`, reusing the build's `main`, `dir`,
 rendered `ldflags` and `CGO_ENABLED` setting, and `go` is added as a build
-dependency. When `main` is an ellipsis pattern such as `./...`, the formula
+dependency. `-s` and `-w` are left out of `ldflags`, because `std_go_args`
+passes them itself (Homebrew 6.0.13 and later). The formula leaves out
+`version` when Homebrew reads the same version from the source archive's name,
+and otherwise states it. When `main` is an ellipsis pattern such as `./...`, the formula
 builds the main package GoReleaser resolved for that binary, since `go build`
 cannot write several packages to one output file. Set `install` to replace
 all of that, for example for non-Go builders.
@@ -130,7 +133,7 @@ homebrew_bottles:
 
     # Replaces the default `go build` install block (source builds only).
     install: |
-      system "go", "build", *std_go_args(ldflags: "-s -w"), "./cmd/myproject"
+      system "go", "build", *std_go_args(ldflags: "-X main.version=#{version}"), "./cmd/myproject"
 
     # Appended to the install block (source builds only).
     extra_install: |
