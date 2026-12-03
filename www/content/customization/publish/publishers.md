@@ -129,7 +129,7 @@ publishers:
     signature: true
 
     # Working directory in which to execute the command
-    dir: "/utils"
+    dir: "."
 
     # Command to be executed
     cmd: custom-publisher -product={{ .ProjectName }} -version={{ .Version }} {{ .ArtifactPath }}
