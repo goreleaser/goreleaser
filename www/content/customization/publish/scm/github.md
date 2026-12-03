@@ -1,5 +1,6 @@
 ---
 title: "GitHub"
+description: "Configure GITHUB_TOKEN, Enterprise URLs, and GitHub release options for GoReleaser."
 weight: 10
 ---
 

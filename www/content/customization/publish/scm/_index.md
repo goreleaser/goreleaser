@@ -1,5 +1,6 @@
 ---
 title: "Releases"
+description: "Configure GitHub, GitLab, and Gitea releases, asset uploads, draft status, and release notes in GoReleaser."
 weight: 20
 ---
 

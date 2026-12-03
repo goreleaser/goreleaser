@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.18
+description: "GoReleaser v2.18 adds GitHub Actions release summaries, preflight checks, OpenTelemetry traces, Iru Custom Apps, and Go 1.27."
 date: 2026-08-23
 slug: goreleaser-v2.18
 tags: [announcements]

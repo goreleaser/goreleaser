@@ -1,5 +1,6 @@
 ---
 title: "NPM"
+description: "Package and publish GoReleaser binaries to NPM registries automatically with GoReleaser Pro."
 weight: 99
 ---
 

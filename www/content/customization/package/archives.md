@@ -1,5 +1,6 @@
 ---
 title: "Archives"
+description: "Customize archive formats, naming templates, extra files, and packaging options in GoReleaser."
 weight: 10
 ---
 
@@ -128,6 +129,9 @@ archives:
         formats: ["zip", "tar.gz"] # Plural form, multiple formats. {{< g_inline_version "v2.6" >}}
 
     # Additional files/globs you want to add to the archive.
+    #
+    # If more than one entry ends up at the same path inside the archive, the
+    # first one listed wins and the others are ignored (a warning is logged).
     #
     # Default: [ 'license*', 'LICENSE*', 'readme*', 'README*', 'changelog*', 'CHANGELOG*' ].
     # Templates: allowed.

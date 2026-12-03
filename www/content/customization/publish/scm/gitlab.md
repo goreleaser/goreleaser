@@ -1,5 +1,6 @@
 ---
 title: "GitLab"
+description: "Configure GitLab subgroups, project IDs, tokens, and self-hosted release settings in GoReleaser."
 weight: 20
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.19
+description: "GoReleaser v2.19 adds Zstandard compression settings, declarative Homebrew cask hooks, Nix without Nix, and stable builders."
 date: 2026-10-22
 slug: goreleaser-v2.19
 tags: [announcements]

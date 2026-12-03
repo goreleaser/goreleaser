@@ -1,5 +1,6 @@
 ---
 title: Reproducible Builds
+description: "How to configure GoReleaser for reproducible builds with deterministic timestamps, flags, and archives."
 date: 2022-03-26
 slug: reproducible-builds
 tags:

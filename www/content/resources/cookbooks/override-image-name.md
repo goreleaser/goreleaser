@@ -1,5 +1,6 @@
 ---
 title: "Override hardcoded registry and image name?"
+description: "Pass container registry and image names via GitHub Actions environment variables instead of hardcoding them in .goreleaser.yaml."
 weight: 140
 ---
 

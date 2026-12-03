@@ -1,5 +1,6 @@
 ---
 title: "Scoop requires a single Windows archive"
+description: "Fix the Scoop publisher error requiring a single non-binary Windows archive in your GoReleaser configuration."
 weight: 110
 ---
 

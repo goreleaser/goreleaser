@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.11 — the hundred commits release
+description: "GoReleaser v1.11 ships over 100 commits of new features, improvements, and bug fixes."
 slug: goreleaser-v1.11
 date: 2022-08-28
 tags:

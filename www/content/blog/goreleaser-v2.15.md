@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.15
+description: "GoReleaser v2.15 adds Flatpak bundles, Source RPMs, a rebuilt Hugo docs site, and improved Go build defaults."
 date: 2026-03-29
 slug: goreleaser-v2.15
 tags: [announcements]

@@ -1,5 +1,6 @@
 ---
 title: "Krew Plugin Manifests"
+description: "Generate and publish kubectl Krew plugin manifests to a Git repository with GoReleaser."
 linkTitle: Krew
 weight: 140
 ---

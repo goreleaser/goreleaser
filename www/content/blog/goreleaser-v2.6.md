@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.6
+description: "GoReleaser v2.6 adds Bun and Deno build support alongside goreleaser init project detection."
 date: 2025-01-21
 slug: goreleaser-v2.6
 tags: [announcements]

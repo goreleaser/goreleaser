@@ -284,11 +284,12 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 		ctx,
 		d.Retry,
 		func() error {
-			log.WithField("arg", arg).
-				Debug("running docker build")
 			cmd := exec.CommandContext(ctx, "docker", arg...)
 			cmd.Dir = wd
 			cmd.Env = append(cmd.Environ(), ctx.Env.Strings()...)
+			redactedCmdArgs := redactArgs(cmd.Args, cmd.Env)
+			log.WithField("arg", redactedCmdArgs[1:]).
+				Debug("running docker build")
 			var b bytes.Buffer
 			w := gio.Safe(&b)
 			stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
@@ -315,7 +316,7 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 					gerrors.WithMessage("could not build docker image"),
 					gerrors.WithOutput(b.String()),
 					gerrors.WithDetails(
-						"args", strings.Join(cmd.Args, " "),
+						"args", strings.Join(redactedCmdArgs, " "),
 						"id", d.ID,
 					),
 				)
@@ -342,6 +343,14 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 		)
 	}
 	return digest, nil
+}
+
+func redactArgs(args, env []string) []string {
+	redacted := make([]string, len(args))
+	for i, arg := range args {
+		redacted[i] = redact.String(arg, env)
+	}
+	return redacted
 }
 
 // digestFrom returns the digest of the built image.

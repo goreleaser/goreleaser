@@ -1,5 +1,6 @@
 ---
 title: "Artifactory"
+description: "Upload GoReleaser build artifacts and packages to one or more JFrog Artifactory instances."
 weight: 200
 ---
 

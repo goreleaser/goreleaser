@@ -1,5 +1,6 @@
 ---
 title: "Deprecation notices"
+description: "Active deprecation notices across GoReleaser configuration options and how to migrate before major releases."
 weight: 30
 ---
 

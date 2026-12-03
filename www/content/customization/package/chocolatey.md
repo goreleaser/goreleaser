@@ -1,5 +1,6 @@
 ---
 title: "Chocolatey Packages"
+description: "Generate and publish Chocolatey nupkg packages for Windows installations using GoReleaser."
 weight: 120
 ---
 

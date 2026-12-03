@@ -1,5 +1,6 @@
 ---
 title: "Arch User Repositories (Sources)"
+description: "Generate and publish source-based PKGBUILD packages to the Arch User Repository (AUR) with GoReleaser."
 linkTitle: AUR Sources
 weight: 130
 ---

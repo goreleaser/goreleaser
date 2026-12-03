@@ -1,5 +1,6 @@
 ---
 title: "Closing Milestones"
+description: "Automatically close matching GitHub, GitLab, or Gitea milestones after a GoReleaser release succeeds."
 weight: 220
 ---
 

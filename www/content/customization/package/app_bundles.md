@@ -1,5 +1,6 @@
 ---
 title: "App Bundles"
+description: "Create macOS .app application bundles from your binaries with GoReleaser Pro."
 weight: 50
 ---
 

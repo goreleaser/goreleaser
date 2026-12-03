@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.11
+description: "GoReleaser v2.11 refines Homebrew Casks, adds Cloudsmith republish and publisher output variables in Pro."
 date: 2025-07-08
 slug: goreleaser-v2.11
 tags: [announcements]

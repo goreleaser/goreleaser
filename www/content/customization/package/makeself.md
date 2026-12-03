@@ -1,5 +1,6 @@
 ---
 title: "Makeself - Self-Extracting Archives"
+description: "Package binaries into self-extracting executable archives using Makeself in GoReleaser."
 linkTitle: Makeself
 weight: 40
 ---

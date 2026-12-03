@@ -60,7 +60,7 @@ func runCommand(ctx *context.Context, dir, binary string, args ...string) error 
 	log.
 		WithField("cmd", append([]string{binary}, args[0])).
 		WithField("cwd", dir).
-		WithField("args", args[1:]).
+		WithField("args", redactArgs(args[1:], cmd.Env)).
 		Debug("running")
 	runErr := cmd.Run()
 	stderrErr := stderr.Close()
@@ -91,7 +91,7 @@ func runCommandWithOutput(ctx *context.Context, dir, binary string, args ...stri
 	log.
 		WithField("cmd", append([]string{binary}, args[0])).
 		WithField("cwd", dir).
-		WithField("args", args[1:]).
+		WithField("args", redactArgs(args[1:], cmd.Env)).
 		Debug("running")
 	out, err := cmd.Output()
 	if out != nil {
@@ -108,4 +108,12 @@ func runCommandWithOutput(ctx *context.Context, dir, binary string, args ...stri
 	}
 
 	return out, nil
+}
+
+func redactArgs(args, env []string) []string {
+	redacted := make([]string, len(args))
+	for i, arg := range args {
+		redacted[i] = redact.String(arg, env)
+	}
+	return redacted
 }

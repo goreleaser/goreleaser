@@ -1,5 +1,6 @@
 ---
 title: "Introduction"
+description: "GoReleaser is a release automation tool for Go, Rust, Zig, JavaScript, TypeScript, and Python projects."
 weight: 10
 ---
 

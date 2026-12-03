@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.20
+description: "GoReleaser v2.20 fixes an inline SSH key disclosure issue and adds conditional ko platforms, GitLab asset types, and cask cleanup."
 date: 2026-11-04
 slug: goreleaser-v2.20
 tags: [announcements]

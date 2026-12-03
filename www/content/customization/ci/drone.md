@@ -1,5 +1,6 @@
 ---
 title: "Drone"
+description: "Configure Drone CI with Git tag fetching to automate GoReleaser releases on tag pushes."
 weight: 70
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Blob Storage - s3, gcs, azblob"
+description: "Upload GoReleaser release artifacts to Amazon S3, Google Cloud Storage, and Azure Blob Storage."
 linkTitle: Blob Storage
 weight: 50
 ---

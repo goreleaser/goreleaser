@@ -1,0 +1,68 @@
+{{- $defaultCard := "card.png" -}}
+{{- $defaultCardAlt := "GoReleaser gopher riding a rocket in a starry night sky" -}}
+{{- $imageURL := "" -}}
+{{- $imageAlt := "" -}}
+{{- $raw := "" -}}
+{{- $fromPage := false -}}
+{{- with $.Params.images -}}
+  {{- $raw = index . 0 -}}
+  {{- $fromPage = true -}}
+{{- else -}}
+  {{- with $.Site.Params.images -}}
+    {{- $raw = index . 0 -}}
+  {{- end -}}
+{{- end -}}
+{{- with $raw -}}
+  {{- $res := "" -}}
+  {{- if $fromPage -}}
+    {{- $res = $.Resources.GetMatch . -}}
+  {{- end -}}
+  {{- with $res -}}
+    {{- $imageURL = .Permalink -}}
+    {{- with $.Params.imageAlt }}{{ $imageAlt = . }}{{ end -}}
+  {{- else -}}
+    {{- $image := $raw -}}
+    {{- if hasPrefix $image "/" -}}
+      {{- $image = relURL (strings.TrimPrefix "/" $image) -}}
+    {{- end -}}
+    {{- $imageURL = $image | absURL -}}
+    {{- if eq (strings.TrimPrefix "/" $raw) $defaultCard -}}
+      {{- $imageAlt = $.Params.imageAlt | default $defaultCardAlt -}}
+    {{- else -}}
+      {{- with $.Params.imageAlt }}{{ $imageAlt = . }}{{ end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
+{{- if $imageURL }}
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="{{ $imageURL }}">
+  {{- with $imageAlt }}
+<meta name="twitter:image:alt" content="{{ . }}">
+  {{- end }}
+{{- else }}
+<meta name="twitter:card" content="summary">
+{{- end }}
+
+{{- $description := "" -}}
+{{- with .Description -}}
+  {{- $description = . -}}
+{{- else -}}
+  {{- if .IsPage -}}
+    {{- $description = .Summary | plainify -}}
+  {{- else -}}
+    {{- with .Site.Params.description -}}
+      {{- $description = . -}}
+    {{- end -}}
+  {{- end -}}
+{{- end }}
+<meta name="twitter:title" content="{{ .Title }}">
+<meta name="twitter:description" content="{{ strings.TrimSpace $description }}">
+
+{{- with site.Params.social.twitter }}
+  {{- $content := . -}}
+  {{- if not (strings.HasPrefix . "@") }}
+    {{- $content = printf "@%v" . -}}
+  {{- end }}
+<meta name="twitter:site" content="{{ $content }}">
+{{- end }}

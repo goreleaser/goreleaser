@@ -1,5 +1,6 @@
 ---
 title: "Changelog"
+description: "Customize changelog generation, commit filtering, grouping, sorting, and formatting in GoReleaser."
 weight: 180
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Docker Images with Ko"
+description: "Build and publish container images for Go projects directly with ko in GoReleaser."
 linkTitle: Ko
 weight: 140
 ---

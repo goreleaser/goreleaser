@@ -1,5 +1,6 @@
 ---
 title: "Signing archives, installers, packages, and checksums"
+description: "Sign GoReleaser archives, packages, installers, and checksum files with GPG or custom signing tools."
 linkTitle: "Archives, installers, packages, and checksums"
 weight: 20
 ---
@@ -109,6 +110,9 @@ signs:
 
     # List of environment variables that will be passed to the signing command
     # as well as the templates.
+    #
+    # Templates: allowed.
+    # Entries can use `.Env`, including the entries defined before them.
     env:
       - FOO=bar
       - HONK=honkhonk

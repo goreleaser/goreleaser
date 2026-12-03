@@ -1,5 +1,6 @@
 ---
 title: Docker build failures
+description: "Fix Docker build context and COPY errors when packaging GoReleaser binaries into container images."
 weight: 50
 ---
 

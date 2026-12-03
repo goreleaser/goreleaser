@@ -1,5 +1,6 @@
 ---
 title: "Split & Merge"
+description: "Split GoReleaser Pro builds across native OS runners and merge artifacts into one release."
 weight: 110
 ---
 

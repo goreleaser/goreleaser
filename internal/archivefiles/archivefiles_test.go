@@ -1,7 +1,11 @@
 package archivefiles
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,6 +256,27 @@ func TestEval(t *testing.T) {
 			{Source: "testdata/a/b/a.txt", Destination: "a.txt"},
 			{Source: "testdata/a/b/c/d.txt", Destination: "d.txt"},
 		}, result)
+	})
+
+	t.Run("first match wins when destinations collide", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		for _, dir := range []string{"first", "second"} {
+			require.NoError(t, os.Mkdir(dir, 0o755))
+			for i := range 30 {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.txt", i)), []byte(dir), 0o644))
+			}
+		}
+
+		result, err := Eval(tmpl, []config.File{
+			{Source: "first/*.txt", Destination: "data"},
+			{Source: "second/*.txt", Destination: "data"},
+		})
+
+		require.NoError(t, err)
+		require.Len(t, result, 30)
+		for _, f := range result {
+			require.True(t, strings.HasPrefix(f.Source, "first/"), "%s should come from the first entry", f.Source)
+		}
 	})
 
 	t.Run("match multiple files within tree without destination", func(t *testing.T) {

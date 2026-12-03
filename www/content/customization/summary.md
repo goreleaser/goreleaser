@@ -1,5 +1,6 @@
 ---
 title: "Release Summary"
+description: "Automatic GitHub Actions job summaries showing everything GoReleaser published during a release run."
 weight: 37
 ---
 

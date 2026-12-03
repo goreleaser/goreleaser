@@ -1,5 +1,6 @@
 ---
 title: Nightly builds with GoReleaser and GitHub Actions
+description: "How the Conduit team set up automated nightly builds and releases using GoReleaser and GitHub Actions."
 date: 2022-05-22
 slug: nightly-actions
 tags:

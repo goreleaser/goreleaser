@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -893,6 +894,112 @@ func TestDependencies(t *testing.T) {
 	})
 
 	require.Equal(t, []string{"snapcraft"}, Pipe{}.Dependencies(ctx))
+}
+
+func TestRunPipeMultipleVariants(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+	// only the metadata goreleaser generates is asserted here, and the pipe
+	// does not check the packed file, so a real snapcraft is not needed.
+	fakeSnapcraft(t)
+	folder := t.TempDir()
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.Mkdir(dist, 0o755))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Dist:        dist,
+		Snapcrafts: []config.Snapcraft{
+			{
+				NameTemplate: defaultNameTemplate,
+				Summary:      "test summary",
+				Description:  "test description",
+				Publish:      true,
+			},
+		},
+	}, testctx.WithCurrentTag("v1.2.3"), testctx.WithVersion("1.2.3"))
+
+	// building more than one variant of any architecture makes
+	// GroupByPlatform add all the variants to its keys.
+	for _, a := range []*artifact.Artifact{
+		{Goarch: "amd64", Goamd64: "v1"},
+		{Goarch: "amd64", Goamd64: "v3"},
+		{Goarch: "arm64", Goarm64: "v8.0"},
+		{Goarch: "arm64", Goarm64: "v9.0"},
+		{Goarch: "386", Go386: "sse2"},
+		{Goarch: "386", Go386: "softfloat"},
+		{Goarch: "ppc64le", Goppc64: "power8"},
+		{Goarch: "s390x"},
+		{Goarch: "arm", Goarm: "6"},
+		{Goarch: "arm", Goarm: "7"},
+		{Goarch: "mips", Gomips: "hardfloat"},
+	} {
+		variant := a.Goamd64 + a.Goarm64 + a.Go386 + a.Goppc64 + a.Goarm + a.Gomips
+		a.Name = "foo"
+		a.Path = filepath.Join(dist, a.Goarch+variant, "foo")
+		a.Goos = "linux"
+		a.Type = artifact.Binary
+		a.Extra = map[string]any{
+			artifact.ExtraID: "foo",
+			"Variant":        variant,
+		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(a.Path), 0o755))
+		require.NoError(t, os.WriteFile(a.Path, []byte(variant), 0o755))
+		ctx.Artifacts.Add(a)
+	}
+
+	require.NoError(t, Pipe{}.Run(ctx))
+
+	// variants the name template does not tell apart are built only once.
+	want := map[string]struct{ arch, variant string }{
+		"foo_1.2.3_linux_amd64":   {"amd64", "v1"},
+		"foo_1.2.3_linux_amd64v3": {"amd64", "v3"},
+		"foo_1.2.3_linux_arm64":   {"arm64", "v8.0"},
+		"foo_1.2.3_linux_386":     {"i386", "softfloat"},
+		"foo_1.2.3_linux_ppc64le": {"ppc64el", "power8"},
+		"foo_1.2.3_linux_s390x":   {"s390x", ""},
+		"foo_1.2.3_linux_armv6":   {"armhf", "6"},
+		"foo_1.2.3_linux_armv7":   {"armhf", "7"},
+	}
+	snaps := ctx.Artifacts.Filter(artifact.ByType(artifact.PublishableSnapcraft)).List()
+	require.Len(t, snaps, len(want))
+	for _, snap := range snaps {
+		name := strings.TrimSuffix(snap.Name, ".snap")
+		require.Contains(t, want, name)
+
+		prime := filepath.Join(dist, name, "prime")
+		yamlFile, err := os.ReadFile(filepath.Join(prime, "meta", "snap.yaml"))
+		require.NoError(t, err)
+		var metadata Metadata
+		require.NoError(t, yaml.Unmarshal(yamlFile, &metadata))
+		require.Equal(t, []string{want[name].arch}, metadata.Architectures)
+
+		binary, err := os.ReadFile(filepath.Join(prime, "foo"))
+		require.NoError(t, err)
+		require.Equal(t, want[name].variant, string(binary))
+	}
+}
+
+func TestRunPipeSameNameForDifferentArchs(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+	fakeSnapcraft(t)
+	folder := t.TempDir()
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.Mkdir(dist, 0o755))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Dist:        dist,
+		Snapcrafts: []config.Snapcraft{
+			{
+				NameTemplate: "{{ .ProjectName }}_{{ .Version }}",
+				Summary:      "test summary",
+				Description:  "test description",
+			},
+		},
+	}, testctx.WithCurrentTag("v1.2.3"), testctx.WithVersion("1.2.3"))
+
+	ctx.Parallelism = 1
+
+	addBinaries(t, ctx, "foo", dist)
+	require.ErrorContains(t, Pipe{}.Run(ctx), "failed to copy binary")
 }
 
 func TestLinuxArch(t *testing.T) {
