@@ -133,7 +133,7 @@ func releaseRepo(ctx *context.Context) config.Repo {
 	}
 }
 
-type packslipPublishFunc func(ctx *context.Context, uploads []*artifact.Artifact) (*artifact.Artifact, error)
+type packslipPublishFunc func(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error)
 
 func doPublish(ctx *context.Context, cl client.Client) error {
 	return doPublishWithPackslip(ctx, cl, packslip.Publish)
@@ -173,13 +173,11 @@ func doPublishWithPackslip(ctx *context.Context, cl client.Client, publishPacksl
 				if err != nil {
 					return err
 				}
-				bundle, err := publishPackslip(ctx, plannedUploads)
+				bundles, err := publishPackslip(ctx, plannedUploads)
 				if err != nil {
 					return err
 				}
-				if bundle != nil {
-					plannedUploads = append(plannedUploads, bundle)
-				}
+				plannedUploads = append(plannedUploads, bundles...)
 			}
 		}
 	}
