@@ -1267,10 +1267,15 @@ func TestBuildStatementFromRealLayer4Formats(t *testing.T) {
 	dist := t.TempDir()
 	b1Dir := filepath.Join(dist, "b1")
 	b2Dir := filepath.Join(dist, "b2")
-	require.NoError(t, os.MkdirAll(b1Dir, 0o755))
-	require.NoError(t, os.MkdirAll(b2Dir, 0o755))
-	bin1 := writeTempFile(t, b1Dir, "tool-a", []byte("binary-a"))
-	bin2 := writeTempFile(t, b2Dir, "tool-b", []byte("binary-b"))
+	b1BaseDir := filepath.Join(dist, "b1-base")
+	b2BaseDir := filepath.Join(dist, "b2-base")
+	for _, d := range []string{b1Dir, b2Dir, b1BaseDir, b2BaseDir} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
+	bin1 := writeTempFile(t, b1Dir, "tool-a", []byte("binary-a-v3"))
+	bin2 := writeTempFile(t, b2Dir, "tool-b", []byte("binary-b-v3"))
+	bin1Base := writeTempFile(t, b1BaseDir, "tool-a", []byte("binary-a-v1"))
+	bin2Base := writeTempFile(t, b2BaseDir, "tool-b", []byte("binary-b-v1"))
 	readme := writeTempFile(t, dist, "README.md", []byte("hello"))
 
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
@@ -1279,7 +1284,7 @@ func TestBuildStatementFromRealLayer4Formats(t *testing.T) {
 			{
 				ID:              "containers",
 				Formats:         []string{"tar", "tgz", "txz", "tzst", "zip"},
-				NameTemplate:    "suite_1.2.3_linux_amd64_v3",
+				NameTemplate:    "suite_1.2.3_{{ .Os }}_{{ .Arch }}_{{ .Amd64 }}",
 				WrapInDirectory: "true",
 				Files: []config.File{
 					{Source: filepath.ToSlash(readme), StripParent: true},
@@ -1289,38 +1294,33 @@ func TestBuildStatementFromRealLayer4Formats(t *testing.T) {
 				ID:           "bare",
 				IDs:          []string{"a"},
 				Formats:      []string{"gz", "xz", "binary"},
-				NameTemplate: "tool-a_1.2.3_linux_amd64_v3",
+				NameTemplate: "tool-a_1.2.3_{{ .Os }}_{{ .Arch }}_{{ .Amd64 }}",
 			},
 		},
 	})
-	ctx.Artifacts.Add(&artifact.Artifact{
-		Type:    artifact.Binary,
-		Name:    "tool-a",
-		Path:    bin1,
-		Goos:    "linux",
-		Goarch:  "amd64",
-		Goamd64: "v3",
-		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
-		Extra: map[string]any{
-			artifact.ExtraID:      "a",
-			artifact.ExtraBinary:  "tool-a",
-			artifact.ExtraBuilder: "go",
-		},
-	})
-	ctx.Artifacts.Add(&artifact.Artifact{
-		Type:    artifact.Binary,
-		Name:    "tool-b",
-		Path:    bin2,
-		Goos:    "linux",
-		Goarch:  "amd64",
-		Goamd64: "v3",
-		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
-		Extra: map[string]any{
-			artifact.ExtraID:      "b",
-			artifact.ExtraBinary:  "tool-b",
-			artifact.ExtraBuilder: "go",
-		},
-	})
+	for _, spec := range []struct {
+		id, name, path, amd64 string
+	}{
+		{"a", "tool-a", bin1, "v3"},
+		{"b", "tool-b", bin2, "v3"},
+		{"a", "tool-a", bin1Base, "v1"},
+		{"b", "tool-b", bin2Base, "v1"},
+	} {
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    spec.name,
+			Path:    spec.path,
+			Goos:    "linux",
+			Goarch:  "amd64",
+			Goamd64: spec.amd64,
+			GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+			Extra: map[string]any{
+				artifact.ExtraID:      spec.id,
+				artifact.ExtraBinary:  spec.name,
+				artifact.ExtraBuilder: "go",
+			},
+		})
+	}
 
 	require.NoError(t, archive.Pipe{}.Default(ctx))
 	require.NoError(t, archive.Pipe{}.Run(ctx))
@@ -1336,7 +1336,7 @@ func TestBuildStatementFromRealLayer4Formats(t *testing.T) {
 			DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/" + out.Name,
 		})
 	}
-	require.Len(t, candidates, 8)
+	require.Len(t, candidates, 16)
 
 	prepared, err := PrepareStatement(candidates)
 	require.NoError(t, err)
@@ -1356,31 +1356,34 @@ func TestBuildStatementFromRealLayer4Formats(t *testing.T) {
 		byName[a.Name] = a
 		require.Equal(t, "linux", a.OS)
 		require.Equal(t, "x86_64", a.Arch)
-		require.Equal(t, "v3", a.Variant)
+		if strings.Contains(a.Name, "_v3") {
+			require.Equal(t, "v3", a.Variant, a.Name)
+		} else {
+			require.Empty(t, a.Variant, a.Name)
+		}
 	}
 
-	require.Equal(t, "tar", byName["suite_1.2.3_linux_amd64_v3.tar"].Format)
-	require.Equal(t, "tar.gz", byName["suite_1.2.3_linux_amd64_v3.tgz"].Format)
-	require.Equal(t, "tar.xz", byName["suite_1.2.3_linux_amd64_v3.txz"].Format)
-	require.Equal(t, "tar.zst", byName["suite_1.2.3_linux_amd64_v3.tzst"].Format)
-	require.Equal(t, "zip", byName["suite_1.2.3_linux_amd64_v3.zip"].Format)
-	for _, name := range []string{
-		"suite_1.2.3_linux_amd64_v3.tar",
-		"suite_1.2.3_linux_amd64_v3.tgz",
-		"suite_1.2.3_linux_amd64_v3.txz",
-		"suite_1.2.3_linux_amd64_v3.tzst",
-		"suite_1.2.3_linux_amd64_v3.zip",
-	} {
-		require.Equal(t, []upstream.Bin{
-			{Path: "suite_1.2.3_linux_amd64_v3/tool-a", Name: "tool-a"},
-			{Path: "suite_1.2.3_linux_amd64_v3/tool-b", Name: "tool-b"},
-		}, byName[name].Bin, name)
-	}
+	for _, suffix := range []string{"v1", "v3"} {
+		prefix := "suite_1.2.3_linux_amd64_" + suffix
+		require.Equal(t, "tar", byName[prefix+".tar"].Format)
+		require.Equal(t, "tar.gz", byName[prefix+".tgz"].Format)
+		require.Equal(t, "tar.xz", byName[prefix+".txz"].Format)
+		require.Equal(t, "tar.zst", byName[prefix+".tzst"].Format)
+		require.Equal(t, "zip", byName[prefix+".zip"].Format)
+		for _, ext := range []string{".tar", ".tgz", ".txz", ".tzst", ".zip"} {
+			name := prefix + ext
+			require.Equal(t, []upstream.Bin{
+				{Path: prefix + "/tool-a", Name: "tool-a"},
+				{Path: prefix + "/tool-b", Name: "tool-b"},
+			}, byName[name].Bin, name)
+		}
 
-	require.Equal(t, "gz", byName["tool-a_1.2.3_linux_amd64_v3.gz"].Format)
-	require.Equal(t, []upstream.Bin{{Path: "tool-a_1.2.3_linux_amd64_v3", Name: "tool-a"}}, byName["tool-a_1.2.3_linux_amd64_v3.gz"].Bin)
-	require.Equal(t, "xz", byName["tool-a_1.2.3_linux_amd64_v3.xz"].Format)
-	require.Equal(t, []upstream.Bin{{Path: "tool-a_1.2.3_linux_amd64_v3", Name: "tool-a"}}, byName["tool-a_1.2.3_linux_amd64_v3.xz"].Bin)
-	require.Equal(t, "raw", byName["tool-a_1.2.3_linux_amd64_v3"].Format)
-	require.Equal(t, []upstream.Bin{{Path: "tool-a_1.2.3_linux_amd64_v3", Name: "tool-a"}}, byName["tool-a_1.2.3_linux_amd64_v3"].Bin)
+		barePrefix := "tool-a_1.2.3_linux_amd64_" + suffix
+		require.Equal(t, "gz", byName[barePrefix+".gz"].Format)
+		require.Equal(t, []upstream.Bin{{Path: barePrefix, Name: "tool-a"}}, byName[barePrefix+".gz"].Bin)
+		require.Equal(t, "xz", byName[barePrefix+".xz"].Format)
+		require.Equal(t, []upstream.Bin{{Path: barePrefix, Name: "tool-a"}}, byName[barePrefix+".xz"].Bin)
+		require.Equal(t, "raw", byName[barePrefix].Format)
+		require.Equal(t, []upstream.Bin{{Path: barePrefix, Name: "tool-a"}}, byName[barePrefix].Bin)
+	}
 }

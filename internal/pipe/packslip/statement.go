@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -211,7 +212,7 @@ type resolvedTarget struct {
 
 func (r resolvedTarget) String() string {
 	if r.universal {
-		return strings.Join([]string{r.os, "universal"}, "/")
+		return path.Join(r.os, "universal")
 	}
 	return formatTarget(r.os, r.arch, r.variant)
 }
@@ -224,7 +225,7 @@ func formatTarget(osName, arch, variant string) string {
 	if variant != "" {
 		parts = append(parts, variant)
 	}
-	return strings.Join(parts, "/")
+	return path.Join(parts...)
 }
 
 func memberLabel(m artifact.ArchiveMember) string {
