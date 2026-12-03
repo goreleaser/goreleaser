@@ -1232,8 +1232,11 @@ func TestRunReleaseDisable(t *testing.T) {
 			},
 		})
 		ctx.Config.Release.Disable = "true"
+		// the disabled release never reads its extra files.
+		ctx.Config.Release.ExtraFiles = []config.ExtraFile{{Glob: filepath.Join(t.TempDir(), "missing.txt")}}
 		require.NoError(t, Pipe{}.Run(ctx))
 		require.Len(t, signed, 1)
+		require.FileExists(t, filepath.Join(ctx.Config.Dist, "packslip.foo.sigstore.json"))
 	})
 }
 
@@ -1266,11 +1269,30 @@ func TestRunSkipUpload(t *testing.T) {
 			},
 		})
 		ctx.Config.Release.SkipUpload = "true"
+		// the release uploads nothing, so it never reads its extra files.
+		ctx.Config.Release.ExtraFiles = []config.ExtraFile{{Glob: filepath.Join(t.TempDir(), "missing.txt")}}
 		require.NoError(t, Pipe{}.Run(ctx))
 		require.Len(t, signed, 1)
 		require.Equal(t,
 			"https://dl.example.com/foo_linux_amd64.tar.gz",
 			signed["github.com/acme/tools/foo"].Predicate.Artifacts[0].URL,
 		)
+		require.FileExists(t, filepath.Join(ctx.Config.Dist, "packslip.foo.sigstore.json"))
 	})
+}
+
+// A release that uploads still reads its extra files, so one that is missing
+// is found before anything is signed.
+func TestRunMissingReleaseExtraFile(t *testing.T) {
+	setToken(t)
+	signed := stubSign(t)
+	ctx := monorepoCtx(t, []config.Packslip{
+		{
+			IDs: []string{"foo"}, Project: "github.com/acme/tools/foo",
+			URLTemplate: "https://dl.example.com/{{ .ArtifactName }}",
+		},
+	})
+	ctx.Config.Release.ExtraFiles = []config.ExtraFile{{Glob: filepath.Join(t.TempDir(), "missing.txt")}}
+	require.ErrorIs(t, Pipe{}.Run(ctx), os.ErrNotExist)
+	require.Empty(t, signed)
 }

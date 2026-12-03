@@ -147,14 +147,22 @@ func (Pipe) Run(ctx *context.Context) error {
 	// build every statement before signing any, so a bad entry does not
 	// leave the others recorded in the transparency log.
 	// release.extra_files are added to the release later, so check the
-	// manifest names against them too.
-	extraFiles, err := extrafiles.Find(ctx, ctx.Config.Release.ExtraFiles)
+	// manifest names against them too. A release that uploads nothing never
+	// reads them, so a file of theirs that is missing is not an error here.
+	var extraFiles map[string]string
+	noUploads, err := releaseWithoutUploads(ctx)
 	if err != nil {
 		return err
 	}
-	extraFiles, err = extrafiles.UploadNames(extraFiles)
-	if err != nil {
-		return err
+	if noUploads == "" {
+		extraFiles, err = extrafiles.Find(ctx, ctx.Config.Release.ExtraFiles)
+		if err != nil {
+			return err
+		}
+		extraFiles, err = extrafiles.UploadNames(extraFiles)
+		if err != nil {
+			return err
+		}
 	}
 	var manifests []manifest
 	names := map[string]bool{}
@@ -205,6 +213,24 @@ func (Pipe) Run(ctx *context.Context) error {
 	return nil
 }
 
+// releaseWithoutUploads returns the name of the setting that keeps the
+// release from uploading files, or "" when it uploads them.
+func releaseWithoutUploads(ctx *context.Context) (string, error) {
+	for _, setting := range []struct{ name, value string }{
+		{"release.disable", ctx.Config.Release.Disable},
+		{"release.skip_upload", ctx.Config.Release.SkipUpload},
+	} {
+		set, err := tmpl.New(ctx).Bool(setting.value)
+		if err != nil {
+			return "", err
+		}
+		if set {
+			return setting.name, nil
+		}
+	}
+	return "", nil
+}
+
 // checkNoOverwrite refuses a manifest name that matches an existing artifact
 // or release extra file, by upload name or by file, or a file already in dist.
 // Writing the manifest would otherwise replace a file that was already hashed
@@ -244,17 +270,12 @@ func build(ctx *context.Context, cfg config.Packslip, token string, identity pac
 	}
 	urlTemplate := cfg.URLTemplate
 	if urlTemplate == "" {
-		for _, setting := range []struct{ name, value string }{
-			{"release.disable", ctx.Config.Release.Disable},
-			{"release.skip_upload", ctx.Config.Release.SkipUpload},
-		} {
-			set, err := tmpl.New(ctx).Bool(setting.value)
-			if err != nil {
-				return nil, err
-			}
-			if set {
-				return nil, fmt.Errorf("packslips.url_template must be set when %s is set, as the release has no assets to link to", setting.name)
-			}
+		noUploads, err := releaseWithoutUploads(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if noUploads != "" {
+			return nil, fmt.Errorf("packslips.url_template must be set when %s is set, as the release has no assets to link to", noUploads)
 		}
 		// the URLs point at the release, so only describe what it uploads.
 		filters = append(filters, artifact.ByIDs(ctx.Config.Release.IDs...))
