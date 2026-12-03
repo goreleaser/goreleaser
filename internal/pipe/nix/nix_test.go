@@ -443,7 +443,7 @@ func TestRunPipe(t *testing.T) {
 			nix: config.Nix{
 				Name:        "foobin",
 				IDs:         []string{"binary-name-with-space"},
-				PostInstall: "mkdir -p $out/share\ncat > $out/share/foo.conf <<EOF\n  key: value\n\n  other: 1\nEOF\n",
+				PostInstall: "mkdir -p $out/share\ncat > $out/share/foo.conf <<EOF\n  key: value\n\n  spaces:  \n  tab:\t\n  cost: $  \nEOF\n",
 				Repository: config.RepoRef{
 					Owner: "foo",
 					Name:  "bar",
@@ -1601,9 +1601,11 @@ func TestApplyScript(t *testing.T) {
 		wantErr error
 	}{
 		"same":                 {script: "echo {{ .ProjectName }}", arts: binaries},
-		"same lines":           {script: `{{ if eq .Os "linux" }}echo ok {{ else }}echo ok{{ end }}`, arts: binaries, want: "echo ok"},
+		"same lines":           {script: `{{ if eq .Os "linux" }}echo ok{{ else }}echo {{ "ok" }}{{ end }}`, arts: binaries, want: "echo ok"},
 		"keeps indentation":    {script: "\ncat <<EOF\n  a\n\n  b\nEOF\n\n", arts: binaries, want: "cat <<EOF\n  a\n\n  b\nEOF"},
 		"indentation differs":  {script: `{{ if eq .Os "linux" }} {{ end }}echo ok`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"trailing differs":     {script: `echo ok{{ if eq .Os "linux" }} {{ end }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"keeps trailing":       {script: "cat <<EOF\nkey: value  \t\nEOF", arts: binaries, want: "cat <<EOF\nkey: value  \t\nEOF"},
 		"now":                  {script: `echo {{ .Now.Format "15:04:05.000000000" }}`, arts: binaries},
 		"os and time":          {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
 		"os and time reversed": {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: []*artifact.Artifact{binaries[1], binaries[0]}, wantErr: ErrBinaryScriptDiffers},

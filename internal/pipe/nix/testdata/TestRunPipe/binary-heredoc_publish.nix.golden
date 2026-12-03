@@ -20,6 +20,7 @@ stdenvNoCC.mkDerivation {
   pname = "foobin";
   version = "1.2.1";
   src = fetchurl {
+    name = "source";
     url = urlMap.${system};
     sha256 = shaMap.${system};
   };
@@ -39,7 +40,9 @@ stdenvNoCC.mkDerivation {
     cat > $out/share/foo.conf <<EOF
       key: value
 
-      other: 1
+      spaces:  ${""}
+      tab:	${""}
+      cost: $  ${""}
     EOF
   '';
 

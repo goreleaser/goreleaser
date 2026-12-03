@@ -341,6 +341,10 @@ func preparePkg(
 	if err != nil {
 		return "", err
 	}
+	if binary {
+		installs = keepTrailingSpaces(installs)
+		postInstall = keepTrailingSpaces(postInstall)
+	}
 
 	inputs := []string{"installShellFiles"}
 	dependencies := depNames(nix.Dependencies)
@@ -630,11 +634,11 @@ func postInstall(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact
 // postInstallAnchor is a no-op shell comment, see postInstall.
 const postInstallAnchor = "# keeps the indentation of the lines below"
 
-// allIndented reports whether there are lines and every non-empty one starts
+// allIndented reports whether there are lines and every non-blank one starts
 // with a space.
 func allIndented(lines []string) bool {
 	for _, line := range lines {
-		if line != "" && !strings.HasPrefix(line, " ") {
+		if !isBlank(line) && !strings.HasPrefix(line, " ") {
 			return false
 		}
 	}
@@ -813,27 +817,44 @@ func binInstallFormats(nix config.Nix, binary bool) []string {
 
 // scriptLines splits a rendered script into the lines of the package. Archive
 // packages trim every line and drop blank ones, as before. Raw-binary packages
-// keep the indentation and the blank lines inside the script, e.g. in a
-// heredoc, and drop only trailing whitespace and the blank lines around it.
+// keep every byte of the script, e.g. of a heredoc, and drop only the blank
+// lines around it, so that a blank script has no lines.
 func scriptLines(art *artifact.Artifact, s string) []string {
 	if art.Type != artifact.UploadableBinary {
 		return split(s)
 	}
 	lines := strings.Split(s, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimRight(lines[i], " \t\r")
-	}
 	start, end := 0, len(lines)
-	for start < end && lines[start] == "" {
+	for start < end && isBlank(lines[start]) {
 		start++
 	}
-	for end > start && lines[end-1] == "" {
+	for end > start && isBlank(lines[end-1]) {
 		end--
 	}
 	if start == end {
 		return nil
 	}
 	return lines[start:end]
+}
+
+func isBlank(line string) bool {
+	return strings.TrimSpace(line) == ""
+}
+
+// keepTrailingSpaces ends a raw-binary script line that ends in whitespace with
+// an empty nix interpolation, so that doBuildPkg, which trims trailing spaces,
+// keeps them, and so does an editor that trims the generated file. The
+// interpolation follows whitespace, so a `$` before it cannot turn it into the
+// `$${` escape.
+func keepTrailingSpaces(lines []string) []string {
+	result := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimRight(line, " \t\r") != line {
+			line += `${""}`
+		}
+		result = append(result, line)
+	}
+	return result
 }
 
 func split(s string) []string {

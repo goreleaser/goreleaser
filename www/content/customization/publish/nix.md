@@ -152,8 +152,8 @@ template such as `{{ .Binary }}` or `{{ .Os }}` that differs between them makes
 the pipe fail. The `time` function reads the clock on every use, so it can also
 render differently: use `{{ .Now.Format "..." }}` for a stable value.
 
-In these packages, the scripts keep their indentation and blank lines (e.g. in
-a heredoc), and they are templated once: their output is not parsed as a
+In these packages, the scripts keep their indentation, blank lines and trailing
+whitespace (e.g. in a heredoc), and they are templated once: their output is not parsed as a
 template again. With `dependencies`, the binary is wrapped with
 `makeBinaryWrapper`, which keeps any character of its name as is.
 

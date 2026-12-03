@@ -22,6 +22,7 @@ stdenvNoCC.mkDerivation {
   pname = "foobin";
   version = "1.2.1";
   src = fetchurl {
+    name = "source";
     url = urlMap.${system};
     sha256 = shaMap.${system};
   };

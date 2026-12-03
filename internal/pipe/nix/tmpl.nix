@@ -93,6 +93,11 @@ stdenvNoCC.mkDerivation {
   pname = "{{ .Name }}";
   version = "{{ .Version }}";
   src = fetchurl {
+    {{- /* fetchurl names the download after the URL, which may hold
+      characters that are not valid in a store path name, e.g. `%`. */}}
+    {{- if .Binary }}
+    name = "source";
+    {{- end }}
     url = urlMap.${system};
     sha256 = shaMap.${system};
   };
