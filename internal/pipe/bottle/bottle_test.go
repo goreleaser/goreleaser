@@ -58,6 +58,50 @@ func TestFormulaClass(t *testing.T) {
 	}
 }
 
+func TestExplicitVersion(t *testing.T) {
+	// Each name Homebrew's Version.detect reads as the version is left
+	// out; the others keep an explicit version (checked against
+	// Homebrew 7.0's Version.detect).
+	for url, want := range map[string]string{
+		"https://x/v1.2.3/foo-1.2.3.tar.gz":                  "",
+		"https://x/v1.2.3/foo_1.2.3.tgz":                     "",
+		"https://x/v1.2.3/foo-v1.2.3.zip":                    "",
+		"https://x/v1.2.3/foo-cli-1.2.3.tar.xz":              "",
+		"https://x/v1.2.3/foo.tar.gz":                        "1.2.3",
+		"https://x/v1.2.3/1.2.3.tar.gz":                      "1.2.3",
+		"https://x/v1.2.3/foo-1.2.3-SNAPSHOT-abc1234.tar.gz": "1.2.3",
+		"https://x/v1.2.3/foo-1.2.3.tar":                     "1.2.3",
+		"https://x/v1.2.3/foo-11.2.3.tar.gz":                 "1.2.3",
+	} {
+		require.Equal(t, want, explicitVersion(url, "1.2.3"), url)
+	}
+	// a prerelease always states its version.
+	require.Equal(t, "1.2.3-rc.1", explicitVersion("https://x/foo-1.2.3-rc.1.tar.gz", "1.2.3-rc.1"))
+}
+
+func TestStripLinkerStrip(t *testing.T) {
+	for in, want := range map[string]string{
+		"-s -w -X main.version=1.2.3": "-X main.version=1.2.3",
+		"-X main.version=1.2.3 -s -w": "-X main.version=1.2.3",
+		"-w":                          "",
+		"-X main.a=1 -X main.b=2":     "-X main.a=1 -X main.b=2",
+		"-extldflags -s -X main.a=1":  "-extldflags -s -X main.a=1",
+		"-s -w -extldflags -w":        "-extldflags -w",
+	} {
+		require.Equal(t, want, stripLinkerStrip(in), in)
+	}
+}
+
+func TestFormulaOutputOnlyWhenNotFormulaName(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Name = "foo-cli"
+	ctx := setup(t, cfg, true)
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args(ldflags:, output: bin/"foo"), "./cmd/foo"`)
+}
+
 func TestRubyQuote(t *testing.T) {
 	require.Equal(t, `"a \"b\" \\ \#{x}\n"`, rubyQuote("a \"b\" \\ #{x}\n"))
 }
@@ -366,7 +410,7 @@ func TestFormulaEllipsisMain(t *testing.T) {
 	require.NoError(t, Archive{}.Run(ctx))
 	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
 	require.NoError(t, err)
-	require.Contains(t, out, `*std_go_args(ldflags: "-s -w -X main.version=1.2.3", output: bin/"foo"), "./cmd/foo"`)
+	require.Contains(t, out, `system "go", "build", *std_go_args(ldflags:), "./cmd/foo"`)
 	require.NotContains(t, out, `"./..."`)
 }
 
