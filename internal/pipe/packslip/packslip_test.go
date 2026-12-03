@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/universalbinary"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
+	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	packslip "github.com/jdx/packslip/go"
@@ -263,21 +265,8 @@ func TestDescribe(t *testing.T) {
 				Requires: &packslip.Requires{Libs: &[]string{}},
 			},
 		},
-		// the archive writer turns backslashes into slashes in every entry.
-		"backslash path in an archive": {
-			in: artifact.Artifact{
-				Type: artifact.UploadableArchive, Name: "tool_1.0.0_windows_amd64.zip", Goos: "windows", Goarch: "amd64",
-				Extra: map[string]any{
-					artifact.ExtraFormat:    "zip",
-					artifact.ExtraWrappedIn: "tool_1.0.0",
-					artifact.ExtraBinaries:  []string{`bin\\app.exe`},
-				},
-			},
-			want: packslip.Artifact{
-				Name: "tool_1.0.0_windows_amd64.zip", OS: "windows", Arch: "x86_64", Format: "zip",
-				URL: "https://example.com/x", Bin: []packslip.Bin{packslip.NewBin("tool_1.0.0/bin/app.exe")},
-			},
-		},
+		// the command of a bare binary is the last segment of its path,
+		// whichever separator the path was written with.
 		"backslash path in a compressed binary": {
 			in: artifact.Artifact{
 				Type: artifact.UploadableArchive, Name: "app_windows_amd64.gz", Goos: "windows", Goarch: "amd64",
@@ -589,6 +578,79 @@ func TestRunUniversalBinaryCPULevels(t *testing.T) {
 				}
 			}
 			require.Equal(t, 1, universal)
+		})
+	}
+}
+
+// The signed executable path must be the name the entry has in the archive.
+// The archive writer only turns backslashes into slashes on Windows, so
+// elsewhere a backslash in the wrap directory or the binary name stays in the
+// entry name, and the archive is refused before anything is signed.
+func TestRunArchiveEntryPath(t *testing.T) {
+	for name, tt := range map[string]struct {
+		wrap, binary string
+		backslash    bool
+	}{
+		"plain":                      {binary: "tool"},
+		"wrap directory":             {wrap: "tools/bin", binary: "tool"},
+		"binary in a directory":      {wrap: "tools", binary: "bin/tool"},
+		"backslash in the wrap":      {wrap: `tools\bin`, binary: "tool", backslash: true},
+		"backslash in the binary":    {wrap: "tools", binary: `bin\tool`, backslash: true},
+		"backslash without wrapping": {binary: `bin\tool`, backslash: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setToken(t)
+			signed := stubSign(t)
+			dist := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        dist,
+				ProjectName: "tool",
+				Release:     config.Release{GitHub: config.Repo{Owner: "acme", Name: "tools"}},
+				GitHubURLs:  config.GitHubURLs{Download: "https://github.com"},
+				Archives: []config.Archive{{
+					ID:              "tool",
+					IDs:             []string{"tool"},
+					Formats:         []string{"tar.gz"},
+					NameTemplate:    "tool_{{ .Os }}_{{ .Arch }}",
+					WrapInDirectory: tt.wrap,
+				}},
+				Packslips: []config.Packslip{{}},
+			}, testctx.GitHubTokenType, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
+			ctx.Git.FullCommit = "0123456789abcdef0123456789abcdef01234567"
+			ctx.Git.URL = "git@github.com:acme/tools.git"
+			path := filepath.Join(dist, "tool")
+			require.NoError(t, os.WriteFile(path, []byte("tool"), 0o755))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.Binary, Name: tt.binary, Path: path,
+				Goos: "darwin", Goarch: "arm64",
+				Extra: map[string]any{
+					artifact.ExtraID:     "tool",
+					artifact.ExtraBinary: "tool",
+					artifact.ExtraExt:    "",
+				},
+			})
+			require.NoError(t, archive.Pipe{}.Default(ctx))
+			require.NoError(t, archive.Pipe{}.Run(ctx))
+			entries := testlib.LsArchive(t, filepath.Join(dist, "tool_darwin_arm64.tar.gz"), "tar.gz")
+			require.Len(t, entries, 1)
+			entry := entries[0]
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			err := Pipe{}.Run(ctx)
+			if runtime.GOOS != "windows" {
+				require.Equal(t, tt.backslash, strings.Contains(entry, `\`))
+			}
+			if strings.Contains(entry, `\`) {
+				require.ErrorContains(t, err, "cannot contain a backslash")
+				require.ErrorContains(t, err, entry)
+				require.Empty(t, signed)
+				require.NoFileExists(t, filepath.Join(dist, "packslip.sigstore.json"))
+				return
+			}
+			require.NoError(t, err)
+			artifacts := signed["github.com/acme/tools"].Predicate.Artifacts
+			require.Len(t, artifacts, 1)
+			require.Equal(t, []packslip.Bin{packslip.NewBin(entry)}, artifacts[0].Bin)
 		})
 	}
 }

@@ -113,7 +113,10 @@ entry with the tool's `project` is enough.
   binary has no architecture, so one joined from a slice built for a CPU level
   other than the default, such as `goamd64: v3`, is refused rather than
   described as runnable on every Mac.
-- Executable paths inside archives, including the wrapping directory.
+- Executable paths inside archives, including the wrapping directory. Packslip
+  paths use `/`, so an archive whose executable path has a backslash, as
+  `wrap_in_directory: 'tools\bin'` gives when releasing from Linux or macOS,
+  is refused.
 - Linux builds that GoReleaser inspected and found statically linked are
   described as needing no shared libraries, so they fit both glibc and musl
   hosts. For dynamically linked Linux builds, GoReleaser reads the ELF program

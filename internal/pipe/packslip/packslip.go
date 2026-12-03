@@ -20,6 +20,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/extrafiles"
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/archive"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -386,26 +387,33 @@ func describe(a *artifact.Artifact, url string) (packslip.Artifact, error) {
 			out.Bin = []packslip.Bin{packslip.NewBareBin(a.Name, "raw", path.Base(slash(bin)))}
 		}
 	default:
-		wrap := slash(artifact.ExtraOr(*a, artifact.ExtraWrappedIn, ""))
+		wrap := artifact.ExtraOr(*a, artifact.ExtraWrappedIn, "")
 		bins := artifact.ExtraOr(
 			*a,
 			artifact.ExtraPackslipBins,
 			artifact.ExtraOr(*a, artifact.ExtraBinaries, []string{}),
 		)
 		for _, bin := range bins {
-			bin = slash(bin)
 			if isBare(format) {
-				out.Bin = append(out.Bin, packslip.NewBareBin(a.Name, format, path.Base(bin)))
+				out.Bin = append(out.Bin, packslip.NewBareBin(a.Name, format, path.Base(slash(bin))))
 				break
 			}
-			out.Bin = append(out.Bin, packslip.NewBin(path.Join(wrap, bin)))
+			// the signed path must be the name the archive writer gave the
+			// entry. On a host other than Windows the writer keeps a
+			// backslash in that name, and no packslip path names such an
+			// entry: consumers read a backslash as a directory separator.
+			entry := archive.EntryName(wrap, bin)
+			if strings.Contains(entry, `\`) {
+				return packslip.Artifact{}, fmt.Errorf("cannot describe '%s' in archive '%s': packslip paths cannot contain a backslash, use '/' in wrap_in_directory and binary names", entry, a.Name)
+			}
+			out.Bin = append(out.Bin, packslip.NewBin(entry))
 		}
 	}
 	return out, nil
 }
 
-// slash converts backslashes to slashes, as the archive writer does for the
-// name of every entry, so the signed path is the one in the archive.
+// slash converts backslashes to slashes, so that the command name of a bare
+// binary is its last path segment whichever separator its builder used.
 func slash(p string) string {
 	return strings.ReplaceAll(p, "\\", "/")
 }

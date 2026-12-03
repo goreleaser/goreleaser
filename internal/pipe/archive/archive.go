@@ -534,9 +534,15 @@ type EnhancedArchive struct {
 	wrap string
 }
 
+// EntryName returns the name a file added with the given destination has
+// inside an archive wrapped in the wrap directory.
+func EntryName(wrap, destination string) string {
+	return filepath.ToSlash(filepath.Join(wrap, destination))
+}
+
 // Add adds a file.
 func (d EnhancedArchive) Add(f config.File) error {
-	name := filepath.ToSlash(filepath.Join(d.wrap, f.Destination))
+	name := EntryName(d.wrap, f.Destination)
 	log.Debugf("adding file: %s as %s", f.Source, name)
 	ff := config.File{
 		Source:      f.Source,
