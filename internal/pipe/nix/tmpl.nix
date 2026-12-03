@@ -41,25 +41,25 @@ let
 
   urlMap = {
     {{- with  .Archives.linux386.URL }}
-    i686-linux = {{ . | nixString | printf "{{ %q }}" }};
+    i686-linux = "{{ . }}";
     {{- end }}
     {{- with  .Archives.linuxamd64.URL }}
-    x86_64-linux = {{ . | nixString | printf "{{ %q }}" }};
+    x86_64-linux = "{{ . }}";
     {{- end }}
     {{- with  .Archives.linuxarm6.URL }}
-    armv6l-linux = {{ . | nixString | printf "{{ %q }}" }};
+    armv6l-linux = "{{ . }}";
     {{- end }}
     {{- with  .Archives.linuxarm7.URL }}
-    armv7l-linux = {{ . | nixString | printf "{{ %q }}" }};
+    armv7l-linux = "{{ . }}";
     {{- end }}
     {{- with  .Archives.linuxarm64.URL }}
-    aarch64-linux = {{ . | nixString | printf "{{ %q }}" }};
+    aarch64-linux = "{{ . }}";
     {{- end }}
     {{- with  .Archives.darwinamd64.URL }}
-    x86_64-darwin = {{ . | nixString | printf "{{ %q }}" }};
+    x86_64-darwin = "{{ . }}";
     {{- end }}
     {{- with  .Archives.darwinarm64.URL }}
-    aarch64-darwin = {{ . | nixString | printf "{{ %q }}" }};
+    aarch64-darwin = "{{ . }}";
     {{- end }}
   };
 
@@ -114,7 +114,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     {{- range $index, $element := .Install }}
-    {{ . | printf "{{ %q }}" -}}
+    {{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end -}}
     {{- end }}
     runHook postInstall
   '';
@@ -122,7 +122,7 @@ stdenvNoCC.mkDerivation {
   {{- with .PostInstall }}
   postInstall = ''
     {{- range $index, $element := . }}
-    {{ . | printf "{{ %q }}" -}}
+    {{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end -}}
     {{- end }}
   '';
   {{- end }}

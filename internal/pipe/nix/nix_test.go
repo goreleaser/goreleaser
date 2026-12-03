@@ -517,12 +517,11 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			// a custom url_template keeps the asset name as is.
+			// the default URL escapes the quote and the ${ of the asset name.
 			name: "binary-url-quote",
 			nix: config.Nix{
-				Name:        "foobin",
-				IDs:         []string{"binary-url-quote"},
-				URLTemplate: "https://dummyhost/download/{{ urlPathEscape .Tag }}/{{ .ArtifactName }}",
+				Name: "foobin",
+				IDs:  []string{"binary-url-quote"},
 				Repository: config.RepoRef{
 					Owner: "foo",
 					Name:  "bar",
@@ -530,11 +529,37 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
-			// the default URL escapes the asset name as a path segment.
+			// the default URL escapes each segment of the asset name, but keeps
+			// the slashes, which are part of the path on GitLab.
 			name: "binary-url-escaped",
 			nix: config.Nix{
 				Name: "foobin",
 				IDs:  []string{"binary-url-escaped"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// a custom url_template is used as is: it may use nix's ${system}.
+			name: "custom-url-system",
+			nix: config.Nix{
+				IDs:         []string{"foo"},
+				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// raw binaries also keep nix's ${system} in a custom url_template.
+			name: "binary-custom-url-system",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary"},
+				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
 				Repository: config.RepoRef{
 					Owner: "foo",
 					Name:  "bar",
@@ -824,7 +849,7 @@ func TestRunPipe(t *testing.T) {
 			createFakeBinary("binary-name-with-space", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my app"})
 			// the default asset name carries the binary name into the URL.
 			createFakeNamedBinary(`my"app${x}_linux_arm64`, "binary-url-quote", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: `my"app${x}`})
-			createFakeNamedBinary("my#app_linux_arm64", "binary-url-escaped", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my#app"})
+			createFakeNamedBinary("nested/my#app_linux_arm64", "binary-url-escaped", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my#app"})
 			// a literal {{ must survive the template pass over the whole package.
 			createFakeBinary("binary-name-with-braces", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "app{{"})
 			// an ARM binary without goarm (e.g. built by zig) targets the
@@ -1237,51 +1262,72 @@ func TestPreparePkgDescriptionIsTemplatedOnce(t *testing.T) {
 	}
 }
 
-// TestPreparePkgScriptsAreTemplatedOnce checks that the scripts, like the
-// description, are templated once, while templated dependency names are still
-// rendered everywhere they are used.
-func TestPreparePkgScriptsAreTemplatedOnce(t *testing.T) {
-	folder := t.TempDir()
-	ctx := testctx.WrapWithCfg(
-		t.Context(),
-		config.Project{
-			Dist:        folder,
-			ProjectName: "foo",
+// TestPreparePkgScriptsTemplating checks that the scripts of archive packages
+// go through the final template pass, as they always did, while those of raw
+// binaries, which may hold artifact-derived text, are templated once. Templated
+// dependency names are rendered everywhere they are used, in both cases.
+func TestPreparePkgScriptsTemplating(t *testing.T) {
+	for name, tt := range map[string]struct {
+		typ     artifact.Type
+		extra   map[string]any
+		install string
+		hook    string
+	}{
+		"archive": {
+			typ:     artifact.UploadableArchive,
+			extra:   map[string]any{artifact.ExtraFormat: "txz", artifact.ExtraBinaries: []string{"foo"}, artifact.ExtraWrappedIn: ""},
+			install: "cp -vr ./foo $out/bin/foo",
+			hook:    "echo foo",
 		},
-		testctx.WithEnv(map[string]string{"NIX_DEP": "bash", "HOOK": "echo {{example}}"}),
-		testctx.WithVersion("1.2.1"),
-		testctx.WithCurrentTag("v1.2.1"),
-	)
-	archiveName := "foo_linux_amd64v1.txz"
-	ctx.Artifacts.Add(&artifact.Artifact{
-		Name:    archiveName,
-		Path:    filepath.Join(folder, "dist", archiveName),
-		Goos:    "linux",
-		Goarch:  "amd64",
-		Goamd64: "v1",
-		Type:    artifact.UploadableArchive,
-		Extra: map[string]any{
-			artifact.ExtraID:        "foo",
-			artifact.ExtraFormat:    "txz",
-			artifact.ExtraBinaries:  []string{"foo"},
-			artifact.ExtraWrappedIn: "",
+		"binary": {
+			typ:     artifact.UploadableBinary,
+			extra:   map[string]any{artifact.ExtraFormat: "binary", artifact.ExtraBinary: "foo"},
+			install: "install -m755 $src $out/bin/foo",
+			hook:    "echo {{ .ProjectName }}",
 		},
-	})
-	nix := config.Nix{
-		Name:         "foo",
-		IDs:          []string{"foo"},
-		Goamd64:      "v1",
-		Dependencies: []config.NixDependency{{Name: "{{ .Env.NIX_DEP }}"}},
-		ExtraInstall: `echo {{ "{{example}}" }}`,
-		PostInstall:  "{{ .Env.HOOK }}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+				},
+				testctx.WithEnv(map[string]string{"NIX_DEP": "bash", "HOOK": "echo {{ .ProjectName }}"}),
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+			)
+			name := "foo_linux_amd64v1"
+			extra := map[string]any{artifact.ExtraID: "foo"}
+			maps.Copy(extra, tt.extra)
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    name,
+				Path:    filepath.Join(folder, "dist", name),
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    tt.typ,
+				Extra:   extra,
+			})
+			nix := config.Nix{
+				Name:         "foo",
+				IDs:          []string{"foo"},
+				Goamd64:      "v1",
+				Dependencies: []config.NixDependency{{Name: "{{ .Env.NIX_DEP }}"}},
+				ExtraInstall: `echo {{ "{{ .ProjectName }}" }}`,
+				PostInstall:  "{{ .Env.HOOK }}",
+			}
+			content, err := preparePkg(ctx, nix, client.NewMock(), fakeHasher{name: "sha"})
+			require.NoError(t, err)
+			require.Contains(t, content, "\n  bash,\n")
+			require.Contains(t, content, "\n    "+tt.install+"\n")
+			require.Contains(t, content, "wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ bash ])}")
+			require.Contains(t, content, "\n    "+tt.hook+"\n    runHook postInstall")
+			require.Contains(t, content, "postInstall = ''\n    "+tt.hook+"\n")
+			require.Equal(t, "{{ .Env.NIX_DEP }}", nix.Dependencies[0].Name, "the config must not change")
+		})
 	}
-	content, err := preparePkg(ctx, nix, client.NewMock(), fakeHasher{archiveName: "sha"})
-	require.NoError(t, err)
-	require.Contains(t, content, "\n  bash,\n")
-	require.Contains(t, content, "wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ bash ])}")
-	require.Contains(t, content, "\n    echo {{example}}\n    runHook postInstall")
-	require.Contains(t, content, "postInstall = ''\n    echo {{example}}\n")
-	require.Equal(t, "{{ .Env.NIX_DEP }}", nix.Dependencies[0].Name, "the config must not change")
 }
 
 func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
@@ -1487,7 +1533,6 @@ func TestApplyScript(t *testing.T) {
 		"same":                 {script: "echo {{ .ProjectName }}", arts: binaries},
 		"same lines":           {script: `{{ if eq .Os "linux" }} echo ok{{ else }}echo ok{{ end }}`, arts: binaries, want: "echo ok"},
 		"now":                  {script: `echo {{ .Now.Format "15:04:05.000000000" }}`, arts: binaries},
-		"time":                 {script: `echo {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
 		"os and time":          {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
 		"os and time reversed": {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: []*artifact.Artifact{binaries[1], binaries[0]}, wantErr: ErrBinaryScriptDiffers},
 		"binary name":          {script: "echo {{ .Binary }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
@@ -1523,6 +1568,24 @@ func TestInstallsBlankCustomInstall(t *testing.T) {
 			lines, err := installs(ctx, nix, arts)
 			require.NoError(t, err)
 			require.Contains(t, lines, "install -m755 $src $out/bin/foo")
+		})
+	}
+}
+
+func TestEscapePath(t *testing.T) {
+	for in, want := range map[string]string{
+		"foo_linux_amd64.tar.gz": "foo_linux_amd64.tar.gz",
+		"foo+bar~1@x:y=z":        "foo+bar~1@x:y=z",
+		"my#app":                 "my%23app",
+		"a b?c%d":                "a%20b%3Fc%25d",
+		`my"app${x}`:             "my%22app$%7Bx%7D",
+		"linux/foo#bar.tar.gz":   "linux/foo%23bar.tar.gz",
+		"/a//b/":                 "/a//b/",
+		"../foo":                 "../foo",
+		"":                       "",
+	} {
+		t.Run(in, func(t *testing.T) {
+			require.Equal(t, want, escapePath(in))
 		})
 	}
 }

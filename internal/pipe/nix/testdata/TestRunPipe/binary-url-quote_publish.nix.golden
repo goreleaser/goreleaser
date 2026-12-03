@@ -13,7 +13,7 @@ let
   };
 
   urlMap = {
-    aarch64-linux = "https://dummyhost/download/v1.2.1/my\"app\${x}_linux_arm64";
+    aarch64-linux = "https://dummyhost/download/v1.2.1/my%22app$%7Bx%7D_linux_arm64";
   };
 in
 stdenvNoCC.mkDerivation {

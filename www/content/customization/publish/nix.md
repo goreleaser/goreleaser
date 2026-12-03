@@ -33,8 +33,8 @@ nix:
 
     # URL which is determined by the given Token (github, gitlab or gitea).
     #
-    # Default depends on the client. In the default, the asset name is escaped
-    # as a URL path segment.
+    # Default depends on the client. In the default, each path segment of the
+    # asset name is escaped.
     # Templates: allowed.
     url_template: "https://github.mycompany.com/foo/bar/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
 

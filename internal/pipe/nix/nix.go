@@ -318,15 +318,18 @@ func preparePkg(
 		nix.URLTemplate = url
 	}
 
-	// Dependency names may be templates. Render them before they are used in
-	// the install lines, which the final template pass leaves as they are.
-	nix.Dependencies = slices.Clone(nix.Dependencies)
-	for i := range nix.Dependencies {
-		name, err := tmpl.New(ctx).Apply(nix.Dependencies[i].Name)
-		if err != nil {
-			return "", err
+	if binary {
+		// Dependency names may be templates. Render them before they are used
+		// in the install lines, which the final template pass leaves as they
+		// are for raw binaries.
+		nix.Dependencies = slices.Clone(nix.Dependencies)
+		for i := range nix.Dependencies {
+			name, err := tmpl.New(ctx).Apply(nix.Dependencies[i].Name)
+			if err != nil {
+				return "", err
+			}
+			nix.Dependencies[i].Name = name
 		}
-		nix.Dependencies[i].Name = name
 	}
 
 	installs, err := installs(ctx, nix, archives)
@@ -385,9 +388,9 @@ func preparePkg(
 		}
 		urlTmpl := tmpl.New(ctx).WithArtifact(art)
 		if defaultURL {
-			// The default release URL inserts the asset name as is: escape it
-			// as a path segment, or e.g. a `#` would start a fragment.
-			urlTmpl = urlTmpl.WithExtraFields(tmpl.Fields{"ArtifactName": url.PathEscape(art.Name)})
+			// The default release URL inserts the asset name as is: escape it,
+			// or e.g. a `#` would start a fragment.
+			urlTmpl = urlTmpl.WithExtraFields(tmpl.Fields{"ArtifactName": escapePath(art.Name)})
 		}
 		downloadURL, err := urlTmpl.Apply(nix.URLTemplate)
 		if err != nil {
@@ -785,6 +788,16 @@ func split(s string) []string {
 		result = append(result, line)
 	}
 	return result
+}
+
+// escapePath escapes each segment of a URL path, keeping the separators: on
+// GitLab, an asset name may contain slashes, which are part of its path.
+func escapePath(s string) string {
+	segments := strings.Split(s, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
 func nixString(s string) string {
