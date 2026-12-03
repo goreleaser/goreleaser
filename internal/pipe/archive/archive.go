@@ -237,6 +237,8 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 		}
 	}
 	bins := []string{}
+	var execs []*artifact.Artifact
+	var execEntryNames []string
 	for _, binary := range binaries {
 		dst := binary.Name
 		if arch.StripBinaryDirectory {
@@ -250,6 +252,10 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 			return fmt.Errorf("failed to add: '%s' -> '%s': %w", binary.Path, dst, err)
 		}
 		bins = append(bins, dst)
+		if isExecutableArtifact(binary) {
+			execs = append(execs, binary)
+			execEntryNames = append(execEntryNames, EntryName(wrap, dst))
+		}
 	}
 	art := &artifact.Artifact{
 		Type: artifact.UploadableArchive,
@@ -262,6 +268,7 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 			artifact.ExtraBinaries:  bins,
 			artifact.ExtraFiles:     listExtraFiles(files),
 		},
+		ArchiveOutput: buildArchiveOutput(binaries, execs, execEntryNames),
 	}
 	if len(binaries) > 0 {
 		art.Goos = binaries[0].Goos
@@ -318,6 +325,7 @@ func skip(ctx *context.Context, archive config.Archive, binaries []*artifact.Art
 			WithField("name", finalName).
 			Info("archiving")
 
+		rawBasename := filepath.Base(binary.Name)
 		art := &artifact.Artifact{
 			Type:      artifact.UploadableBinary,
 			Name:      finalName,
@@ -337,8 +345,9 @@ func skip(ctx *context.Context, archive config.Archive, binaries []*artifact.Art
 				artifact.ExtraFormat: "binary",
 				// binary.Name keeps the directory of a build "binary" such
 				// as "bin/foo"; publishers install this file by this name.
-				artifact.ExtraBinary: filepath.Base(binary.Name),
+				artifact.ExtraBinary: rawBasename,
 			},
+			ArchiveOutput: buildRawArchiveOutput(binary, rawBasename),
 		}
 		if rep, ok := binary.Extra[artifact.ExtraReplaces]; ok {
 			art.Extra[artifact.ExtraReplaces] = rep
@@ -386,9 +395,15 @@ type EnhancedArchive struct {
 	wrap string
 }
 
+// EntryName returns the name a file added with the given destination has
+// inside an archive wrapped in the wrap directory.
+func EntryName(wrap, destination string) string {
+	return filepath.ToSlash(filepath.Join(wrap, destination))
+}
+
 // Add adds a file.
 func (d EnhancedArchive) Add(f config.File) error {
-	name := filepath.ToSlash(filepath.Join(d.wrap, f.Destination))
+	name := EntryName(d.wrap, f.Destination)
 	log.Debugf("adding file: %s as %s", f.Source, name)
 	ff := config.File{
 		Source:      f.Source,
@@ -401,4 +416,87 @@ func (d EnhancedArchive) Add(f config.File) error {
 // Close closes the underlying archive.
 func (d EnhancedArchive) Close() error {
 	return d.a.Close()
+}
+
+func isExecutableArtifact(a *artifact.Artifact) bool {
+	switch a.Type {
+	case artifact.Header, artifact.CArchive, artifact.CShared:
+		return false
+	default:
+		return true
+	}
+}
+
+func goTargetFromArtifact(a *artifact.Artifact) artifact.GoTarget {
+	return artifact.GoTarget{
+		GOARCH:    a.Goarch,
+		GOARM:     a.Goarm,
+		GOAMD64:   a.Goamd64,
+		GO386:     a.Go386,
+		GOARM64:   a.Goarm64,
+		GOMIPS:    a.Gomips,
+		GOPPC64:   a.Goppc64,
+		GORISCV64: a.Goriscv64,
+		FloatABI:  artifact.ExtraOr(*a, "Abi", ""),
+	}
+}
+
+func unsupportedExecutableReason(a *artifact.Artifact) string {
+	if a.Type == artifact.UniversalBinary {
+		return "universal binary is not supported"
+	}
+	if a.Type != artifact.Binary {
+		return fmt.Sprintf("artifact type %s is not supported", a.Type)
+	}
+	builder := artifact.ExtraOr(*a, artifact.ExtraBuilder, "")
+	if builder != "go" {
+		if builder == "" {
+			return "executable was not built by the Go builder"
+		}
+		return fmt.Sprintf("builder %q is not supported", builder)
+	}
+	return ""
+}
+
+func buildArchiveOutput(members, execs []*artifact.Artifact, execEntryNames []string) *artifact.ArchiveOutput {
+	if len(execs) == 0 {
+		return nil
+	}
+	if len(execs) > 1 {
+		return &artifact.ArchiveOutput{
+			UnsupportedReason: fmt.Sprintf("archive contains %d executables; only a single Go binary is supported", len(execs)),
+		}
+	}
+	if len(members) > 1 {
+		return &artifact.ArchiveOutput{
+			UnsupportedReason: "archive mixes executable and non-executable build artifacts",
+		}
+	}
+	exec := execs[0]
+	if reason := unsupportedExecutableReason(exec); reason != "" {
+		return &artifact.ArchiveOutput{
+			UnsupportedReason: reason,
+		}
+	}
+	return &artifact.ArchiveOutput{
+		EntryName: execEntryNames[0],
+		GOOS:      exec.Goos,
+		Target:    goTargetFromArtifact(exec),
+	}
+}
+
+func buildRawArchiveOutput(binary *artifact.Artifact, rawBasename string) *artifact.ArchiveOutput {
+	if !isExecutableArtifact(binary) {
+		return nil
+	}
+	if reason := unsupportedExecutableReason(binary); reason != "" {
+		return &artifact.ArchiveOutput{
+			UnsupportedReason: reason,
+		}
+	}
+	return &artifact.ArchiveOutput{
+		RawBasename: rawBasename,
+		GOOS:        binary.Goos,
+		Target:      goTargetFromArtifact(binary),
+	}
 }

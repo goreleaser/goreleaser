@@ -1727,3 +1727,239 @@ func TestDefaultDeprecatd(t *testing.T) {
 	require.Equal(t, "tar.gz", ctx.Config.Archives[0].Formats[0])
 	require.Equal(t, "zip", ctx.Config.Archives[0].FormatOverrides[0].Formats[0])
 }
+
+func TestArchiveOutputMetadata(t *testing.T) {
+	t.Run("wrapped unwrapped stripped and unstripped tar.gz and zip", func(t *testing.T) {
+		for _, format := range []string{"tar.gz", "zip"} {
+			for _, tc := range []struct {
+				name      string
+				wrap      string
+				strip     bool
+				binName   string
+				wantEntry string
+			}{
+				{name: "plain", binName: "tool", wantEntry: "tool"},
+				{name: "wrapped", wrap: "tool_1.0.0", binName: "tool", wantEntry: "tool_1.0.0/tool"},
+				{name: "nested unstripped", wrap: "tool_1.0.0", binName: "bin/tool", wantEntry: "tool_1.0.0/bin/tool"},
+				{name: "nested stripped", wrap: "tool_1.0.0", strip: true, binName: "bin/tool", wantEntry: "tool_1.0.0/tool"},
+				{name: "unwrapped stripped", strip: true, binName: "bin/tool.exe", wantEntry: "tool.exe"},
+			} {
+				t.Run(format+"/"+tc.name, func(t *testing.T) {
+					dist := t.TempDir()
+					binPath := filepath.Join(dist, "bin-src")
+					require.NoError(t, os.WriteFile(binPath, []byte("binary"), 0o755))
+
+					ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+						Dist: dist,
+						Archives: []config.Archive{{
+							ID:                   "default",
+							Formats:              []string{format},
+							NameTemplate:         "tool_1.0.0_linux_amd64",
+							WrapInDirectory:      tc.wrap,
+							StripBinaryDirectory: tc.strip,
+						}},
+					})
+					ctx.Artifacts.Add(&artifact.Artifact{
+						Type:    artifact.Binary,
+						Name:    tc.binName,
+						Path:    binPath,
+						Goos:    "linux",
+						Goarch:  "amd64",
+						Goamd64: "v1",
+						Extra: map[string]any{
+							artifact.ExtraID:      "default",
+							artifact.ExtraBuilder: "go",
+						},
+					})
+
+					require.NoError(t, Pipe{}.Default(ctx))
+					require.NoError(t, Pipe{}.Run(ctx))
+
+					archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+					require.Len(t, archives, 1)
+					art := archives[0]
+					require.NotNil(t, art.ArchiveOutput)
+					require.Equal(t, tc.wantEntry, art.ArchiveOutput.EntryName)
+					require.Empty(t, art.ArchiveOutput.RawBasename)
+					require.Equal(t, "linux", art.ArchiveOutput.GOOS)
+					require.Equal(t, artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"}, art.ArchiveOutput.Target)
+					require.Empty(t, art.ArchiveOutput.UnsupportedReason)
+
+					entries := testlib.LsArchive(t, art.Path, format)
+					require.Equal(t, []string{tc.wantEntry}, entries)
+				})
+			}
+		}
+	})
+
+	t.Run("raw binary preserves original basename and exe extension across upload rename", func(t *testing.T) {
+		dist := t.TempDir()
+		binPath := filepath.Join(dist, "src.exe")
+		require.NoError(t, os.WriteFile(binPath, []byte("pe-binary"), 0o755))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Archives: []config.Archive{{
+				ID:           "default",
+				Formats:      []string{"binary"},
+				NameTemplate: "renamed_upload_windows_amd64",
+			}},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    "bin/mytool.exe",
+			Path:    binPath,
+			Goos:    "windows",
+			Goarch:  "amd64",
+			Goamd64: "v1",
+			Extra: map[string]any{
+				artifact.ExtraID:      "default",
+				artifact.ExtraBinary:  "mytool",
+				artifact.ExtraExt:     ".exe",
+				artifact.ExtraBuilder: "go",
+			},
+		})
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		bins := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableBinary)).List()
+		require.Len(t, bins, 1)
+		art := bins[0]
+		require.Equal(t, "renamed_upload_windows_amd64.exe", art.Name)
+		require.NotNil(t, art.ArchiveOutput)
+		require.Equal(t, "mytool.exe", art.ArchiveOutput.RawBasename)
+		require.Empty(t, art.ArchiveOutput.EntryName)
+		require.Equal(t, "windows", art.ArchiveOutput.GOOS)
+		require.Equal(t, artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"}, art.ArchiveOutput.Target)
+		require.Empty(t, art.ArchiveOutput.UnsupportedReason)
+	})
+
+	t.Run("meta and library-only outputs leave ArchiveOutput nil", func(t *testing.T) {
+		dist := t.TempDir()
+		libPath := filepath.Join(dist, "libtool.so")
+		hdrPath := filepath.Join(dist, "libtool.h")
+		require.NoError(t, os.WriteFile(libPath, []byte("so"), 0o644))
+		require.NoError(t, os.WriteFile(hdrPath, []byte("h"), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Archives: []config.Archive{
+				{
+					ID:           "docs",
+					NameTemplate: "docs",
+					Meta:         true,
+					Formats:      []string{"tar.gz"},
+					Files:        []config.File{{Source: "./testdata/a/a.txt"}},
+				},
+				{
+					ID:           "libs",
+					IDs:          []string{"lib"},
+					NameTemplate: "libs",
+					Formats:      []string{"tar.gz", "binary"},
+				},
+			},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.CShared, Name: "libtool.so", Path: libPath, Goos: "linux", Goarch: "amd64",
+			Extra: map[string]any{artifact.ExtraID: "lib"},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.Header, Name: "libtool.h", Path: hdrPath, Goos: "linux", Goarch: "amd64",
+			Extra: map[string]any{artifact.ExtraID: "lib"},
+		})
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		for _, art := range ctx.Artifacts.Filter(artifact.ByTypes(artifact.UploadableArchive, artifact.UploadableBinary)).List() {
+			require.Nil(t, art.ArchiveOutput, "expected nil ArchiveOutput for %s", art.Name)
+		}
+	})
+
+	t.Run("unsupported executable outputs record UnsupportedReason", func(t *testing.T) {
+		newCtx := func(t *testing.T, formats []string) *context.Context {
+			t.Helper()
+			return testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: t.TempDir(),
+				Archives: []config.Archive{{
+					ID:           "default",
+					Formats:      formats,
+					NameTemplate: "out_{{ .Os }}_{{ .Arch }}",
+				}},
+			})
+		}
+
+		t.Run("multi-executable archive", func(t *testing.T) {
+			ctx := newCtx(t, []string{"tar.gz"})
+			for _, name := range []string{"tool1", "tool2"} {
+				p := filepath.Join(ctx.Config.Dist, name)
+				require.NoError(t, os.WriteFile(p, []byte(name), 0o755))
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Type: artifact.Binary, Name: name, Path: p, Goos: "linux", Goarch: "amd64",
+					Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+				})
+			}
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, got, 1)
+			require.NotNil(t, got[0].ArchiveOutput)
+			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "2 executables")
+		})
+
+		t.Run("mixed executable and header archive", func(t *testing.T) {
+			ctx := newCtx(t, []string{"tar.gz"})
+			binP := filepath.Join(ctx.Config.Dist, "tool")
+			hdrP := filepath.Join(ctx.Config.Dist, "tool.h")
+			require.NoError(t, os.WriteFile(binP, []byte("bin"), 0o755))
+			require.NoError(t, os.WriteFile(hdrP, []byte("hdr"), 0o644))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.Binary, Name: "tool", Path: binP, Goos: "linux", Goarch: "amd64",
+				Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+			})
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.Header, Name: "tool.h", Path: hdrP, Goos: "linux", Goarch: "amd64",
+				Extra: map[string]any{artifact.ExtraID: "default"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, got, 1)
+			require.NotNil(t, got[0].ArchiveOutput)
+			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "mixes")
+		})
+
+		t.Run("universal binary", func(t *testing.T) {
+			ctx := newCtx(t, []string{"tar.gz"})
+			p := filepath.Join(ctx.Config.Dist, "tool")
+			require.NoError(t, os.WriteFile(p, []byte("fat"), 0o755))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.UniversalBinary, Name: "tool", Path: p, Goos: "darwin", Goarch: "all",
+				Extra: map[string]any{artifact.ExtraID: "default"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, got, 1)
+			require.NotNil(t, got[0].ArchiveOutput)
+			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "universal binary")
+		})
+
+		t.Run("non-Go builder", func(t *testing.T) {
+			ctx := newCtx(t, []string{"binary"})
+			p := filepath.Join(ctx.Config.Dist, "tool")
+			require.NoError(t, os.WriteFile(p, []byte("rust"), 0o755))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.Binary, Name: "tool", Path: p, Goos: "linux", Goarch: "amd64",
+				Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "rust"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableBinary)).List()
+			require.Len(t, got, 1)
+			require.NotNil(t, got[0].ArchiveOutput)
+			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, `"rust"`)
+		})
+	})
+}
