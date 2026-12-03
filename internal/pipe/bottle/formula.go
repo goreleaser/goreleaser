@@ -17,6 +17,7 @@ import (
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/golang/gomain"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
@@ -348,7 +349,17 @@ func goBuildLines(ctx *context.Context, bins []*artifact.Artifact) ([]string, er
 		}
 		ldflags = l
 	}
+	dir := cmp.Or(build.UnproxiedDir, build.Dir)
 	main := cmp.Or(build.UnproxiedMain, build.Main, ".")
+	if strings.HasSuffix(main, "/...") {
+		// go build -o <file> rejects a pattern matching several packages,
+		// so build the main package GoReleaser resolved for this binary.
+		resolved, err := resolveMain(dir, main, bin)
+		if err != nil {
+			return nil, fmt.Errorf("build %q: %w; set install", id, err)
+		}
+		main = resolved
+	}
 	if !strings.HasPrefix(main, ".") && !strings.HasPrefix(main, "/") {
 		main = "./" + main
 	}
@@ -365,10 +376,25 @@ func goBuildLines(ctx *context.Context, bins []*artifact.Artifact) ([]string, er
 			lines = append(lines, fmt.Sprintf(`ENV["CGO_ENABLED"] = %s`, rubyQuote(v)))
 		}
 	}
-	if dir := cmp.Or(build.UnproxiedDir, build.Dir); dir != "" && path.Clean(dir) != "." {
+	if dir != "" && path.Clean(dir) != "." {
 		return append(lines, fmt.Sprintf("cd %s do", rubyQuote(dir)), "  "+cmd, "end"), nil
 	}
 	return append(lines, cmd), nil
+}
+
+// resolveMain returns the main package an ellipsis pattern resolved to for
+// bin, the same way the Go builder names the binaries it finds.
+func resolveMain(dir, pattern string, bin *artifact.Artifact) (string, error) {
+	mains, err := gomain.All(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSuffix(bin.Name, artifact.ExtraOr(*bin, artifact.ExtraExt, ""))
+	pkg, ok := mains[name]
+	if !ok {
+		return "", fmt.Errorf("%q matches no main package named %q", pattern, name)
+	}
+	return pkg, nil
 }
 
 // checkReproducible fails when the build uses settings the default install

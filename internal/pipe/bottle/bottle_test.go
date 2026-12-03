@@ -341,3 +341,44 @@ func TestBottleRejectsDuplicateKegPaths(t *testing.T) {
 	require.ErrorContains(t, err, "would both be installed at foo/1.2.3/bin/foo")
 	require.NoFileExists(t, dst)
 }
+
+// writeModule writes a module with one command and one library, the case
+// where "./..." builds a single binary from a pattern matching two packages.
+func writeModule(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":          "module example.com/foo\n\ngo 1.22\n",
+		"cmd/foo/main.go": "package main\n\nfunc main() {}\n",
+		"lib/lib.go":      "package lib\n\nfunc Lib() {}\n",
+	} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+	return dir
+}
+
+func TestFormulaEllipsisMain(t *testing.T) {
+	t.Chdir(writeModule(t))
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Main = "./..."
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `*std_go_args(ldflags: "-s -w -X main.version=1.2.3", output: bin/"foo"), "./cmd/foo"`)
+	require.NotContains(t, out, `"./..."`)
+}
+
+func TestFormulaEllipsisMainNoMatch(t *testing.T) {
+	dir := writeModule(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "bar"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "bar", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
+	t.Chdir(dir)
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Main = "./cmd/bar/..."
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorContains(t, err, `"./cmd/bar/..." matches no main package named "foo"`)
+	require.ErrorContains(t, err, "set install")
+}
