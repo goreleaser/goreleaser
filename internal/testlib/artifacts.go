@@ -54,6 +54,9 @@ func RequireEqualArtifacts(tb testing.TB, expected, got []*artifact.Artifact) {
 		if a.GoBuild == nil {
 			b.GoBuild = nil
 		}
+		if a.UniversalOutput == nil {
+			b.UniversalOutput = nil
+		}
 		if a.ArchiveOutput == nil {
 			b.ArchiveOutput = nil
 		}

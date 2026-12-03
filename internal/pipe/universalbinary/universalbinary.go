@@ -170,6 +170,7 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 		Infof("creating from %d binaries", len(binaries))
 
 	var inputs []input
+	sliceFacts := make([]artifact.UniversalSlice, 0, len(binaries))
 	slices := map[sliceKey]string{}
 	offset := int64(align)
 	for _, f := range binaries {
@@ -184,6 +185,14 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 			return fmt.Errorf("duplicate darwin binary slice for cpu %d subtype %d: %s and %s", cpu, subcpu, previous, f.Path)
 		}
 		slices[key] = f.Path
+		sliceFacts = append(sliceFacts, artifact.UniversalSlice{
+			Name:              f.Name,
+			CPU:               cpu,
+			SubCPU:            subcpu,
+			GOOS:              f.Goos,
+			Target:            artifact.GoTargetFrom(f),
+			UnsupportedReason: unsupportedSliceReason(f),
+		})
 		inputs = append(inputs, input{
 			data:   data,
 			cpu:    cpu,
@@ -253,15 +262,43 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 	extra[artifact.ExtraID] = unibin.ID
 
 	ctx.Artifacts.Add(&artifact.Artifact{
-		Type:   artifact.UniversalBinary,
-		Name:   name,
-		Path:   path,
-		Goos:   "darwin",
-		Goarch: "all",
-		Extra:  extra,
+		Type:            artifact.UniversalBinary,
+		Name:            name,
+		Path:            path,
+		Goos:            "darwin",
+		Goarch:          "all",
+		Extra:           extra,
+		UniversalOutput: &artifact.UniversalBinaryOutput{Slices: sliceFacts},
 	})
 
 	return nil
+}
+
+func unsupportedSliceReason(f *artifact.Artifact) string {
+	if f.Type != artifact.Binary {
+		return fmt.Sprintf("artifact type %s is not supported", f.Type)
+	}
+	builder := artifact.ExtraOr(*f, artifact.ExtraBuilder, "")
+	if builder != "go" {
+		if builder == "" {
+			return "executable was not built by the Go builder"
+		}
+		return fmt.Sprintf("builder %q is not supported", builder)
+	}
+	if f.GoBuild == nil {
+		return "Go builder output kind was not recorded"
+	}
+	if f.GoBuild.OutputKind != artifact.GoOutputExecutable {
+		return fmt.Sprintf("Go buildmode %q does not produce an executable", f.GoBuild.Buildmode)
+	}
+	info, err := os.Lstat(f.Path)
+	if err != nil {
+		return fmt.Sprintf("executable source %q cannot be inspected: %v", f.Path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Sprintf("executable source %q is not a regular file", f.Path)
+	}
+	return ""
 }
 
 func filterFor(unibin config.UniversalBinary) artifact.Filter {

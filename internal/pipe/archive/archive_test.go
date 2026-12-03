@@ -24,6 +24,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/require"
+	"github.com/ulikunitz/xz"
 )
 
 func TestDescription(t *testing.T) {
@@ -1729,21 +1730,73 @@ func TestDefaultDeprecatd(t *testing.T) {
 	require.Equal(t, "zip", ctx.Config.Archives[0].FormatOverrides[0].Formats[0])
 }
 
+func listArchiveEntries(t *testing.T, p, format string) []string {
+	t.Helper()
+	switch format {
+	case "tar.zst", "tzst":
+		f, err := os.Open(p)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+		zr, err := zstd.NewReader(f)
+		require.NoError(t, err)
+		t.Cleanup(zr.Close)
+		tr := tar.NewReader(zr)
+		var entries []string
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			require.NoError(t, err)
+			entries = append(entries, hdr.Name)
+		}
+		return entries
+	default:
+		return testlib.LsArchive(t, p, format)
+	}
+}
+
+func readBareBytes(t *testing.T, p, format string) []byte {
+	t.Helper()
+	f, err := os.Open(p)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	switch format {
+	case "gz":
+		gr, err := gzip.NewReader(f)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = gr.Close() })
+		data, err := io.ReadAll(gr)
+		require.NoError(t, err)
+		return data
+	case "xz":
+		xr, err := xz.NewReader(f)
+		require.NoError(t, err)
+		data, err := io.ReadAll(xr)
+		require.NoError(t, err)
+		return data
+	default:
+		t.Fatalf("unexpected bare format %q", format)
+		return nil
+	}
+}
+
 func TestArchiveOutputMetadata(t *testing.T) {
-	t.Run("wrapped unwrapped stripped and unstripped tar.gz and zip", func(t *testing.T) {
-		for _, format := range []string{"tar.gz", "zip"} {
+	t.Run("wrapped unwrapped stripped and unstripped across supported container formats", func(t *testing.T) {
+		for _, format := range []string{"tar", "tar.gz", "tgz", "tar.xz", "txz", "tar.zst", "tzst", "zip"} {
 			for _, tc := range []struct {
 				name      string
 				wrap      string
 				strip     bool
 				binName   string
 				wantEntry string
+				wantBase  string
 			}{
-				{name: "plain", binName: "tool", wantEntry: "tool"},
-				{name: "wrapped", wrap: "tool_1.0.0", binName: "tool", wantEntry: "tool_1.0.0/tool"},
-				{name: "nested unstripped", wrap: "tool_1.0.0", binName: "bin/tool", wantEntry: "tool_1.0.0/bin/tool"},
-				{name: "nested stripped", wrap: "tool_1.0.0", strip: true, binName: "bin/tool", wantEntry: "tool_1.0.0/tool"},
-				{name: "unwrapped stripped", strip: true, binName: "bin/tool.exe", wantEntry: "tool.exe"},
+				{name: "plain", binName: "tool", wantEntry: "tool", wantBase: "tool"},
+				{name: "wrapped", wrap: "tool_1.0.0", binName: "tool", wantEntry: "tool_1.0.0/tool", wantBase: "tool"},
+				{name: "nested unstripped", wrap: "tool_1.0.0", binName: "bin/tool", wantEntry: "tool_1.0.0/bin/tool", wantBase: "tool"},
+				{name: "nested stripped", wrap: "tool_1.0.0", strip: true, binName: "bin/tool", wantEntry: "tool_1.0.0/tool", wantBase: "tool"},
+				{name: "unwrapped stripped", strip: true, binName: "bin/tool.exe", wantEntry: "tool.exe", wantBase: "tool.exe"},
 			} {
 				t.Run(format+"/"+tc.name, func(t *testing.T) {
 					dist := t.TempDir()
@@ -1781,16 +1834,159 @@ func TestArchiveOutputMetadata(t *testing.T) {
 					require.Len(t, archives, 1)
 					art := archives[0]
 					require.NotNil(t, art.ArchiveOutput)
-					require.Equal(t, tc.wantEntry, art.ArchiveOutput.EntryName)
-					require.Empty(t, art.ArchiveOutput.RawBasename)
-					require.Equal(t, "linux", art.ArchiveOutput.GOOS)
-					require.Equal(t, artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"}, art.ArchiveOutput.Target)
 					require.Empty(t, art.ArchiveOutput.UnsupportedReason)
+					require.Equal(t, []artifact.ArchiveMember{{
+						EntryName:   tc.wantEntry,
+						RawBasename: tc.wantBase,
+						GOOS:        "linux",
+						Target:      artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"},
+					}}, art.ArchiveOutput.Members)
 
-					entries := testlib.LsArchive(t, art.Path, format)
+					entries := listArchiveEntries(t, art.Path, format)
 					require.Equal(t, []string{tc.wantEntry}, entries)
 				})
 			}
+		}
+	})
+
+	t.Run("multi-executable container preserves all executable members and excludes extra files and safe symlinks", func(t *testing.T) {
+		srcDir := t.TempDir()
+		readmePath := filepath.Join(srcDir, "README.md")
+		require.NoError(t, os.WriteFile(readmePath, []byte("readme"), 0o644))
+		linkPath := filepath.Join(srcDir, "README-link.md")
+		hasSymlink := true
+		if err := os.Symlink("README.md", linkPath); err != nil {
+			if runtime.GOOS == "windows" {
+				hasSymlink = false
+			} else {
+				require.NoError(t, err)
+			}
+		}
+
+		dist := t.TempDir()
+		bin1 := filepath.Join(dist, "bin1")
+		bin2 := filepath.Join(dist, "bin2")
+		require.NoError(t, os.WriteFile(bin1, []byte("bin-one"), 0o755))
+		require.NoError(t, os.WriteFile(bin2, []byte("bin-two"), 0o755))
+
+		files := []config.File{
+			{Source: filepath.ToSlash(readmePath), Destination: "README.md"},
+		}
+		if hasSymlink {
+			files = append(files, config.File{Source: filepath.ToSlash(linkPath), Destination: "README-link.md"})
+		}
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Archives: []config.Archive{{
+				ID:              "default",
+				Formats:         []string{"tar.gz"},
+				NameTemplate:    "suite_1.0.0_linux_amd64",
+				WrapInDirectory: "suite_1.0.0",
+				Files:           files,
+			}},
+		})
+		for _, spec := range []struct {
+			name string
+			path string
+		}{
+			{name: "bin/alpha", path: bin1},
+			{name: "beta", path: bin2},
+		} {
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type:    artifact.Binary,
+				Name:    spec.name,
+				Path:    spec.path,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v3",
+				GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+				Extra: map[string]any{
+					artifact.ExtraID:      "default",
+					artifact.ExtraBuilder: "go",
+				},
+			})
+		}
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+		require.Len(t, got, 1)
+		require.NotNil(t, got[0].ArchiveOutput)
+		require.Empty(t, got[0].ArchiveOutput.UnsupportedReason)
+		require.Equal(t, []artifact.ArchiveMember{
+			{
+				EntryName:   "suite_1.0.0/bin/alpha",
+				RawBasename: "alpha",
+				GOOS:        "linux",
+				Target:      artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v3"},
+			},
+			{
+				EntryName:   "suite_1.0.0/beta",
+				RawBasename: "beta",
+				GOOS:        "linux",
+				Target:      artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v3"},
+			},
+		}, got[0].ArchiveOutput.Members)
+
+		entries := listArchiveEntries(t, got[0].Path, "tar.gz")
+		require.Contains(t, entries, "suite_1.0.0/README.md")
+		if hasSymlink {
+			require.Contains(t, entries, "suite_1.0.0/README-link.md")
+		}
+		require.Contains(t, entries, "suite_1.0.0/bin/alpha")
+		require.Contains(t, entries, "suite_1.0.0/beta")
+	})
+
+	t.Run("bare gz and xz formats preserve command basename and decompressed bytes", func(t *testing.T) {
+		for _, format := range []string{"gz", "xz"} {
+			t.Run(format, func(t *testing.T) {
+				dist := t.TempDir()
+				binPath := filepath.Join(dist, "src-bin")
+				wantBytes := []byte("bare-executable-bytes-" + format)
+				require.NoError(t, os.WriteFile(binPath, wantBytes, 0o755))
+
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					Dist: dist,
+					Archives: []config.Archive{{
+						ID:              "default",
+						Formats:         []string{format},
+						NameTemplate:    "tool_1.0.0_linux_amd64",
+						WrapInDirectory: "ignored_wrap",
+					}},
+				})
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Type:    artifact.Binary,
+					Name:    "bin/mytool",
+					Path:    binPath,
+					Goos:    "linux",
+					Goarch:  "amd64",
+					Goamd64: "v2",
+					GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+					Extra: map[string]any{
+						artifact.ExtraID:      "default",
+						artifact.ExtraBuilder: "go",
+					},
+				})
+
+				require.NoError(t, Pipe{}.Default(ctx))
+				require.NoError(t, Pipe{}.Run(ctx))
+
+				got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+				require.Len(t, got, 1)
+				art := got[0]
+				require.Equal(t, "tool_1.0.0_linux_amd64."+format, art.Name)
+				require.NotNil(t, art.ArchiveOutput)
+				require.Empty(t, art.ArchiveOutput.UnsupportedReason)
+				require.Equal(t, []artifact.ArchiveMember{{
+					EntryName:   "ignored_wrap/bin/mytool",
+					RawBasename: "mytool",
+					GOOS:        "linux",
+					Target:      artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v2"},
+				}}, art.ArchiveOutput.Members)
+				require.Equal(t, wantBytes, readBareBytes(t, art.Path, format))
+			})
 		}
 	})
 
@@ -1831,11 +2027,66 @@ func TestArchiveOutputMetadata(t *testing.T) {
 		art := bins[0]
 		require.Equal(t, "renamed_upload_windows_amd64.exe", art.Name)
 		require.NotNil(t, art.ArchiveOutput)
-		require.Equal(t, "mytool.exe", art.ArchiveOutput.RawBasename)
-		require.Empty(t, art.ArchiveOutput.EntryName)
-		require.Equal(t, "windows", art.ArchiveOutput.GOOS)
-		require.Equal(t, artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"}, art.ArchiveOutput.Target)
 		require.Empty(t, art.ArchiveOutput.UnsupportedReason)
+		require.Equal(t, []artifact.ArchiveMember{{
+			RawBasename: "mytool.exe",
+			GOOS:        "windows",
+			Target:      artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"},
+		}}, art.ArchiveOutput.Members)
+	})
+
+	t.Run("universal binary preserves recorded slice facts in container and raw outputs", func(t *testing.T) {
+		slices := []artifact.UniversalSlice{
+			{Name: "tool", CPU: 0x01000007, SubCPU: 3, GOOS: "darwin", Target: artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"}},
+			{Name: "tool", CPU: 0x0100000c, SubCPU: 0, GOOS: "darwin", Target: artifact.GoTarget{GOARCH: "arm64", GOARM64: "v8.0"}},
+		}
+		dist := t.TempDir()
+		fatPath := filepath.Join(dist, "tool")
+		require.NoError(t, os.WriteFile(fatPath, []byte("fat-bytes"), 0o755))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Archives: []config.Archive{{
+				ID:           "default",
+				Formats:      []string{"tar.gz", "binary"},
+				NameTemplate: "tool_darwin_all",
+			}},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:            artifact.UniversalBinary,
+			Name:            "tool",
+			Path:            fatPath,
+			Goos:            "darwin",
+			Goarch:          "all",
+			Extra:           map[string]any{artifact.ExtraID: "default"},
+			UniversalOutput: &artifact.UniversalBinaryOutput{Slices: slices},
+		})
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+		require.Len(t, archives, 1)
+		require.NotNil(t, archives[0].ArchiveOutput)
+		require.Empty(t, archives[0].ArchiveOutput.UnsupportedReason)
+		require.Equal(t, []artifact.ArchiveMember{{
+			EntryName:       "tool",
+			RawBasename:     "tool",
+			GOOS:            "darwin",
+			Target:          artifact.GoTarget{GOARCH: "all"},
+			UniversalSlices: slices,
+		}}, archives[0].ArchiveOutput.Members)
+
+		raws := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableBinary)).List()
+		require.Len(t, raws, 1)
+		require.NotNil(t, raws[0].ArchiveOutput)
+		require.Empty(t, raws[0].ArchiveOutput.UnsupportedReason)
+		require.Equal(t, []artifact.ArchiveMember{{
+			RawBasename:     "tool",
+			GOOS:            "darwin",
+			Target:          artifact.GoTarget{GOARCH: "all"},
+			UniversalSlices: slices,
+		}}, raws[0].ArchiveOutput.Members)
 	})
 
 	t.Run("meta and library-only outputs leave ArchiveOutput nil", func(t *testing.T) {
@@ -1893,24 +2144,6 @@ func TestArchiveOutputMetadata(t *testing.T) {
 			})
 		}
 
-		t.Run("multi-executable archive", func(t *testing.T) {
-			ctx := newCtx(t, []string{"tar.gz"})
-			for _, name := range []string{"tool1", "tool2"} {
-				p := filepath.Join(ctx.Config.Dist, name)
-				require.NoError(t, os.WriteFile(p, []byte(name), 0o755))
-				ctx.Artifacts.Add(&artifact.Artifact{
-					Type: artifact.Binary, Name: name, Path: p, Goos: "linux", Goarch: "amd64",
-					Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
-				})
-			}
-			require.NoError(t, Pipe{}.Default(ctx))
-			require.NoError(t, Pipe{}.Run(ctx))
-			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
-			require.Len(t, got, 1)
-			require.NotNil(t, got[0].ArchiveOutput)
-			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "2 executables")
-		})
-
 		t.Run("mixed executable and header archive", func(t *testing.T) {
 			ctx := newCtx(t, []string{"tar.gz"})
 			binP := filepath.Join(ctx.Config.Dist, "tool")
@@ -1919,7 +2152,8 @@ func TestArchiveOutputMetadata(t *testing.T) {
 			require.NoError(t, os.WriteFile(hdrP, []byte("hdr"), 0o644))
 			ctx.Artifacts.Add(&artifact.Artifact{
 				Type: artifact.Binary, Name: "tool", Path: binP, Goos: "linux", Goarch: "amd64",
-				Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+				GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+				Extra:   map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
 			})
 			ctx.Artifacts.Add(&artifact.Artifact{
 				Type: artifact.Header, Name: "tool.h", Path: hdrP, Goos: "linux", Goarch: "amd64",
@@ -1933,7 +2167,7 @@ func TestArchiveOutputMetadata(t *testing.T) {
 			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "mixes")
 		})
 
-		t.Run("universal binary", func(t *testing.T) {
+		t.Run("universal binary without recorded slice metadata", func(t *testing.T) {
 			ctx := newCtx(t, []string{"tar.gz"})
 			p := filepath.Join(ctx.Config.Dist, "tool")
 			require.NoError(t, os.WriteFile(p, []byte("fat"), 0o755))
