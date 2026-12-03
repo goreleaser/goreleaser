@@ -1231,6 +1231,38 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 		require.False(t, cl.CreatedRelease)
 	})
 
+	t.Run("distinct extra files with identical name_template fail before signing and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
+		first := filepath.Join(t.TempDir(), "first.json")
+		second := filepath.Join(t.TempDir(), "second.json")
+		require.NoError(t, os.WriteFile(first, []byte("first"), 0o644))
+		require.NoError(t, os.WriteFile(second, []byte("second"), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				ExtraFiles: []config.ExtraFile{
+					{Glob: first, NameTemplate: "notes.json"},
+					{Glob: second, NameTemplate: "notes.json"},
+				},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+
+		packslipCalled := false
+		cl := &client.Mock{}
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) (*artifact.Artifact, error) {
+			packslipCalled = true
+			return nil, nil
+		})
+		require.ErrorContains(t, err, `multiple files have the same upload name "notes.json"`)
+		require.False(t, packslipCalled)
+		require.False(t, cl.CreatedRelease)
+	})
+
 	t.Run("renamed glob matching multiple files stays ambiguous", func(t *testing.T) {
 		dist := t.TempDir()
 		for _, name := range []string{"checksums.txt", "notes.txt"} {

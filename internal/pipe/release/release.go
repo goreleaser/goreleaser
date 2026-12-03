@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
-	"slices"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -268,20 +266,19 @@ func releaseUploadFilter(ctx *context.Context) artifact.Filter {
 func planReleaseUploads(ctx *context.Context) (plannedExtras, plannedUploads []*artifact.Artifact, err error) {
 	registered := ctx.Artifacts.Filter(releaseUploadFilter(ctx)).List()
 
-	extraFiles, err := extrafiles.Find(ctx, ctx.Config.Release.ExtraFiles)
+	extraFiles, err := extrafiles.FindAll(ctx, ctx.Config.Release.ExtraFiles)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	tmpExtras := artifact.New()
-	for _, name := range slices.Sorted(maps.Keys(extraFiles)) {
-		path := extraFiles[name]
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("failed to upload %s: %w", name, err)
+	for _, entry := range extraFiles {
+		if _, err := os.Stat(entry.Path); errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, fmt.Errorf("failed to upload %s: %w", entry.Name, err)
 		}
 		tmpExtras.Add(&artifact.Artifact{
-			Name: name,
-			Path: path,
+			Name: entry.Name,
+			Path: entry.Path,
 			Type: artifact.UploadableFile,
 		})
 	}

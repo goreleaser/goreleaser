@@ -214,19 +214,45 @@ func TestPublishGitHubComScope(t *testing.T) {
 	})
 
 	t.Run("rejects GitHub Enterprise URLs", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			urls   config.GitHubURLs
+			errMsg string
+		}{
+			"api":           {urls: config.GitHubURLs{API: "https://ghe.example.com/api/v3/"}, errMsg: "github_urls.api must target https://api.github.com"},
+			"upload":        {urls: config.GitHubURLs{Upload: "https://ghe.example.com/api/uploads/"}, errMsg: "github_urls.upload must target https://uploads.github.com"},
+			"download":      {urls: config.GitHubURLs{Download: "https://ghe.example.com"}, errMsg: "github_urls.download must target https://github.com"},
+			"http download": {urls: config.GitHubURLs{Download: "http://github.com"}, errMsg: "github_urls.download must target https://github.com"},
+			"custom path":   {urls: config.GitHubURLs{Download: "https://github.com/enterprise"}, errMsg: "github_urls.download must target https://github.com"},
+			"userinfo":      {urls: config.GitHubURLs{Download: "https://user:pass@github.com"}, errMsg: "github_urls.download: URL must not contain userinfo"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				ctx := testGitHubContext(t, dist)
+				ctx.Config.GitHubURLs = tc.urls
+				_, err := pub.publish(ctx, []*artifact.Artifact{archive})
+				require.ErrorContains(t, err, tc.errMsg)
+				require.Zero(t, tokenCalls)
+			})
+		}
+	})
+
+	t.Run("does not leak credentials or query values in URL validation errors", func(t *testing.T) {
+		const secretUser = "SENTINEL_USERINFO_SECRET"
+		const secretQuery = "SENTINEL_QUERY_SECRET"
 		for name, urls := range map[string]config.GitHubURLs{
-			"api":           {API: "https://ghe.example.com/api/v3/"},
-			"upload":        {Upload: "https://ghe.example.com/api/uploads/"},
-			"download":      {Download: "https://ghe.example.com"},
-			"http download": {Download: "http://github.com"},
-			"custom path":   {Download: "https://github.com/enterprise"},
-			"userinfo":      {Download: "https://user:pass@github.com"},
+			"api userinfo":      {API: "https://u:" + secretUser + "@api.github.com"},
+			"api query":         {API: "https://api.github.com?token=" + secretQuery},
+			"upload userinfo":   {Upload: "https://u:" + secretUser + "@uploads.github.com"},
+			"upload query":      {Upload: "https://uploads.github.com?token=" + secretQuery},
+			"download userinfo": {Download: "https://u:" + secretUser + "@github.com"},
+			"download query":    {Download: "https://github.com?token=" + secretQuery},
 		} {
 			t.Run(name, func(t *testing.T) {
 				ctx := testGitHubContext(t, dist)
 				ctx.Config.GitHubURLs = urls
 				_, err := pub.publish(ctx, []*artifact.Artifact{archive})
-				require.ErrorContains(t, err, "GitHub Enterprise")
+				require.Error(t, err)
+				require.NotContains(t, err.Error(), secretUser)
+				require.NotContains(t, err.Error(), secretQuery)
 				require.Zero(t, tokenCalls)
 			})
 		}

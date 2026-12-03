@@ -224,68 +224,75 @@ func validateGitHubComScope(ctx *context.Context) (downloadBase, owner, repo str
 
 	apiURL, err := tmpl.New(ctx).Apply(ctx.Config.GitHubURLs.API)
 	if err != nil {
-		return "", "", "", fmt.Errorf("packslip: templating GitHub API URL: %w", err)
+		return "", "", "", fmt.Errorf("packslip: templating github_urls.api: %w", err)
 	}
-	if apiURL != "" && !isPublicGitHubEndpoint(apiURL, "api.github.com") {
-		return "", "", "", fmt.Errorf("packslip: self-hosted GitHub Enterprise API URL %q is not supported; only GitHub.com releases are supported", apiURL)
+	if apiURL != "" {
+		if err := validatePublicGitHubEndpoint("github_urls.api", apiURL, "api.github.com"); err != nil {
+			return "", "", "", err
+		}
 	}
 
 	uploadURL, err := tmpl.New(ctx).Apply(ctx.Config.GitHubURLs.Upload)
 	if err != nil {
-		return "", "", "", fmt.Errorf("packslip: templating GitHub upload URL: %w", err)
+		return "", "", "", fmt.Errorf("packslip: templating github_urls.upload: %w", err)
 	}
-	if uploadURL != "" && !isPublicGitHubEndpoint(uploadURL, "uploads.github.com") {
-		return "", "", "", fmt.Errorf("packslip: self-hosted GitHub Enterprise upload URL %q is not supported; only GitHub.com releases are supported", uploadURL)
+	if uploadURL != "" {
+		if err := validatePublicGitHubEndpoint("github_urls.upload", uploadURL, "uploads.github.com"); err != nil {
+			return "", "", "", err
+		}
 	}
 
 	downloadBase, err = tmpl.New(ctx).Apply(ctx.Config.GitHubURLs.Download)
 	if err != nil {
-		return "", "", "", fmt.Errorf("packslip: templating GitHub download URL: %w", err)
+		return "", "", "", fmt.Errorf("packslip: templating github_urls.download: %w", err)
 	}
 	if downloadBase == "" {
 		downloadBase = client.DefaultGitHubDownloadURL
 	}
-	if !isPublicGitHubEndpoint(downloadBase, "github.com") {
-		return "", "", "", fmt.Errorf("packslip: self-hosted GitHub Enterprise download URL %q is not supported; only GitHub.com releases are supported", downloadBase)
+	if err := validatePublicGitHubEndpoint("github_urls.download", downloadBase, "github.com"); err != nil {
+		return "", "", "", err
 	}
 
 	return downloadBase, owner, repo, nil
 }
 
-func isPublicGitHubEndpoint(raw, expectedHost string) bool {
+func validatePublicGitHubEndpoint(key, raw, expectedHost string) error {
 	u, err := parseCleanBaseURL(raw)
 	if err != nil {
-		return false
+		return fmt.Errorf("packslip: %s: %w", key, err)
 	}
-	return strings.EqualFold(u.Scheme, "https") &&
-		strings.EqualFold(u.Host, expectedHost) &&
-		(u.Path == "" || u.Path == "/")
+	if !strings.EqualFold(u.Scheme, "https") ||
+		!strings.EqualFold(u.Host, expectedHost) ||
+		(u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("packslip: %s must target https://%s; only GitHub.com releases are supported", key, expectedHost)
+	}
+	return nil
 }
 
 func parseCleanBaseURL(raw string) (*url.URL, error) {
 	if raw == "" || hasControlChar(raw) || strings.TrimSpace(raw) != raw {
-		return nil, errors.New("invalid download base URL")
+		return nil, errors.New("invalid URL")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, errors.New("invalid download base URL")
+		return nil, errors.New("invalid URL")
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 	default:
-		return nil, errors.New("download base URL must use http or https")
+		return nil, errors.New("URL must use http or https")
 	}
 	if u.Host == "" {
-		return nil, errors.New("download base URL must have a host")
+		return nil, errors.New("URL must have a host")
 	}
 	if u.User != nil {
-		return nil, errors.New("download base URL must not contain userinfo")
+		return nil, errors.New("URL must not contain userinfo")
 	}
 	if u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "?") {
-		return nil, errors.New("download base URL must not contain a query")
+		return nil, errors.New("URL must not contain a query")
 	}
 	if u.Fragment != "" || strings.Contains(raw, "#") {
-		return nil, errors.New("download base URL must not contain a fragment")
+		return nil, errors.New("URL must not contain a fragment")
 	}
 	return u, nil
 }

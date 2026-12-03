@@ -4,8 +4,6 @@ linkTitle: "Packslip"
 weight: 25
 ---
 
-{{< g_version "v2.21" >}}
-
 [Packslip](https://packslip.dev/) is an open format for publishing a signed
 release manifest next to your release artifacts. The manifest lists each
 artifact's checksums, target platform, download URL, and executable path, so
