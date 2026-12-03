@@ -55,7 +55,8 @@ packslips:
     # Default: 'packslip.sigstore.json', or 'packslip.<subpath>.sigstore.json'
     # for a project under the release repository, with `/` in the subpath
     # replaced by `-` (`packslip.foo.sigstore.json` here).
-    # It must be a file name, without a directory or spaces around it.
+    # It must be a file name matching `packslip*.sigstore.json`, the name
+    # installers look for, without a directory.
     # Templates: allowed.
     name_template: "packslip.foo.sigstore.json"
 
@@ -98,9 +99,9 @@ each describing only its tool. Installers pick the manifest by the signed
 project name, not the file name. An entry without `ids` describes every
 archive and binary, so set `ids` on each entry when a release has several
 tools. Two entries cannot have the same project or file name, and a file
-name cannot be the name of an archive, checksum, release extra file, or
-other artifact. GitHub and GitLab owner, group, and repository names compare
-without regard to case, so `github.com/acme/tools` and
+name cannot be the name of an archive, checksum, release extra file, other
+artifact, or file already in `dist`. GitHub and GitLab owner, group, and
+repository names compare without regard to case, so `github.com/acme/tools` and
 `github.com/ACME/tools` are the same project; a subpath compares exactly.
 
 When each tool has its own release and configuration file instead, a single

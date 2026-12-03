@@ -68,8 +68,8 @@ func TestDefaultDuplicateProjectCase(t *testing.T) {
 			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 				Release: config.Release{GitHub: config.Repo{Owner: "acme", Name: "tool"}},
 				Packslips: []config.Packslip{
-					{Project: projects[0], NameTemplate: "one.sigstore.json"},
-					{Project: projects[1], NameTemplate: "two.sigstore.json"},
+					{Project: projects[0], NameTemplate: "packslip.one.sigstore.json"},
+					{Project: projects[1], NameTemplate: "packslip.two.sigstore.json"},
 				},
 			})
 			require.ErrorContains(t, Pipe{}.Default(ctx), "multiple packslips with the project")
@@ -86,8 +86,8 @@ func TestDefaultProjectCaseDistinct(t *testing.T) {
 			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 				Release: config.Release{GitHub: config.Repo{Owner: "acme", Name: "tools"}},
 				Packslips: []config.Packslip{
-					{Project: projects[0], NameTemplate: "one.sigstore.json"},
-					{Project: projects[1], NameTemplate: "two.sigstore.json"},
+					{Project: projects[0], NameTemplate: "packslip.one.sigstore.json"},
+					{Project: projects[1], NameTemplate: "packslip.two.sigstore.json"},
 				},
 			})
 			require.NoError(t, Pipe{}.Default(ctx))
@@ -956,9 +956,10 @@ func TestRunReleaseIDs(t *testing.T) {
 		"repository":       "acme/tool",
 		"job_workflow_ref": "acme/tool/.github/workflows/release.yml@refs/tags/v1.0.0",
 	}))
-	dist := t.TempDir()
 	newCtx := func(t *testing.T, cfg config.Packslip) *context.Context {
 		t.Helper()
+		// a dist of its own, as the pipe does not replace an existing manifest.
+		dist := t.TempDir()
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Dist:       dist,
 			Release:    config.Release{GitHub: config.Repo{Owner: "acme", Name: "tool"}, IDs: []string{"linux"}},
@@ -1006,17 +1007,37 @@ func TestRunNameOverwritesArtifact(t *testing.T) {
 	setToken(t)
 	signed := stubSign(t)
 	ctx := monorepoCtx(t, []config.Packslip{
-		{IDs: []string{"foo"}, Project: "github.com/acme/tools/foo", NameTemplate: "foo_linux_amd64.tar.gz"},
+		{IDs: []string{"foo"}, Project: "github.com/acme/tools/foo", NameTemplate: "packslip.foo.sigstore.json"},
 	})
-	archive := filepath.Join(ctx.Config.Dist, "foo_linux_amd64.tar.gz")
+	taken := filepath.Join(ctx.Config.Dist, "packslip.foo.sigstore.json")
+	require.NoError(t, os.WriteFile(taken, []byte("taken"), 0o644))
+	ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.UploadableFile, Name: "packslip.foo.sigstore.json", Path: taken})
 
 	err := Pipe{}.Run(ctx)
 	require.ErrorContains(t, err, "would overwrite")
-	require.ErrorContains(t, err, "foo_linux_amd64.tar.gz")
+	require.ErrorContains(t, err, "packslip.foo.sigstore.json")
 	require.Empty(t, signed, "nothing is signed when the name is taken")
-	got, err := os.ReadFile(archive)
+	got, err := os.ReadFile(taken)
 	require.NoError(t, err)
-	require.Equal(t, "foo", string(got), "the archive is left alone")
+	require.Equal(t, "taken", string(got), "the artifact is left alone")
+}
+
+// A file in dist that no pipe registered, such as one a hook wrote, is not
+// replaced either.
+func TestRunNameExistingFile(t *testing.T) {
+	setToken(t)
+	signed := stubSign(t)
+	ctx := monorepoCtx(t, []config.Packslip{
+		{IDs: []string{"foo"}, Project: "github.com/acme/tools/foo"},
+	})
+	existing := filepath.Join(ctx.Config.Dist, "packslip.foo.sigstore.json")
+	require.NoError(t, os.WriteFile(existing, []byte("existing"), 0o644))
+
+	require.ErrorContains(t, Pipe{}.Run(ctx), "'packslip.foo.sigstore.json' already exists")
+	require.Empty(t, signed, "nothing is signed when the file exists")
+	got, err := os.ReadFile(existing)
+	require.NoError(t, err)
+	require.Equal(t, "existing", string(got), "the file is left alone")
 }
 
 func TestRunNameNotAFileName(t *testing.T) {
@@ -1039,14 +1060,26 @@ func TestRunNameNotAFileName(t *testing.T) {
 	}
 }
 
-// The release trims spaces around an artifact's name, so a name with spaces
+// Installers only read packslip*.sigstore.json. Any other name could be a
+// file another pipe writes to dist without registering it, such as the
+// effective config, or writes there later, such as the artifacts list. The
+// release also trims spaces around an artifact's name, so a name with spaces
 // would pass the clash checks and then upload under another file's name.
-func TestRunNameUntrimmed(t *testing.T) {
+func TestRunNameNotABundleName(t *testing.T) {
 	setToken(t)
 	for _, name := range []string{
+		"config.yaml",
+		"artifacts.json",
+		"foo_linux_amd64.tar.gz",
+		"checksums.txt",
 		" checksums.txt",
 		"checksums .txt",
 		"checksums.txt ",
+		" packslip.sigstore.json",
+		"packslip.sigstore.json ",
+		"Packslip.sigstore.json",
+		"manifest.sigstore.json",
+		"packslip.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			signed := stubSign(t)
@@ -1056,12 +1089,22 @@ func TestRunNameUntrimmed(t *testing.T) {
 			checksums := filepath.Join(ctx.Config.Dist, "checksums.txt")
 			require.NoError(t, os.WriteFile(checksums, []byte("sums"), 0o644))
 			ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.Checksum, Name: "checksums.txt", Path: checksums})
+			// written to dist by the effective config pipe, and never registered.
+			effective := filepath.Join(ctx.Config.Dist, "config.yaml")
+			require.NoError(t, os.WriteFile(effective, []byte("config"), 0o644))
 
-			require.ErrorContains(t, Pipe{}.Run(ctx), "must not have spaces")
+			require.ErrorContains(t, Pipe{}.Run(ctx), "must match packslip*.sigstore.json")
 			require.Empty(t, signed)
-			got, err := os.ReadFile(checksums)
-			require.NoError(t, err)
-			require.Equal(t, "sums", string(got), "the checksums file is left alone")
+			for file, want := range map[string]string{
+				checksums: "sums",
+				effective: "config",
+				filepath.Join(ctx.Config.Dist, "foo_linux_amd64.tar.gz"): "foo",
+			} {
+				got, err := os.ReadFile(file)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got), "%s is left alone", file)
+			}
+			require.NoFileExists(t, filepath.Join(ctx.Config.Dist, "artifacts.json"))
 		})
 	}
 }
@@ -1072,7 +1115,7 @@ func TestRunNameAliases(t *testing.T) {
 	setToken(t)
 	for name, second := range map[string]string{
 		"dot slash": "./packslip.foo.sigstore.json",
-		"case":      "Packslip.Foo.sigstore.json",
+		"case":      "packslip.Foo.sigstore.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			signed := stubSign(t)
@@ -1090,13 +1133,13 @@ func TestRunNameOverwritesExtraFile(t *testing.T) {
 	setToken(t)
 	signed := stubSign(t)
 	ctx := monorepoCtx(t, []config.Packslip{
-		{IDs: []string{"foo"}, Project: "github.com/acme/tools/foo", NameTemplate: "notes.json"},
+		{IDs: []string{"foo"}, Project: "github.com/acme/tools/foo", NameTemplate: "packslip.notes.sigstore.json"},
 	})
-	extra := filepath.Join(t.TempDir(), "notes.json")
+	extra := filepath.Join(t.TempDir(), "packslip.notes.sigstore.json")
 	require.NoError(t, os.WriteFile(extra, []byte("notes"), 0o644))
 	ctx.Config.Release.ExtraFiles = []config.ExtraFile{{Glob: extra}}
 
-	require.ErrorContains(t, Pipe{}.Run(ctx), "would overwrite the release extra file 'notes.json'")
+	require.ErrorContains(t, Pipe{}.Run(ctx), "would overwrite the release extra file 'packslip.notes.sigstore.json'")
 	require.Empty(t, signed)
 }
 

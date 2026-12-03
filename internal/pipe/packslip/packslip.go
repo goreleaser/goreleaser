@@ -206,9 +206,9 @@ func (Pipe) Run(ctx *context.Context) error {
 }
 
 // checkNoOverwrite refuses a manifest name that matches an existing artifact
-// or release extra file, by upload name or by file. Writing the manifest would
-// otherwise replace a file that was already hashed or signed, or upload two
-// files under one name.
+// or release extra file, by upload name or by file, or a file already in dist.
+// Writing the manifest would otherwise replace a file that was already hashed
+// or signed, or upload two files under one name.
 func checkNoOverwrite(ctx *context.Context, name string, extraFiles map[string]string) error {
 	file := filepath.Join(ctx.Config.Dist, name)
 	for _, a := range ctx.Artifacts.List() {
@@ -220,6 +220,12 @@ func checkNoOverwrite(ctx *context.Context, name string, extraFiles map[string]s
 		if extraName == name || gio.SamePath(extraPath, file) {
 			return fmt.Errorf("packslips.name_template: '%s' would overwrite the release extra file '%s', set a distinct name_template", name, extraName)
 		}
+	}
+	// a file no pipe registered, such as one a hook wrote.
+	if _, err := os.Lstat(file); err == nil {
+		return fmt.Errorf("packslips.name_template: '%s' already exists in '%s', set a distinct name_template", name, ctx.Config.Dist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -324,11 +330,15 @@ func build(ctx *context.Context, cfg config.Packslip, token string, identity pac
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return nil, fmt.Errorf("packslips.name_template: '%s' must be a file name, without a directory", name)
 	}
-	// the release uploads artifacts under a name with spaces trimmed around
-	// it and before its extension, so the name checked for clashes would not
-	// be the name uploaded.
-	if stem := strings.TrimSuffix(name, filepath.Ext(name)); strings.TrimSpace(name) != name || strings.TrimSpace(stem) != stem {
-		return nil, fmt.Errorf("packslips.name_template: '%s' must not have spaces around the name or before its extension", name)
+	// installers read a release's packslip*.sigstore.json assets, so a
+	// manifest under another name would not be found. The files other pipes
+	// write to dist without registering them, such as the effective config
+	// and the artifacts list, have other names, so the manifest cannot
+	// replace one of them. Such a name also has no spaces for the release to
+	// trim around it or before its extension, so the name checked for clashes
+	// is the name uploaded.
+	if !strings.HasPrefix(name, "packslip") || !strings.HasSuffix(name, ".sigstore.json") {
+		return nil, fmt.Errorf("packslips.name_template: '%s' must match packslip*.sigstore.json, the name installers look for", name)
 	}
 	return &manifest{name: name, statement: statement}, nil
 }
