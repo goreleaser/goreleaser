@@ -345,8 +345,15 @@ func preparePkg(
 	inputs := []string{"installShellFiles"}
 	dependencies := depNames(nix.Dependencies)
 	if len(dependencies) > 0 {
-		inputs = append(inputs, "makeWrapper")
-		dependencies = append(dependencies, "makeWrapper")
+		// makeWrapper writes a shell script that runs the program from a
+		// path in double quotes, unescaped: the shell would expand a `$` in a
+		// raw binary's name. makeBinaryWrapper keeps the path literal.
+		wrapper := "makeWrapper"
+		if binary {
+			wrapper = "makeBinaryWrapper"
+		}
+		inputs = append(inputs, wrapper)
+		dependencies = append(dependencies, wrapper)
 	}
 
 	var dynamicallyLinked bool
@@ -387,9 +394,10 @@ func preparePkg(
 			return "", err
 		}
 		urlTmpl := tmpl.New(ctx).WithArtifact(art)
-		if defaultURL {
-			// The default release URL inserts the asset name as is: escape it,
-			// or e.g. a `#` would start a fragment.
+		if defaultURL && binary {
+			// The default release URL inserts the asset name as is: escape a
+			// raw binary's, or e.g. a `#` would start a fragment. Archive
+			// names are left as they were.
 			urlTmpl = urlTmpl.WithExtraFields(tmpl.Fields{"ArtifactName": escapePath(art.Name)})
 		}
 		downloadURL, err := urlTmpl.Apply(nix.URLTemplate)
@@ -608,7 +616,29 @@ func postInstall(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact
 	if err != nil {
 		return nil, err
 	}
-	return split(applied), nil
+	lines := scriptLines(arts[0], applied)
+	if arts[0].Type == artifact.UploadableBinary && allIndented(lines) {
+		// Nix strips the indentation that all the lines of an indented
+		// string share, which would change a script whose lines all start
+		// with spaces. A first line without indentation keeps it. In the
+		// install phase, the runHook lines already do.
+		lines = append([]string{postInstallAnchor}, lines...)
+	}
+	return lines, nil
+}
+
+// postInstallAnchor is a no-op shell comment, see postInstall.
+const postInstallAnchor = "# keeps the indentation of the lines below"
+
+// allIndented reports whether there are lines and every non-empty one starts
+// with a space.
+func allIndented(lines []string) bool {
+	for _, line := range lines {
+		if line != "" && !strings.HasPrefix(line, " ") {
+			return false
+		}
+	}
+	return len(lines) > 0
 }
 
 // installs returns the install script, which must hold for all the artifacts.
@@ -625,7 +655,7 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 		return nil, err
 	}
 	if install != "" {
-		return append(split(install), split(extraInstall)...), nil
+		return append(scriptLines(art, install), scriptLines(art, extraInstall)...), nil
 	}
 
 	result := []string{"mkdir -p $out/bin"}
@@ -639,18 +669,15 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 		if err != nil {
 			return nil, err
 		}
-		for _, format := range binInstallFormats(nix, binaryInstallFormat) {
+		for _, format := range binInstallFormats(nix, true) {
 			result = append(result, fmt.Sprintf(format, word))
 		}
 	default:
-		binInstallFormat := binInstallFormats(nix, archiveInstallFormat)
+		// Archive binaries are inserted as is, as before.
+		binInstallFormat := binInstallFormats(nix, false)
 		for _, bin := range artifact.MustExtra[[]string](*art, artifact.ExtraBinaries) {
-			word, err := shellWord(bin)
-			if err != nil {
-				return nil, err
-			}
 			for _, format := range binInstallFormat {
-				result = append(result, fmt.Sprintf(format, word))
+				result = append(result, fmt.Sprintf(format, bin))
 			}
 		}
 	}
@@ -658,27 +685,27 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 	log.WithField("install", strings.Join(result, " ")).
 		Info("guessing install")
 
-	return append(result, split(extraInstall)...), nil
+	return append(result, scriptLines(art, extraInstall)...), nil
 }
 
 // applyScript applies a script template. The package has one script for every
 // platform: archives keep applying it with the first artifact, as before, but
 // raw binaries may differ per platform (e.g. their names), and their order is
 // not stable, so the script must render the same lines with each of them. The
-// lines are returned normalized, so that an install script that renders blank
-// for one artifact is blank for all.
+// lines are returned as scriptLines gives them, so that an install script that
+// renders blank for one artifact is blank for all.
 func applyScript(ctx *context.Context, field, script string, arts []*artifact.Artifact) (string, error) {
 	first, err := tmpl.New(ctx).WithArtifact(arts[0]).Apply(script)
 	if err != nil || arts[0].Type != artifact.UploadableBinary {
 		return first, err
 	}
-	lines := split(first)
+	lines := scriptLines(arts[0], first)
 	for _, art := range arts[1:] {
 		applied, err := tmpl.New(ctx).WithArtifact(art).Apply(script)
 		if err != nil {
 			return "", err
 		}
-		if !slices.Equal(split(applied), lines) {
+		if !slices.Equal(scriptLines(art, applied), lines) {
 			return "", fmt.Errorf("%w: nix.%s renders differently for %s and %s", ErrBinaryScriptDiffers, field, arts[0].Name, art.Name)
 		}
 	}
@@ -741,8 +768,11 @@ const (
 	binaryInstallFormat = "install -m755 $src $out/bin/%[1]s"
 )
 
-func binInstallFormats(nix config.Nix, copyFormat string) []string {
-	formats := []string{copyFormat}
+func binInstallFormats(nix config.Nix, binary bool) []string {
+	formats := []string{archiveInstallFormat}
+	if binary {
+		formats = []string{binaryInstallFormat}
+	}
 	if len(nix.Dependencies) == 0 {
 		return formats
 	}
@@ -772,10 +802,38 @@ func binInstallFormats(nix config.Nix, copyFormat string) []string {
 	}
 
 	depString := strings.Join(depStrings, " ++ ")
-	return append(
-		formats,
-		"wrapProgram $out/bin/%[1]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
-	)
+	wrap := "wrapProgram $out/bin/%[1]s --prefix PATH : ${lib.makeBinPath (" + depString + ")}"
+	if binary && len(deps) == 0 {
+		// With only OS-specific dependencies, the path is empty on the other
+		// OS, which makeBinaryWrapper rejects: wrap only when it is not.
+		wrap = `if [ -n "${lib.makeBinPath (` + depString + `)}" ]; then ` + wrap + "; fi"
+	}
+	return append(formats, wrap)
+}
+
+// scriptLines splits a rendered script into the lines of the package. Archive
+// packages trim every line and drop blank ones, as before. Raw-binary packages
+// keep the indentation and the blank lines inside the script, e.g. in a
+// heredoc, and drop only trailing whitespace and the blank lines around it.
+func scriptLines(art *artifact.Artifact, s string) []string {
+	if art.Type != artifact.UploadableBinary {
+		return split(s)
+	}
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \t\r")
+	}
+	start, end := 0, len(lines)
+	for start < end && lines[start] == "" {
+		start++
+	}
+	for end > start && lines[end-1] == "" {
+		end--
+	}
+	if start == end {
+		return nil
+	}
+	return lines[start:end]
 }
 
 func split(s string) []string {

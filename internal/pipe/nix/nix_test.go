@@ -395,6 +395,62 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
+			// makeBinaryWrapper keeps the $ of the name literal.
+			name: "binary-name-with-dollar-with-dependencies",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-name-with-dollar"},
+				Dependencies: []config.NixDependency{
+					{Name: "curl"},
+				},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// with only linux dependencies, darwin has nothing to wrap.
+			name: "binary-with-os-dependencies",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary"},
+				Dependencies: []config.NixDependency{
+					{Name: "curl", OS: "linux"},
+				},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// a post_install whose lines are all indented keeps them so.
+			name: "binary-post-install-indented",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-name-with-space"},
+				PostInstall: "  printf '%s' '\n  value\n  ' > $out/value\n",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// raw-binary hooks keep their indentation and blank lines.
+			name: "binary-heredoc",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-name-with-space"},
+				PostInstall: "mkdir -p $out/share\ncat > $out/share/foo.conf <<EOF\n  key: value\n\n  other: 1\nEOF\n",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
 			name: "binary-arm-default",
 			nix: config.Nix{
 				Name: "foobin",
@@ -465,12 +521,9 @@ func TestRunPipe(t *testing.T) {
 		{
 			name: "binary-names-differ-custom-install",
 			nix: config.Nix{
-				Name: "foo",
-				IDs:  []string{"binary-names-differ"},
-				Install: `
-					mkdir -p $out/bin
-					install -m755 $src $out/bin/foo
-				`,
+				Name:    "foo",
+				IDs:     []string{"binary-names-differ"},
+				Install: "mkdir -p $out/bin\ninstall -m755 $src $out/bin/foo",
 				Repository: config.RepoRef{
 					Owner: "foo",
 					Name:  "bar",
@@ -559,6 +612,20 @@ func TestRunPipe(t *testing.T) {
 			nix: config.Nix{
 				Name:        "foobin",
 				IDs:         []string{"binary"},
+				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// a raw-binary URL is protected from the final template pass,
+			// and keeps nix's ${system}.
+			name: "binary-url-braces",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-url-braces"},
 				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
 				Repository: config.RepoRef{
 					Owner: "foo",
@@ -847,6 +914,8 @@ func TestRunPipe(t *testing.T) {
 			createFakeBinary("binary-host-nested-names", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: filepath.Join("bin", "linux", "foo")})
 			createFakeBinary("binary-host-nested-names", "darwin", "arm64", "", "", map[string]any{artifact.ExtraBinary: filepath.Join("bin", "darwin", "foo")})
 			createFakeBinary("binary-name-with-space", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my app"})
+			createFakeBinary("binary-name-with-dollar", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "tool$flavor"})
+			createFakeNamedBinary("app{{_linux_arm64", "binary-url-braces", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "app"})
 			// the default asset name carries the binary name into the URL.
 			createFakeNamedBinary(`my"app${x}_linux_arm64`, "binary-url-quote", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: `my"app${x}`})
 			createFakeNamedBinary("nested/my#app_linux_arm64", "binary-url-escaped", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my#app"})
@@ -957,6 +1026,7 @@ func TestRunPipe(t *testing.T) {
 					"foo_linux_arm":             "sha25",
 					`my"app${x}_linux_arm64`:    "sha26",
 					"my#app_linux_arm64":        "sha27",
+					"app{{_linux_arm64":         "sha28",
 				},
 			}
 
@@ -1432,7 +1502,7 @@ func TestErrNoArchivesFound(t *testing.T) {
 func TestBinInstallFormats(t *testing.T) {
 	t.Run("no-deps", func(t *testing.T) {
 		golden.RequireEqual(t, []byte(strings.Join(
-			binInstallFormats(config.Nix{}, archiveInstallFormat),
+			binInstallFormats(config.Nix{}, false),
 			"\n",
 		)))
 	})
@@ -1444,7 +1514,7 @@ func TestBinInstallFormats(t *testing.T) {
 					{Name: "bash"},
 					{Name: "zsh"},
 				},
-			}, archiveInstallFormat),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1455,7 +1525,7 @@ func TestBinInstallFormats(t *testing.T) {
 					linuxDep("foo"),
 					linuxDep("bar"),
 				},
-			}, archiveInstallFormat),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1466,7 +1536,7 @@ func TestBinInstallFormats(t *testing.T) {
 					darwinDep("foo"),
 					darwinDep("bar"),
 				},
-			}, archiveInstallFormat),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1478,7 +1548,7 @@ func TestBinInstallFormats(t *testing.T) {
 					linuxDep("foo"),
 					darwinDep("bar"),
 				},
-			}, archiveInstallFormat),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1531,7 +1601,9 @@ func TestApplyScript(t *testing.T) {
 		wantErr error
 	}{
 		"same":                 {script: "echo {{ .ProjectName }}", arts: binaries},
-		"same lines":           {script: `{{ if eq .Os "linux" }} echo ok{{ else }}echo ok{{ end }}`, arts: binaries, want: "echo ok"},
+		"same lines":           {script: `{{ if eq .Os "linux" }}echo ok {{ else }}echo ok{{ end }}`, arts: binaries, want: "echo ok"},
+		"keeps indentation":    {script: "\ncat <<EOF\n  a\n\n  b\nEOF\n\n", arts: binaries, want: "cat <<EOF\n  a\n\n  b\nEOF"},
+		"indentation differs":  {script: `{{ if eq .Os "linux" }} {{ end }}echo ok`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
 		"now":                  {script: `echo {{ .Now.Format "15:04:05.000000000" }}`, arts: binaries},
 		"os and time":          {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
 		"os and time reversed": {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: []*artifact.Artifact{binaries[1], binaries[0]}, wantErr: ErrBinaryScriptDiffers},
@@ -1570,6 +1642,56 @@ func TestInstallsBlankCustomInstall(t *testing.T) {
 			require.Contains(t, lines, "install -m755 $src $out/bin/foo")
 		})
 	}
+}
+
+// TestInstallsArchiveNamesAsIs checks that archive binaries are installed with
+// their names as is, as before, while raw-binary names are quoted.
+func TestInstallsArchiveNamesAsIs(t *testing.T) {
+	ctx := testctx.Wrap(t.Context())
+	art := &artifact.Artifact{
+		Name:   "foo_linux_amd64.tar.gz",
+		Goos:   "linux",
+		Goarch: "amd64",
+		Type:   artifact.UploadableArchive,
+		Extra:  map[string]any{artifact.ExtraBinaries: []string{"foo!", "tool\rname"}},
+	}
+	lines, err := installs(ctx, config.Nix{}, []*artifact.Artifact{art})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"mkdir -p $out/bin",
+		"cp -vr ./foo! $out/bin/foo!",
+		"cp -vr ./tool\rname $out/bin/tool\rname",
+	}, lines)
+}
+
+// TestPreparePkgArchiveDefaultURL checks that the default URL of an archive
+// keeps its name as is, as before.
+func TestPreparePkgArchiveDefaultURL(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{Dist: folder, ProjectName: "foo"},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+	name := "foo!_linux_amd64v1.txz"
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:    name,
+		Path:    filepath.Join(folder, "dist", name),
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:        "foo",
+			artifact.ExtraFormat:    "txz",
+			artifact.ExtraBinaries:  []string{"foo"},
+			artifact.ExtraWrappedIn: "",
+		},
+	})
+	content, err := preparePkg(ctx, config.Nix{Name: "foo", IDs: []string{"foo"}, Goamd64: "v1"}, client.NewMock(), fakeHasher{name: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, `x86_64-linux = "https://dummyhost/download/v1.2.1/foo!_linux_amd64v1.txz";`)
 }
 
 func TestEscapePath(t *testing.T) {

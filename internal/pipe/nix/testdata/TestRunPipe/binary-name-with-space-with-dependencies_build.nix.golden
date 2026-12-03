@@ -6,7 +6,7 @@
   installShellFiles,
   stdenvNoCC,
   curl,
-  makeWrapper,
+  makeBinaryWrapper,
 }:
 let
   inherit (stdenvNoCC.hostPlatform) system;
@@ -28,7 +28,7 @@ stdenvNoCC.mkDerivation {
 
   dontUnpack = true;
 
-  nativeBuildInputs = [ installShellFiles makeWrapper ];
+  nativeBuildInputs = [ installShellFiles makeBinaryWrapper ];
 
   installPhase = ''
     runHook preInstall

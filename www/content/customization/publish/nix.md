@@ -33,8 +33,8 @@ nix:
 
     # URL which is determined by the given Token (github, gitlab or gitea).
     #
-    # Default depends on the client. In the default, each path segment of the
-    # asset name is escaped.
+    # Default depends on the client. In the default, each path segment of a
+    # raw binary's asset name (`archives.formats: binary`) is escaped.
     # Templates: allowed.
     url_template: "https://github.mycompany.com/foo/bar/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
 
@@ -97,7 +97,8 @@ nix:
     # Default: 'mkdir -p $out/bin; cp -vr $binary $out/bin/$binary', and
     #   `makeWrapper` if `dependencies` were provided.
     #   When using `archives.formats: binary`, the default is
-    #   'mkdir -p $out/bin; install -m755 $src $out/bin/$binary' instead.
+    #   'mkdir -p $out/bin; install -m755 $src $out/bin/$binary' instead, and
+    #   `makeBinaryWrapper` is used if `dependencies` were provided.
     # Templates: allowed.
     install: |
       mkdir -p $out/bin
@@ -150,6 +151,11 @@ The package has a single script for every platform, so `install`,
 template such as `{{ .Binary }}` or `{{ .Os }}` that differs between them makes
 the pipe fail. The `time` function reads the clock on every use, so it can also
 render differently: use `{{ .Now.Format "..." }}` for a stable value.
+
+In these packages, the scripts keep their indentation and blank lines (e.g. in
+a heredoc), and they are templated once: their output is not parsed as a
+template again. With `dependencies`, the binary is wrapped with
+`makeBinaryWrapper`, which keeps any character of its name as is.
 
 A raw-binary package holds a single binary per platform. If one `archives` entry with
 `formats: binary` gets more than one build, split those builds into separate
