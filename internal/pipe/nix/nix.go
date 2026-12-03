@@ -43,6 +43,12 @@ var ErrMultipleArchivesSamePlatform = errors.New("one nixpkg can handle only one
 // generated install script uses a single name for every platform.
 var ErrBinaryNamesDiffer = errors.New("one nixpkg needs the same binary name on every platform, set nix.install to handle different names")
 
+// ErrBinaryScriptDiffers happens when nix.install, nix.extra_install or
+// nix.post_install renders differently for the raw binaries
+// (archives.formats=binary) of one package, e.g. with {{ .Binary }}: the
+// package has a single script for every platform.
+var ErrBinaryScriptDiffers = errors.New("one nixpkg has a single script for every platform, so it must render the same for every binary: use $src, or check the system in the script")
+
 type errNoArchivesFound struct {
 	goamd64 string
 	ids     []string
@@ -315,7 +321,7 @@ func preparePkg(
 		return "", err
 	}
 
-	postInstall, err := postInstall(ctx, nix, archives[0])
+	postInstall, err := postInstall(ctx, nix, archives)
 	if err != nil {
 		return "", err
 	}
@@ -575,26 +581,24 @@ func doBuildPkg(ctx *context.Context, data templateData) (string, error) {
 	return out.String(), nil
 }
 
-func postInstall(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	applied, err := tmpl.New(ctx).WithArtifact(art).Apply(nix.PostInstall)
+func postInstall(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) ([]string, error) {
+	applied, err := applyScript(ctx, "post_install", nix.PostInstall, arts)
 	if err != nil {
 		return nil, err
 	}
 	return split(applied), nil
 }
 
-// installs returns the install script. The templates are applied with the
-// first artifact, and the generated script must hold for all of them.
+// installs returns the install script, which must hold for all the artifacts.
 func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) ([]string, error) {
 	art := arts[0]
-	tpl := tmpl.New(ctx).WithArtifact(art)
 
-	extraInstall, err := tpl.Apply(nix.ExtraInstall)
+	extraInstall, err := applyScript(ctx, "extra_install", nix.ExtraInstall, arts)
 	if err != nil {
 		return nil, err
 	}
 
-	install, err := tpl.Apply(nix.Install)
+	install, err := applyScript(ctx, "install", nix.Install, arts)
 	if err != nil {
 		return nil, err
 	}
@@ -614,7 +618,7 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 			return nil, err
 		}
 		for _, format := range binInstallFormats(nix, binaryInstallFormat) {
-			result = append(result, fmt.Sprintf(format, word))
+			result = append(result, fmt.Sprintf(format, templateLiteral(word)))
 		}
 	default:
 		binInstallFormat := binInstallFormats(nix, archiveInstallFormat)
@@ -624,7 +628,7 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 				return nil, err
 			}
 			for _, format := range binInstallFormat {
-				result = append(result, fmt.Sprintf(format, word))
+				result = append(result, fmt.Sprintf(format, templateLiteral(word)))
 			}
 		}
 	}
@@ -633,6 +637,49 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 		Info("guessing install")
 
 	return append(result, split(extraInstall)...), nil
+}
+
+// applyScript applies a script template. The package has one script for every
+// platform: archives keep applying it with the first artifact, but raw binaries
+// may differ per platform (e.g. their names), so the script must render the
+// same lines with each of them, as the artifact order is not stable.
+func applyScript(ctx *context.Context, field, script string, arts []*artifact.Artifact) (string, error) {
+	if arts[0].Type != artifact.UploadableBinary {
+		arts = arts[:1]
+	}
+	apply := func(art *artifact.Artifact) (string, error) {
+		return tmpl.New(ctx).WithArtifact(art).Apply(script)
+	}
+	first, err := apply(arts[0])
+	if err != nil {
+		return "", err
+	}
+	for _, art := range arts[1:] {
+		applied, err := apply(art)
+		if err != nil {
+			return "", err
+		}
+		if slices.Equal(split(applied), split(first)) {
+			continue
+		}
+		// a script that renders differently each time, e.g. with the time
+		// function, does not depend on the artifact.
+		again, err := apply(arts[0])
+		if err != nil {
+			return "", err
+		}
+		if !slices.Equal(split(again), split(first)) {
+			return first, nil
+		}
+		return "", fmt.Errorf("%w: nix.%s renders differently for %s and %s", ErrBinaryScriptDiffers, field, arts[0].Name, art.Name)
+	}
+	return first, nil
+}
+
+// templateLiteral keeps the {{ in s literal through the template pass that
+// doBuildPkg applies to the whole generated package.
+func templateLiteral(s string) string {
+	return strings.ReplaceAll(s, "{{", `{{ "{{" }}`)
 }
 
 // binaryName returns the name shared by all the raw binaries. The artifact

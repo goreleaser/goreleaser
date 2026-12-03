@@ -41,25 +41,25 @@ let
 
   urlMap = {
     {{- with  .Archives.linux386.URL }}
-    i686-linux = "{{ . }}";
+    i686-linux = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with  .Archives.linuxamd64.URL }}
-    x86_64-linux = "{{ . }}";
+    x86_64-linux = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with  .Archives.linuxarm6.URL }}
-    armv6l-linux = "{{ . }}";
+    armv6l-linux = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with  .Archives.linuxarm7.URL }}
-    armv7l-linux = "{{ . }}";
+    armv7l-linux = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with  .Archives.linuxarm64.URL }}
-    aarch64-linux = "{{ . }}";
+    aarch64-linux = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with  .Archives.darwinamd64.URL }}
-    x86_64-darwin = "{{ . }}";
+    x86_64-darwin = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
     {{- with  .Archives.darwinarm64.URL }}
-    aarch64-darwin = "{{ . }}";
+    aarch64-darwin = {{ . | nixString | printf "{{ %q }}" }};
     {{- end }}
   };
 

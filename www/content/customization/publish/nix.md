@@ -142,7 +142,12 @@ archive is selected, for example when `ids` selects only `formats: binary`
 archives.
 
 The binary must have the same name on every platform, unless you set a custom
-`install` script that handles the different names.
+`install` script that handles the different names, e.g.
+`mkdir -p $out/bin; install -m755 $src $out/bin/foo`.
+The package has a single script for every platform, so `install`,
+`extra_install` and `post_install` must render the same for each binary: a
+template such as `{{ .Binary }}` or `{{ .Os }}` that differs between them makes
+the pipe fail.
 
 A raw-binary package holds a single binary per platform. If one `archives` entry with
 `formats: binary` gets more than one build, split those builds into separate
