@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"slices"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -12,7 +14,9 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/extrafiles"
 	"github.com/goreleaser/goreleaser/v2/internal/git"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/packslip"
 	"github.com/goreleaser/goreleaser/v2/internal/semerrgroup"
+	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/summary"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -131,7 +135,13 @@ func releaseRepo(ctx *context.Context) config.Repo {
 	}
 }
 
-func doPublish(ctx *context.Context, client client.Client) error {
+type packslipPublishFunc func(ctx *context.Context, uploads []*artifact.Artifact) (*artifact.Artifact, error)
+
+func doPublish(ctx *context.Context, cl client.Client) error {
+	return doPublishWithPackslip(ctx, cl, packslip.Publish)
+}
+
+func doPublishWithPackslip(ctx *context.Context, cl client.Client, publishPackslip packslipPublishFunc) error {
 	log.WithField("tag", ctx.Git.CurrentTag).
 		WithField("repo", releaseRepo(ctx).String()).
 		Info("releasing")
@@ -142,56 +152,93 @@ func doPublish(ctx *context.Context, client client.Client) error {
 	if err != nil {
 		return err
 	}
-	releaseID, err := client.CreateRelease(ctx, body.String())
+
+	var (
+		probedSkipUpload bool
+		skipUpload       bool
+		skipUploadErr    error
+		packslipActive   bool
+		plannedExtras    []*artifact.Artifact
+		plannedUploads   []*artifact.Artifact
+	)
+
+	if len(ctx.Config.Packslips) > 0 && !ctx.Snapshot && !skips.Any(ctx, skips.Publish, skips.Packslip) {
+		skipUpload, skipUploadErr = tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
+		probedSkipUpload = true
+		if skipUploadErr == nil && !skipUpload {
+			enabled, err := packslip.Enabled(ctx)
+			if err != nil {
+				return err
+			}
+			if enabled {
+				packslipActive = true
+				plannedExtras, plannedUploads, err = planReleaseUploads(ctx)
+				if err != nil {
+					return err
+				}
+				bundle, err := publishPackslip(ctx, plannedUploads)
+				if err != nil {
+					return err
+				}
+				if bundle != nil {
+					plannedUploads = append(plannedUploads, bundle)
+				}
+			}
+		}
+	}
+
+	releaseID, err := cl.CreateRelease(ctx, body.String())
 	if err != nil {
 		return err
 	}
 
-	skipUpload, err := tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
-	if err != nil {
-		return err
+	if !probedSkipUpload {
+		skipUpload, skipUploadErr = tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
+	}
+	if skipUploadErr != nil {
+		return skipUploadErr
 	}
 	if skipUpload {
-		if err := client.PublishRelease(ctx, releaseID); err != nil {
+		if err := cl.PublishRelease(ctx, releaseID); err != nil {
 			return err
 		}
 		addReleaseSummary(ctx, 0)
 		return pipe.Skip("release.skip_upload is set")
 	}
 
-	extraFiles, err := extrafiles.Find(ctx, ctx.Config.Release.ExtraFiles)
-	if err != nil {
-		return err
-	}
-
-	for name, path := range extraFiles {
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("failed to upload %s: %w", name, err)
+	var uploadable []*artifact.Artifact
+	if packslipActive {
+		for _, extra := range plannedExtras {
+			ctx.Artifacts.Add(extra)
 		}
-		ctx.Artifacts.Add(&artifact.Artifact{
-			Name: name,
-			Path: path,
-			Type: artifact.UploadableFile,
-		})
-	}
+		uploadable = plannedUploads
+	} else {
+		extraFiles, err := extrafiles.Find(ctx, ctx.Config.Release.ExtraFiles)
+		if err != nil {
+			return err
+		}
 
-	types := artifact.ReleaseUploadableTypes()
-	if ctx.Config.Release.IncludeMeta {
-		types = append(types, artifact.Metadata)
+		for name, path := range extraFiles {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("failed to upload %s: %w", name, err)
+			}
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name: name,
+				Path: path,
+				Type: artifact.UploadableFile,
+			})
+		}
+
+		uploadable = ctx.Artifacts.Filter(releaseUploadFilter(ctx)).List()
 	}
-	filters := artifact.And(
-		artifact.ByTypes(types...),
-		artifact.ByIDs(ctx.Config.Release.IDs...),
-	)
 
 	g := semerrgroup.New(ctx.Parallelism)
-	uploadable := ctx.Artifacts.Filter(filters).List()
-	for _, artifact := range uploadable {
+	for _, a := range uploadable {
 		g.Go(func() error {
-			log.WithField("name", artifact.Name).
+			log.WithField("name", a.Name).
 				Info("uploading to release")
-			if err := client.Upload(ctx, releaseID, artifact); err != nil {
-				return fmt.Errorf("failed to upload %s: %w", artifact.Name, err)
+			if err := cl.Upload(ctx, releaseID, a); err != nil {
+				return fmt.Errorf("failed to upload %s: %w", a.Name, err)
 			}
 			return nil
 		})
@@ -200,11 +247,91 @@ func doPublish(ctx *context.Context, client client.Client) error {
 		return err
 	}
 
-	if err := client.PublishRelease(ctx, releaseID); err != nil {
+	if err := cl.PublishRelease(ctx, releaseID); err != nil {
 		return err
 	}
 	addReleaseSummary(ctx, len(uploadable))
 	return nil
+}
+
+func releaseUploadFilter(ctx *context.Context) artifact.Filter {
+	types := artifact.ReleaseUploadableTypes()
+	if ctx.Config.Release.IncludeMeta {
+		types = append(types, artifact.Metadata)
+	}
+	return artifact.And(
+		artifact.ByTypes(types...),
+		artifact.ByIDs(ctx.Config.Release.IDs...),
+	)
+}
+
+func planReleaseUploads(ctx *context.Context) (plannedExtras, plannedUploads []*artifact.Artifact, err error) {
+	registered := ctx.Artifacts.Filter(releaseUploadFilter(ctx)).List()
+
+	extraFiles, err := extrafiles.Find(ctx, ctx.Config.Release.ExtraFiles)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	tmpExtras := artifact.New()
+	for _, name := range slices.Sorted(maps.Keys(extraFiles)) {
+		path := extraFiles[name]
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, fmt.Errorf("failed to upload %s: %w", name, err)
+		}
+		tmpExtras.Add(&artifact.Artifact{
+			Name: name,
+			Path: path,
+			Type: artifact.UploadableFile,
+		})
+	}
+
+	byName := make(map[string]*artifact.Artifact, len(registered))
+	plannedUploads = make([]*artifact.Artifact, 0, len(registered)+len(extraFiles))
+	for _, a := range registered {
+		if prev, ok := byName[a.Name]; ok {
+			same, err := samePhysicalFile(prev.Path, a.Path)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to check duplicate upload %q: %w", a.Name, err)
+			}
+			if same {
+				continue
+			}
+			return nil, nil, fmt.Errorf("multiple files have the same upload name %q", a.Name)
+		}
+		byName[a.Name] = a
+		plannedUploads = append(plannedUploads, a)
+	}
+
+	for _, extra := range tmpExtras.List() {
+		if prev, ok := byName[extra.Name]; ok {
+			same, err := samePhysicalFile(prev.Path, extra.Path)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to check duplicate upload %q: %w", extra.Name, err)
+			}
+			if same {
+				continue
+			}
+			return nil, nil, fmt.Errorf("multiple files have the same upload name %q", extra.Name)
+		}
+		byName[extra.Name] = extra
+		plannedExtras = append(plannedExtras, extra)
+		plannedUploads = append(plannedUploads, extra)
+	}
+
+	return plannedExtras, plannedUploads, nil
+}
+
+func samePhysicalFile(a, b string) (bool, error) {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	ib, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(ia, ib), nil
 }
 
 // addReleaseSummary records the release in the run summary.

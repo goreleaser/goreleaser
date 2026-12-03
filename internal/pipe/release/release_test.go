@@ -1,14 +1,22 @@
 package release
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/checksums"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/dockerdigest"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/packslip"
+	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -801,5 +809,545 @@ func TestSkip(t *testing.T) {
 		require.True(t, client.CreatedRelease)
 		require.True(t, client.ReleasePublished)
 		require.True(t, client.UploadedFile)
+	})
+}
+
+type orderedReleaseClient struct {
+	*client.Mock
+	events *[]string
+}
+
+func (c *orderedReleaseClient) CreateRelease(ctx *context.Context, body string) (string, error) {
+	*c.events = append(*c.events, "create")
+	return c.Mock.CreateRelease(ctx, body)
+}
+
+func (c *orderedReleaseClient) Upload(ctx *context.Context, releaseID string, a *artifact.Artifact) error {
+	c.Lock.Lock()
+	*c.events = append(*c.events, "upload:"+a.Name)
+	c.Lock.Unlock()
+	return c.Mock.Upload(ctx, releaseID, a)
+}
+
+func (c *orderedReleaseClient) PublishRelease(ctx *context.Context, releaseID string) error {
+	*c.events = append(*c.events, "publish")
+	return c.Mock.PublishRelease(ctx, releaseID)
+}
+
+func makePackslipArchive(t *testing.T, dir, name, id string, data []byte) *artifact.Artifact {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(p, data, 0o644))
+	return &artifact.Artifact{
+		Type: artifact.UploadableArchive,
+		Name: name,
+		Path: p,
+		Extra: map[string]any{
+			artifact.ExtraID:     id,
+			artifact.ExtraFormat: "tar.gz",
+		},
+		ArchiveOutput: &artifact.ArchiveOutput{
+			GOOS:      "linux",
+			Target:    artifact.GoTarget{GOARCH: "amd64"},
+			EntryName: "tool",
+		},
+	}
+}
+
+func TestDoPublishPackslipOrderingAndEndToEnd(t *testing.T) {
+	dist := t.TempDir()
+	selected := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
+	excluded := makePackslipArchive(t, dist, "other_linux_amd64.tar.gz", "other", []byte("other-bytes"))
+	checksumPath := filepath.Join(dist, "checksums.txt")
+	require.NoError(t, os.WriteFile(checksumPath, []byte("stale-checksums\n"), 0o644))
+
+	summaryPath := filepath.Join(t.TempDir(), "summary.md")
+	t.Setenv("GITHUB_STEP_SUMMARY", summaryPath)
+
+	var events []string
+	finalChecksums := []byte("refreshed-checksums\n")
+	finalSum := sha256.Sum256(finalChecksums)
+	checksumArt := &artifact.Artifact{
+		Type: artifact.Checksum,
+		Name: "checksums.txt",
+		Path: checksumPath,
+		Extra: map[string]any{
+			artifact.ExtraRefresh: func() error {
+				events = append(events, "refresh")
+				return os.WriteFile(checksumPath, finalChecksums, 0o644)
+			},
+		},
+	}
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Release: config.Release{
+			GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			IDs:    []string{"cli"},
+		},
+		Packslips: []config.Packslip{{}},
+	}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+	ctx.Artifacts.Add(selected)
+	ctx.Artifacts.Add(excluded)
+	ctx.Artifacts.Add(checksumArt)
+
+	var seenUploads []string
+	var seenChecksumDigest string
+	stubPublish := func(ctx *context.Context, uploads []*artifact.Artifact) (*artifact.Artifact, error) {
+		events = append(events, "packslip")
+		for _, a := range uploads {
+			seenUploads = append(seenUploads, a.Name)
+			if a.Name == checksumArt.Name {
+				data, err := os.ReadFile(a.Path)
+				require.NoError(t, err)
+				sum := sha256.Sum256(data)
+				seenChecksumDigest = hex.EncodeToString(sum[:])
+			}
+		}
+		bundlePath := filepath.Join(ctx.Config.Dist, "packslip.sigstore.json")
+		require.NoError(t, os.WriteFile(bundlePath, []byte(`{"bundle":true}`), 0o644))
+		return &artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: "packslip.sigstore.json",
+			Path: bundlePath,
+		}, nil
+	}
+
+	mockClient := &client.Mock{}
+	cl := &orderedReleaseClient{Mock: mockClient, events: &events}
+	require.NoError(t, doPublishWithPackslip(ctx, cl, stubPublish))
+
+	require.ElementsMatch(t, []string{"tool_linux_amd64.tar.gz", "checksums.txt"}, seenUploads)
+	require.Equal(t, hex.EncodeToString(finalSum[:]), seenChecksumDigest)
+	require.GreaterOrEqual(t, len(events), 6)
+	require.Equal(t, "refresh", events[0])
+	require.Equal(t, "packslip", events[1])
+	require.Equal(t, "create", events[2])
+	require.Equal(t, "publish", events[len(events)-1])
+
+	require.ElementsMatch(t, []string{"tool_linux_amd64.tar.gz", "checksums.txt", "packslip.sigstore.json"}, mockClient.UploadedFileNames)
+	// Bundle must never be added to ctx.Artifacts (so it stays out of artifacts.json).
+	for _, a := range ctx.Artifacts.List() {
+		require.NotEqual(t, "packslip.sigstore.json", a.Name)
+	}
+	summaryBytes, err := os.ReadFile(summaryPath)
+	require.NoError(t, err)
+	require.Contains(t, string(summaryBytes), "3 assets")
+}
+
+func TestDoPublishPackslipChecksumStability(t *testing.T) {
+	dist := t.TempDir()
+	externalDir := t.TempDir()
+	externalSameBase := filepath.Join(externalDir, "notes.txt")
+	require.NoError(t, os.WriteFile(externalSameBase, []byte("external-notes"), 0o644))
+	distNotes := filepath.Join(dist, "notes.txt")
+	require.NoError(t, os.WriteFile(distNotes, []byte("dist-notes"), 0o644))
+	metaPath := filepath.Join(dist, "metadata.json")
+	require.NoError(t, os.WriteFile(metaPath, []byte(`{"meta":true}`), 0o644))
+
+	archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive-bytes"))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Checksum: config.Checksum{
+			NameTemplate: "checksums.txt",
+			Algorithm:    "sha256",
+		},
+		Release: config.Release{
+			GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			ExtraFiles: []config.ExtraFile{
+				{Glob: filepath.Join(dist, "notes.txt")},
+				{Glob: externalSameBase, NameTemplate: "external_notes.txt"},
+				{Glob: filepath.Join(dist, "*.json"), NameTemplate: "meta.json"},
+			},
+		},
+		Packslips: []config.Packslip{{}},
+	}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+	ctx.Artifacts.Add(archive)
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Type: artifact.Metadata,
+		Name: "metadata.json",
+		Path: metaPath,
+	})
+
+	require.NoError(t, checksums.Pipe{}.Run(ctx))
+	checksumList := ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List()
+	require.Len(t, checksumList, 1)
+	checksumArt := checksumList[0]
+	beforeChecksum, err := os.ReadFile(checksumArt.Path)
+	require.NoError(t, err)
+
+	sigPath := checksumArt.Path + ".sig"
+	require.NoError(t, os.WriteFile(sigPath, beforeChecksum, 0o644))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Type: artifact.Signature,
+		Name: checksumArt.Name + ".sig",
+		Path: sigPath,
+	})
+
+	stubPublish := func(ctx *context.Context, _ []*artifact.Artifact) (*artifact.Artifact, error) {
+		bundlePath := filepath.Join(ctx.Config.Dist, "packslip.sigstore.json")
+		require.NoError(t, os.WriteFile(bundlePath, []byte(`{"bundle":true}`), 0o644))
+		return &artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: "packslip.sigstore.json",
+			Path: bundlePath,
+		}, nil
+	}
+
+	cl := &client.Mock{}
+	require.NoError(t, doPublishWithPackslip(ctx, cl, stubPublish))
+
+	afterChecksum, err := os.ReadFile(checksumArt.Path)
+	require.NoError(t, err)
+	require.Equal(t, beforeChecksum, afterChecksum)
+	afterSig, err := os.ReadFile(sigPath)
+	require.NoError(t, err)
+	require.Equal(t, beforeChecksum, afterSig)
+	require.NotContains(t, string(afterChecksum), "packslip.sigstore.json")
+	require.ElementsMatch(t, []string{
+		"tool_linux_amd64.tar.gz",
+		"checksums.txt",
+		"checksums.txt.sig",
+		"notes.txt",
+		"external_notes.txt",
+		"meta.json",
+		"packslip.sigstore.json",
+	}, cl.UploadedFileNames)
+}
+
+func TestDoPublishPackslipDockerDigestCollision(t *testing.T) {
+	t.Run("docker digest targeting packslip.sigstore.json fails before OIDC and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive-bytes"))
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			DockerDigest: config.DockerDigest{
+				NameTemplate: "packslip.sigstore.json",
+			},
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+
+		// dockerdigest.Pipe writes even with zero images.
+		require.NoError(t, dockerdigest.Pipe{}.Publish(ctx))
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "already exists")
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("renamed docker digest extra colliding with packslip.sigstore.json fails before OIDC and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive-bytes"))
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			DockerDigest: config.DockerDigest{
+				NameTemplate: "digests.txt",
+			},
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				ExtraFiles: []config.ExtraFile{{
+					Glob:         filepath.Join(dist, "digests.txt"),
+					NameTemplate: "packslip.sigstore.json",
+				}},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+
+		require.NoError(t, dockerdigest.Pipe{}.Publish(ctx))
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "conflicts with")
+		require.False(t, cl.CreatedRelease)
+	})
+}
+
+func TestDoPublishPackslipLateDigestExtra(t *testing.T) {
+	dist := t.TempDir()
+	archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive-bytes"))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		DockerDigest: config.DockerDigest{
+			NameTemplate: "digests.txt",
+		},
+		Release: config.Release{
+			GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			ExtraFiles: []config.ExtraFile{{
+				Glob: filepath.Join(dist, "*.txt"),
+			}},
+		},
+		Packslips: []config.Packslip{{}},
+	}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+	ctx.Artifacts.Add(archive)
+
+	require.NoError(t, dockerdigest.Pipe{}.Publish(ctx))
+
+	var subjects []*artifact.Artifact
+	stubPublish := func(ctx *context.Context, uploads []*artifact.Artifact) (*artifact.Artifact, error) {
+		for _, a := range uploads {
+			if (a.Type == artifact.UploadableArchive || a.Type == artifact.UploadableBinary) && a.ArchiveOutput != nil {
+				subjects = append(subjects, a)
+			}
+		}
+		bundlePath := filepath.Join(ctx.Config.Dist, "packslip.sigstore.json")
+		require.NoError(t, os.WriteFile(bundlePath, []byte(`{"bundle":true}`), 0o644))
+		return &artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: "packslip.sigstore.json",
+			Path: bundlePath,
+		}, nil
+	}
+
+	cl := &client.Mock{}
+	require.NoError(t, doPublishWithPackslip(ctx, cl, stubPublish))
+	require.Len(t, subjects, 1)
+	require.Equal(t, "tool_linux_amd64.tar.gz", subjects[0].Name)
+	require.ElementsMatch(t, []string{
+		"tool_linux_amd64.tar.gz",
+		"digests.txt",
+		"packslip.sigstore.json",
+	}, cl.UploadedFileNames)
+}
+
+func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
+	stubPublish := func(ctx *context.Context, _ []*artifact.Artifact) (*artifact.Artifact, error) {
+		bundlePath := filepath.Join(ctx.Config.Dist, "packslip.sigstore.json")
+		if err := os.WriteFile(bundlePath, []byte(`{"bundle":true}`), 0o644); err != nil {
+			return nil, err
+		}
+		return &artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: "packslip.sigstore.json",
+			Path: bundlePath,
+		}, nil
+	}
+
+	count := func(names []string, target string) int {
+		return len(slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n != target }))
+	}
+
+	t.Run("broad glob repeating registered upload collapses same physical file", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive"))
+		notesPath := filepath.Join(dist, "notes.txt")
+		require.NoError(t, os.WriteFile(notesPath, []byte("notes"), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				ExtraFiles: []config.ExtraFile{
+					{Glob: filepath.Join(dist, "*")},
+					{Glob: notesPath, NameTemplate: " notes.txt"},
+				},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: "notes.txt",
+			Path: notesPath,
+		})
+
+		cl := &client.Mock{}
+		require.NoError(t, doPublishWithPackslip(ctx, cl, stubPublish))
+		require.Equal(t, 1, count(cl.UploadedFileNames, "tool_linux_amd64.tar.gz"))
+		require.Equal(t, 1, count(cl.UploadedFileNames, "notes.txt"))
+		require.Equal(t, 1, count(cl.UploadedFileNames, "packslip.sigstore.json"))
+	})
+
+	t.Run("intentional rename of registered upload keeps both", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive"))
+		metaPath := filepath.Join(dist, "metadata.json")
+		require.NoError(t, os.WriteFile(metaPath, []byte(`{}`), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub:      config.Repo{Owner: "acme", Name: "tool"},
+				IncludeMeta: true,
+				ExtraFiles: []config.ExtraFile{{
+					Glob:         filepath.Join(dist, "*.json"),
+					NameTemplate: "meta.json",
+				}},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.Metadata,
+			Name: "metadata.json",
+			Path: metaPath,
+		})
+
+		cl := &client.Mock{}
+		require.NoError(t, doPublishWithPackslip(ctx, cl, stubPublish))
+		require.ElementsMatch(t, []string{
+			"tool_linux_amd64.tar.gz",
+			"metadata.json",
+			"meta.json",
+			"packslip.sigstore.json",
+		}, cl.UploadedFileNames)
+	})
+
+	t.Run("different files sharing upload name fail before signing and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "default", []byte("archive"))
+		first := filepath.Join(t.TempDir(), "first.json")
+		second := filepath.Join(t.TempDir(), "second.json")
+		require.NoError(t, os.WriteFile(first, []byte("first"), 0o644))
+		require.NoError(t, os.WriteFile(second, []byte("second"), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				ExtraFiles: []config.ExtraFile{
+					{Glob: first, NameTemplate: "notes.json"},
+					{Glob: second, NameTemplate: " notes.json"},
+				},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+
+		packslipCalled := false
+		cl := &client.Mock{}
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) (*artifact.Artifact, error) {
+			packslipCalled = true
+			return nil, nil
+		})
+		require.ErrorContains(t, err, `multiple files have the same upload name "notes.json"`)
+		require.False(t, packslipCalled)
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("renamed glob matching multiple files stays ambiguous", func(t *testing.T) {
+		dist := t.TempDir()
+		for _, name := range []string{"checksums.txt", "notes.txt"} {
+			p := filepath.Join(dist, name)
+			require.NoError(t, os.WriteFile(p, []byte(name), 0o644))
+		}
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				ExtraFiles: []config.ExtraFile{{
+					Glob:         filepath.Join(dist, "*.txt"),
+					NameTemplate: "sums.txt",
+				}},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+
+		cl := &client.Mock{}
+		err := doPublishWithPackslip(ctx, cl, stubPublish)
+		require.ErrorContains(t, err, "glob matches multiple files")
+		require.False(t, cl.CreatedRelease)
+	})
+}
+
+func TestDoPublishPackslipGuards(t *testing.T) {
+	t.Run("release.skip_upload true skips packslip and extras", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Release: config.Release{
+				GitHub:     config.Repo{Owner: "acme", Name: "tool"},
+				SkipUpload: "true",
+				ExtraFiles: []config.ExtraFile{{Glob: "{{ .BrokenExtra }}"}},
+			},
+			Packslips: []config.Packslip{{Disable: "{{ .BrokenPackslip }}"}},
+		}, testctx.GitHubTokenType)
+
+		packslipCalled := false
+		cl := &client.Mock{}
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) (*artifact.Artifact, error) {
+			packslipCalled = true
+			return nil, nil
+		})
+		require.True(t, pipe.IsSkip(err))
+		require.False(t, packslipCalled)
+		require.True(t, cl.CreatedRelease)
+		require.True(t, cl.ReleasePublished)
+	})
+
+	t.Run("invalid release.skip_upload template retains post-CreateRelease timing", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Release: config.Release{
+				GitHub:     config.Repo{Owner: "acme", Name: "tool"},
+				SkipUpload: "{{ .BadSkipUpload }}",
+			},
+			Packslips: []config.Packslip{{Disable: "{{ .BrokenPackslip }}"}},
+		}, testctx.GitHubTokenType)
+
+		cl := &client.Mock{}
+		err := doPublishWithPackslip(ctx, cl, packslip.Publish)
+		require.ErrorContains(t, err, "BadSkipUpload")
+		require.True(t, cl.CreatedRelease)
+		require.False(t, cl.ReleasePublished)
+	})
+
+	t.Run("skip packslip, skip publish, and snapshot do not evaluate packslip config", func(t *testing.T) {
+		for name, opt := range map[string]testctx.Opt{
+			"skip packslip": testctx.Skip(skips.Packslip),
+			"skip publish":  testctx.Skip(skips.Publish),
+			"snapshot":      testctx.Snapshot,
+		} {
+			t.Run(name, func(t *testing.T) {
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					Release: config.Release{
+						GitHub: config.Repo{Owner: "acme", Name: "tool"},
+					},
+					Packslips: []config.Packslip{{Disable: "{{ .BrokenPackslip }}"}},
+				}, testctx.GitHubTokenType, opt)
+
+				packslipCalled := false
+				cl := &client.Mock{}
+				err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) (*artifact.Artifact, error) {
+					packslipCalled = true
+					return nil, nil
+				})
+				require.NoError(t, err)
+				require.False(t, packslipCalled)
+				require.True(t, cl.CreatedRelease)
+			})
+		}
+	})
+
+	t.Run("multiple enabled packslips fail before CreateRelease", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			},
+			Packslips: []config.Packslip{{}, {}},
+		}, testctx.GitHubTokenType)
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "at most one enabled entry")
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("active non-GitHub release fails before CreateRelease", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				GitLab: config.Repo{Owner: "acme", Name: "tool"},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitLabTokenType)
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "only GitHub.com releases are supported")
+		require.False(t, cl.CreatedRelease)
 	})
 }
