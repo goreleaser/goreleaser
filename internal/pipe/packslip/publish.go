@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,7 +36,8 @@ type publisher struct {
 	openFile       openWriteCloserFunc
 }
 
-type activeEntry struct {
+// ActiveEntry is a packslips config entry whose disable template evaluated to false.
+type ActiveEntry struct {
 	index int
 	cfg   config.Packslip
 }
@@ -70,11 +72,12 @@ func defaultPublisher() publisher {
 	}
 }
 
-func activeEntries(ctx *context.Context) ([]activeEntry, error) {
+// ResolveActive evaluates packslips disable templates once and returns all active entries.
+func ResolveActive(ctx *context.Context) ([]ActiveEntry, error) {
 	if len(ctx.Config.Packslips) == 0 || ctx.Snapshot || skips.Any(ctx, skips.Publish, skips.Packslip) {
 		return nil, nil
 	}
-	entries := make([]activeEntry, 0, len(ctx.Config.Packslips))
+	entries := make([]ActiveEntry, 0, len(ctx.Config.Packslips))
 	for i, cfg := range ctx.Config.Packslips {
 		disabled, err := tmpl.New(ctx).Bool(cfg.Disable)
 		if err != nil {
@@ -83,7 +86,7 @@ func activeEntries(ctx *context.Context) ([]activeEntry, error) {
 		if disabled {
 			continue
 		}
-		entries = append(entries, activeEntry{index: i, cfg: cfg})
+		entries = append(entries, ActiveEntry{index: i, cfg: cfg})
 	}
 	return entries, nil
 }
@@ -91,24 +94,35 @@ func activeEntries(ctx *context.Context) ([]activeEntry, error) {
 // Enabled reports whether Packslip manifest publishing is active for this release.
 // It returns an error if any disable template is invalid.
 func Enabled(ctx *context.Context) (bool, error) {
-	entries, err := activeEntries(ctx)
+	entries, err := ResolveActive(ctx)
 	if err != nil {
 		return false, err
 	}
 	return len(entries) > 0, nil
 }
 
-// Publish builds, keylessly signs, and writes one Packslip bundle per active
+// Publish builds, keylessly signs, and writes one Packslip bundle per resolved active
 // monorepo or repository project for the planned GitHub.com release uploads.
 // It returns (nil, nil) when no active entries produce a bundle.
-func Publish(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
-	return defaultPublisher().publish(ctx, uploads)
+func Publish(ctx *context.Context, entries []ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	return defaultPublisher().publishEntries(ctx, entries, uploads)
 }
 
 func (p publisher) publish(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
-	entries, err := activeEntries(ctx)
+	entries, err := ResolveActive(ctx)
 	if err != nil || len(entries) == 0 {
 		return nil, err
+	}
+	return p.publishEntries(ctx, entries, uploads)
+}
+
+func (p publisher) publishEntries(
+	ctx *context.Context,
+	entries []ActiveEntry,
+	uploads []*artifact.Artifact,
+) ([]*artifact.Artifact, error) {
+	if len(entries) == 0 {
+		return nil, nil
 	}
 
 	downloadBase, owner, repo, err := validateGitHubComScope(ctx)
@@ -126,7 +140,7 @@ func (p publisher) publish(ctx *context.Context, uploads []*artifact.Artifact) (
 
 func (p publisher) prepareBundles(
 	ctx *context.Context,
-	entries []activeEntry,
+	entries []ActiveEntry,
 	downloadBase, owner, repo string,
 	uploads []*artifact.Artifact,
 ) ([]string, []*preparedBundle, error) {
@@ -177,7 +191,7 @@ func (p publisher) prepareBundles(
 
 func (p publisher) prepareBundle(
 	ctx *context.Context,
-	entry activeEntry,
+	entry ActiveEntry,
 	project, name string,
 	downloadBase, owner, repo string,
 	uploads []*artifact.Artifact,
@@ -310,7 +324,7 @@ func resolveGitHubProject(index int, raw, owner, repo string) (project, bundle s
 					)
 				}
 			}
-			project += "/" + strings.Join(parts[3:], "/")
+			project = path.Join(append([]string{canonicalRepo}, parts[3:]...)...)
 		}
 	}
 

@@ -912,7 +912,7 @@ func TestDoPublishPackslipOrderingAndEndToEnd(t *testing.T) {
 
 	var seenUploads []string
 	var seenChecksumDigest string
-	stubPublish := func(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	stubPublish := func(ctx *context.Context, _ []packslip.ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
 		events = append(events, "packslip")
 		for _, a := range uploads {
 			seenUploads = append(seenUploads, a.Name)
@@ -1004,7 +1004,7 @@ func TestDoPublishPackslipChecksumStability(t *testing.T) {
 		Path: sigPath,
 	})
 
-	stubPublish := func(ctx *context.Context, _ []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	stubPublish := func(ctx *context.Context, _ []packslip.ActiveEntry, _ []*artifact.Artifact) ([]*artifact.Artifact, error) {
 		bundlePath := filepath.Join(ctx.Config.Dist, "packslip.sigstore.json")
 		require.NoError(t, os.WriteFile(bundlePath, []byte(`{"bundle":true}`), 0o644))
 		return []*artifact.Artifact{{
@@ -1109,7 +1109,7 @@ func TestDoPublishPackslipLateDigestExtra(t *testing.T) {
 	require.NoError(t, dockerdigest.Pipe{}.Publish(ctx))
 
 	var subjects []*artifact.Artifact
-	stubPublish := func(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	stubPublish := func(ctx *context.Context, _ []packslip.ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
 		for _, a := range uploads {
 			if (a.Type == artifact.UploadableArchive || a.Type == artifact.UploadableBinary) && a.ArchiveOutput != nil {
 				subjects = append(subjects, a)
@@ -1136,7 +1136,7 @@ func TestDoPublishPackslipLateDigestExtra(t *testing.T) {
 }
 
 func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
-	stubPublish := func(ctx *context.Context, _ []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	stubPublish := func(ctx *context.Context, _ []packslip.ActiveEntry, _ []*artifact.Artifact) ([]*artifact.Artifact, error) {
 		bundlePath := filepath.Join(ctx.Config.Dist, "packslip.sigstore.json")
 		if err := os.WriteFile(bundlePath, []byte(`{"bundle":true}`), 0o644); err != nil {
 			return nil, err
@@ -1241,7 +1241,7 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 
 		packslipCalled := false
 		cl := &client.Mock{}
-		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
 			packslipCalled = true
 			return nil, nil
 		})
@@ -1273,7 +1273,7 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 
 		packslipCalled := false
 		cl := &client.Mock{}
-		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
 			packslipCalled = true
 			return nil, nil
 		})
@@ -1320,7 +1320,7 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 
 		packslipCalled := false
 		cl := &client.Mock{}
-		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
 			packslipCalled = true
 			return nil, nil
 		})
@@ -1437,7 +1437,7 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 				return os.WriteFile(flagFile, []byte("false"), 0o644)
 			},
 		}
-		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
 			packslipCalled = true
 			return nil, nil
 		})
@@ -1470,7 +1470,7 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 				return os.WriteFile(flagFile, []byte("false"), 0o644)
 			},
 		}
-		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
 			packslipCalled = true
 			return nil, nil
 		})
@@ -1513,7 +1513,7 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 
 				packslipCalled := false
 				cl := &client.Mock{}
-				err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+				err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
 					packslipCalled = true
 					return nil, nil
 				})
@@ -1675,7 +1675,7 @@ func TestDoPublishPackslipMonorepoBatchEndToEnd(t *testing.T) {
 
 	var events []string
 	var seenUploads []string
-	stubPublish := func(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	stubPublish := func(ctx *context.Context, _ []packslip.ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
 		events = append(events, "packslip")
 		for _, a := range uploads {
 			seenUploads = append(seenUploads, a.Name)
@@ -1724,4 +1724,37 @@ func TestDoPublishPackslipMonorepoBatchEndToEnd(t *testing.T) {
 	afterChecksum, err := os.ReadFile(checksumArt.Path)
 	require.NoError(t, err)
 	require.Equal(t, beforeChecksum, afterChecksum)
+}
+
+func TestDoPublishPackslipResolvesDisableOnce(t *testing.T) {
+	dist := t.TempDir()
+	foo := makePackslipArchive(t, dist, "foo_linux_amd64.tar.gz", "foo", []byte("foo-bytes"))
+	flagFile := filepath.Join(t.TempDir(), "disable.txt")
+	require.NoError(t, os.WriteFile(flagFile, []byte("false"), 0o644))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Release: config.Release{
+			GitHub: config.Repo{Owner: "acme", Name: "tools"},
+		},
+		Packslips: []config.Packslip{
+			{
+				Disable: fmt.Sprintf(`{{ mustReadFile %q }}`, flagFile),
+				Project: "github.com/acme/tools/foo",
+				IDs:     []string{"missing"},
+			},
+		},
+	}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+	ctx.Artifacts.Add(foo)
+
+	cl := &client.Mock{}
+	err := doPublishWithPackslip(ctx, cl, func(ctx *context.Context, entries []packslip.ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+		// Flip the flag file after ResolveActive and planReleaseUploads have run;
+		// packslip.Publish must use the resolved entries without re-evaluating disable.
+		require.NoError(t, os.WriteFile(flagFile, []byte("true"), 0o644))
+		return packslip.Publish(ctx, entries, uploads)
+	})
+	require.ErrorContains(t, err, `packslips[0]`)
+	require.ErrorContains(t, err, `match no eligible release archives`)
+	require.False(t, cl.CreatedRelease)
 }
