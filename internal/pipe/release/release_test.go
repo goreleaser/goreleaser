@@ -1356,10 +1356,69 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 	})
 
 	t.Run("disabled packslip keeps post-CreateRelease skip_upload timing", func(t *testing.T) {
+		t.Run("false to true skips uploads", func(t *testing.T) {
+			dist := t.TempDir()
+			archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
+			flagFile := filepath.Join(t.TempDir(), "skip.txt")
+			require.NoError(t, os.WriteFile(flagFile, []byte("false"), 0o644))
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				Release: config.Release{
+					GitHub:     config.Repo{Owner: "acme", Name: "tool"},
+					SkipUpload: fmt.Sprintf(`{{ readFile %q }}`, flagFile),
+				},
+				Packslips: []config.Packslip{{Disable: "true"}},
+			}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+			ctx.Artifacts.Add(archive)
+
+			cl := &hookCreateReleaseClient{
+				Mock: &client.Mock{},
+				onCreate: func() error {
+					return os.WriteFile(flagFile, []byte("true"), 0o644)
+				},
+			}
+			err := doPublish(ctx, cl)
+			require.True(t, pipe.IsSkip(err))
+			require.True(t, cl.CreatedRelease)
+			require.True(t, cl.ReleasePublished)
+			require.Empty(t, cl.UploadedFileNames)
+		})
+
+		t.Run("true to false uploads assets", func(t *testing.T) {
+			dist := t.TempDir()
+			archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
+			flagFile := filepath.Join(t.TempDir(), "skip.txt")
+			require.NoError(t, os.WriteFile(flagFile, []byte("true"), 0o644))
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				Release: config.Release{
+					GitHub:     config.Repo{Owner: "acme", Name: "tool"},
+					SkipUpload: fmt.Sprintf(`{{ readFile %q }}`, flagFile),
+				},
+				Packslips: []config.Packslip{{Disable: "true"}},
+			}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+			ctx.Artifacts.Add(archive)
+
+			cl := &hookCreateReleaseClient{
+				Mock: &client.Mock{},
+				onCreate: func() error {
+					return os.WriteFile(flagFile, []byte("false"), 0o644)
+				},
+			}
+			require.NoError(t, doPublish(ctx, cl))
+			require.True(t, cl.CreatedRelease)
+			require.True(t, cl.ReleasePublished)
+			require.Equal(t, []string{"tool_linux_amd64.tar.gz"}, cl.UploadedFileNames)
+		})
+	})
+
+	t.Run("enabled packslip does not upload without bundle when skip_upload flips true to false", func(t *testing.T) {
 		dist := t.TempDir()
 		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
 		flagFile := filepath.Join(t.TempDir(), "skip.txt")
-		require.NoError(t, os.WriteFile(flagFile, []byte("false"), 0o644))
+		require.NoError(t, os.WriteFile(flagFile, []byte("true"), 0o644))
 
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Dist: dist,
@@ -1367,18 +1426,23 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 				GitHub:     config.Repo{Owner: "acme", Name: "tool"},
 				SkipUpload: fmt.Sprintf(`{{ readFile %q }}`, flagFile),
 			},
-			Packslips: []config.Packslip{{Disable: "true"}},
+			Packslips: []config.Packslip{{}},
 		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
 		ctx.Artifacts.Add(archive)
 
+		packslipCalled := false
 		cl := &hookCreateReleaseClient{
 			Mock: &client.Mock{},
 			onCreate: func() error {
-				return os.WriteFile(flagFile, []byte("true"), 0o644)
+				return os.WriteFile(flagFile, []byte("false"), 0o644)
 			},
 		}
-		err := doPublish(ctx, cl)
+		err := doPublishWithPackslip(ctx, cl, func(*context.Context, []*artifact.Artifact) (*artifact.Artifact, error) {
+			packslipCalled = true
+			return nil, nil
+		})
 		require.True(t, pipe.IsSkip(err))
+		require.False(t, packslipCalled)
 		require.True(t, cl.CreatedRelease)
 		require.True(t, cl.ReleasePublished)
 		require.Empty(t, cl.UploadedFileNames)

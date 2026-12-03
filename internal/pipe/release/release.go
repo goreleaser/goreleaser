@@ -152,29 +152,34 @@ func doPublishWithPackslip(ctx *context.Context, cl client.Client, publishPacksl
 	}
 
 	var (
-		packslipActive bool
-		plannedExtras  []*artifact.Artifact
-		plannedUploads []*artifact.Artifact
+		packslipActive      bool
+		skippedBeforeCreate bool
+		plannedExtras       []*artifact.Artifact
+		plannedUploads      []*artifact.Artifact
 	)
 
 	if len(ctx.Config.Packslips) > 0 && !ctx.Snapshot && !skips.Any(ctx, skips.Publish, skips.Packslip) {
-		if skipUpload, err := tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload); err == nil && !skipUpload {
-			enabled, err := packslip.Enabled(ctx)
-			if err != nil {
-				return err
-			}
-			if enabled {
-				packslipActive = true
-				plannedExtras, plannedUploads, err = planReleaseUploads(ctx)
+		if skipUpload, err := tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload); err == nil {
+			if skipUpload {
+				skippedBeforeCreate = true
+			} else {
+				enabled, err := packslip.Enabled(ctx)
 				if err != nil {
 					return err
 				}
-				bundle, err := publishPackslip(ctx, plannedUploads)
-				if err != nil {
-					return err
-				}
-				if bundle != nil {
-					plannedUploads = append(plannedUploads, bundle)
+				if enabled {
+					packslipActive = true
+					plannedExtras, plannedUploads, err = planReleaseUploads(ctx)
+					if err != nil {
+						return err
+					}
+					bundle, err := publishPackslip(ctx, plannedUploads)
+					if err != nil {
+						return err
+					}
+					if bundle != nil {
+						plannedUploads = append(plannedUploads, bundle)
+					}
 				}
 			}
 		}
@@ -189,6 +194,15 @@ func doPublishWithPackslip(ctx *context.Context, cl client.Client, publishPacksl
 		skipUpload, err := tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
 		if err != nil {
 			return err
+		}
+		if !skipUpload && skippedBeforeCreate {
+			enabled, err := packslip.Enabled(ctx)
+			if err != nil {
+				return err
+			}
+			if enabled {
+				skipUpload = true
+			}
 		}
 		if skipUpload {
 			if err := cl.PublishRelease(ctx, releaseID); err != nil {
