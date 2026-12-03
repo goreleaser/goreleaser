@@ -152,18 +152,13 @@ func doPublishWithPackslip(ctx *context.Context, cl client.Client, publishPacksl
 	}
 
 	var (
-		probedSkipUpload bool
-		skipUpload       bool
-		skipUploadErr    error
-		packslipActive   bool
-		plannedExtras    []*artifact.Artifact
-		plannedUploads   []*artifact.Artifact
+		packslipActive bool
+		plannedExtras  []*artifact.Artifact
+		plannedUploads []*artifact.Artifact
 	)
 
 	if len(ctx.Config.Packslips) > 0 && !ctx.Snapshot && !skips.Any(ctx, skips.Publish, skips.Packslip) {
-		skipUpload, skipUploadErr = tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
-		probedSkipUpload = true
-		if skipUploadErr == nil && !skipUpload {
+		if skipUpload, err := tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload); err == nil && !skipUpload {
 			enabled, err := packslip.Enabled(ctx)
 			if err != nil {
 				return err
@@ -190,18 +185,18 @@ func doPublishWithPackslip(ctx *context.Context, cl client.Client, publishPacksl
 		return err
 	}
 
-	if !probedSkipUpload {
-		skipUpload, skipUploadErr = tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
-	}
-	if skipUploadErr != nil {
-		return skipUploadErr
-	}
-	if skipUpload {
-		if err := cl.PublishRelease(ctx, releaseID); err != nil {
+	if !packslipActive {
+		skipUpload, err := tmpl.New(ctx).Bool(ctx.Config.Release.SkipUpload)
+		if err != nil {
 			return err
 		}
-		addReleaseSummary(ctx, 0)
-		return pipe.Skip("release.skip_upload is set")
+		if skipUpload {
+			if err := cl.PublishRelease(ctx, releaseID); err != nil {
+				return err
+			}
+			addReleaseSummary(ctx, 0)
+			return pipe.Skip("release.skip_upload is set")
+		}
 	}
 
 	var uploadable []*artifact.Artifact

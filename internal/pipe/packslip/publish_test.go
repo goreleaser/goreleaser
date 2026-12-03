@@ -319,6 +319,21 @@ func TestPublishZeroTokenSkipsAndPreOIDCFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("non-subject extra with GitHub-rewritable name fails before OIDC", func(t *testing.T) {
+		ctx := testGitHubContext(t, dist)
+		a := makePublishArchive(t, dist, "tool_linux_amd64.tar.gz", []byte("data"))
+		extraPath := filepath.Join(dist, "packslip sigstore json")
+		require.NoError(t, os.WriteFile(extraPath, []byte("extra"), 0o644))
+		extra := &artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: "packslip sigstore json",
+			Path: extraPath,
+		}
+		_, err := pub.publish(ctx, []*artifact.Artifact{a, extra})
+		require.ErrorContains(t, err, "packslip sigstore json")
+		require.Zero(t, tokenCalls)
+	})
+
 	t.Run("malformed version fails before OIDC", func(t *testing.T) {
 		ctx := testGitHubContext(t, dist, testctx.WithVersion("not-a-semver"))
 		a := makePublishArchive(t, dist, "tool_linux_amd64.tar.gz", []byte("data"))

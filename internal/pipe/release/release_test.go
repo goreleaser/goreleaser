@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -834,6 +835,24 @@ func (c *orderedReleaseClient) PublishRelease(ctx *context.Context, releaseID st
 	return c.Mock.PublishRelease(ctx, releaseID)
 }
 
+type hookCreateReleaseClient struct {
+	*client.Mock
+	onCreate func() error
+}
+
+func (c *hookCreateReleaseClient) CreateRelease(ctx *context.Context, body string) (string, error) {
+	id, err := c.Mock.CreateRelease(ctx, body)
+	if err != nil {
+		return "", err
+	}
+	if c.onCreate != nil {
+		if err := c.onCreate(); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
 func makePackslipArchive(t *testing.T, dir, name, id string, data []byte) *artifact.Artifact {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -1309,6 +1328,60 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 		require.False(t, packslipCalled)
 		require.True(t, cl.CreatedRelease)
 		require.True(t, cl.ReleasePublished)
+	})
+
+	t.Run("extra with GitHub-rewritable name fails before OIDC and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
+		extraPath := filepath.Join(t.TempDir(), "notes.json")
+		require.NoError(t, os.WriteFile(extraPath, []byte("extra"), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				ExtraFiles: []config.ExtraFile{{
+					Glob:         extraPath,
+					NameTemplate: "packslip sigstore json",
+				}},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "packslip sigstore json")
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("disabled packslip keeps post-CreateRelease skip_upload timing", func(t *testing.T) {
+		dist := t.TempDir()
+		archive := makePackslipArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", []byte("archive-bytes"))
+		flagFile := filepath.Join(t.TempDir(), "skip.txt")
+		require.NoError(t, os.WriteFile(flagFile, []byte("false"), 0o644))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub:     config.Repo{Owner: "acme", Name: "tool"},
+				SkipUpload: fmt.Sprintf(`{{ readFile %q }}`, flagFile),
+			},
+			Packslips: []config.Packslip{{Disable: "true"}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(archive)
+
+		cl := &hookCreateReleaseClient{
+			Mock: &client.Mock{},
+			onCreate: func() error {
+				return os.WriteFile(flagFile, []byte("true"), 0o644)
+			},
+		}
+		err := doPublish(ctx, cl)
+		require.True(t, pipe.IsSkip(err))
+		require.True(t, cl.CreatedRelease)
+		require.True(t, cl.ReleasePublished)
+		require.Empty(t, cl.UploadedFileNames)
 	})
 
 	t.Run("invalid release.skip_upload template retains post-CreateRelease timing", func(t *testing.T) {

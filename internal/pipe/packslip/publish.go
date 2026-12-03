@@ -340,6 +340,9 @@ func checkBundleCollision(distDir, name string, uploads []*artifact.Artifact) er
 		if a == nil {
 			continue
 		}
+		if err := validateGitHubAssetName(a.Name); err != nil {
+			return err
+		}
 		if strings.EqualFold(a.Name, name) {
 			return fmt.Errorf("packslip: %q conflicts with %s upload %q", name, a.Type, a.Name)
 		}
