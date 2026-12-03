@@ -1,5 +1,6 @@
 ---
 title: "Docker Images (deprecated)"
+description: "Legacy GoReleaser dockers configuration for building and pushing container images, superseded by Docker v2."
 weight: 170
 ---
 

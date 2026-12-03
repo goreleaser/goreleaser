@@ -1,5 +1,6 @@
 ---
 title: "Checksums"
+description: "Generate and customize checksum files in GoReleaser so users can verify downloaded release artifacts."
 weight: 150
 ---
 

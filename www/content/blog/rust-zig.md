@@ -1,5 +1,6 @@
 ---
 title: Using GoReleaser and GitHub Actions to release Rust and Zig projects
+description: "Guide to cross-compiling and releasing Rust and Zig projects with GoReleaser v2.5 and GitHub Actions."
 date: 2025-01-02
 slug: rust-zig
 tags:

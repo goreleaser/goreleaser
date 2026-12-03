@@ -1,6 +1,7 @@
 ---
 weight: 130
 title: UPX
+description: "Compress built executables with UPX directly in GoReleaser to reduce binary sizes."
 ---
 
 Small binary sizes are important, and Go is known for generating rather

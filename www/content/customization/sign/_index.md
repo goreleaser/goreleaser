@@ -1,5 +1,6 @@
 ---
 title: "Sign & Notarize"
+description: "Sign binaries, archives, checksums, and Docker manifests, and notarize macOS apps with GoReleaser."
 weight: 40
 ---
 

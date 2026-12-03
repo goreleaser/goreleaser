@@ -1,5 +1,6 @@
 ---
 title: "Goodbye, Mkdocs"
+description: "GoReleaser's documentation website migrated from Material for MkDocs to Hugo with the Hextra theme."
 date: 2026-03-22
 slug: new-site
 tags: [announcements]

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.3
+description: "GoReleaser v2.3 adds conditional blob uploads, split checksum IDs, and the .ArtifactID template variable in Pro."
 date: 2024-09-12
 slug: goreleaser-v2.3
 tags:

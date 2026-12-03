@@ -1,5 +1,6 @@
 ---
 title: "Homebrew Casks"
+description: "Generate and publish Homebrew Casks into a Git tap repository automatically with GoReleaser."
 linkTitle: Homebrew
 weight: 90
 ---

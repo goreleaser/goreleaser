@@ -1,5 +1,6 @@
 ---
 title: Moving to Immutable Releases
+description: "GoReleaser adopts immutable GitHub releases so published version tags and artifacts can never be overwritten."
 date: 2026-04-26
 slug: immutable-releases
 tags:

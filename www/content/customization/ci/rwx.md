@@ -1,5 +1,6 @@
 ---
 title: "RWX"
+description: "Set up an RWX release pipeline with full Git history and directory preservation for GoReleaser."
 weight: 95
 ---
 

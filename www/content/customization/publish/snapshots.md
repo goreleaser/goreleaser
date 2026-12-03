@@ -1,5 +1,6 @@
 ---
 title: "Snapshots"
+description: "Configure snapshot version templates for local unvalidated test builds using --snapshot in GoReleaser."
 weight: 30
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Publish to Artifactory using jfrog cli"
+description: "Publish release artifacts to JFrog Artifactory with a custom GoReleaser publisher invoking the jfrog CLI."
 weight: 80
 ---
 

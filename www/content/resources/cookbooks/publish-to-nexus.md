@@ -1,5 +1,6 @@
 ---
 title: "Publish to Nexus"
+description: "Upload release artifacts to a Sonatype Nexus raw repository using a custom GoReleaser publisher."
 weight: 90
 ---
 

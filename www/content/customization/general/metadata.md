@@ -1,6 +1,7 @@
 ---
 weight: 20
 title: Metadata
+description: "Configure GoReleaser dist metadata timestamps and global defaults for homepage, description, and maintainers."
 ---
 
 GoReleaser creates some metadata files in the `dist` directory before it

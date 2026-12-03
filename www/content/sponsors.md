@@ -1,5 +1,6 @@
 ---
 title: "Sponsors"
+description: "Companies and individuals sponsoring GoReleaser and helping keep the project bug-free and feature-rich."
 weight: 410
 sidebar:
   hide: true

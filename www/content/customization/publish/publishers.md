@@ -1,5 +1,6 @@
 ---
 title: "Custom Publishers"
+description: "Publish GoReleaser artifacts by executing custom shell commands with template support."
 weight: 210
 ---
 

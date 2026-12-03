@@ -1,5 +1,6 @@
 ---
 title: "GemFury - apt and rpm repositories"
+description: "Publish deb and rpm packages to Gemfury repositories automatically with GoReleaser Pro."
 linkTitle: GemFury
 weight: 70
 ---

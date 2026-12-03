@@ -1,5 +1,6 @@
 ---
 title: "Templates"
+description: "Reference of GoReleaser template variables, functions, and syntax supported across .goreleaser.yaml fields."
 weight: 60
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Git is in a dirty state"
+description: "Fix the 'git is in a dirty state' GoReleaser error caused by untracked or modified files in your repository."
 weight: 20
 ---
 

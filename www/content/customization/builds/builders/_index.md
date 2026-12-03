@@ -1,5 +1,6 @@
 ---
 title: "Builders"
+description: "Supported GoReleaser language builders for Go, Rust, Zig, Bun, Deno, Node.js, Poetry, uv, and pre-built binaries."
 weight: 1
 ---
 

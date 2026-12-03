@@ -1,5 +1,6 @@
 ---
 title: "WebHooks"
+description: "Send GoReleaser release announcement HTTP requests to custom webhook endpoints with optional authentication."
 weight: 140
 ---
 

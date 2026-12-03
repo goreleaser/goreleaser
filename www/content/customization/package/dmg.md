@@ -1,5 +1,6 @@
 ---
 title: "DMG"
+description: "Build macOS DMG disk images using mkisofs or hdiutil with GoReleaser Pro."
 weight: 60
 ---
 

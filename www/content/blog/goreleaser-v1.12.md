@@ -6,6 +6,7 @@ tags:
 authors:
   - caarlos0
 title: Announcing GoReleaser v1.12 — the more-than-a-hundred commits release
+description: "GoReleaser v1.12 delivers 149 commits including Pro split/merge releases and new features."
 ---
 
 [The previous release had ~100 commits](/blog/goreleaser-v1.11/),

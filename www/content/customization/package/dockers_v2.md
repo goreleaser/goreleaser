@@ -1,5 +1,6 @@
 ---
 title: "Docker (v2)"
+description: "Build and publish multi-architecture Docker images and manifests with docker buildx using dockers_v2."
 weight: 130
 ---
 

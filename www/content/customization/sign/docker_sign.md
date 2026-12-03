@@ -1,5 +1,6 @@
 ---
 title: "Signing Docker manifests"
+description: "Sign published Docker images and manifests using cosign or custom signers in GoReleaser."
 linkTitle: "Docker Manifests"
 weight: 30
 ---

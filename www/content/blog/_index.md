@@ -1,5 +1,6 @@
 ---
 title: Blog
+description: "GoReleaser release announcements, tutorials, security updates, and community guides."
 type: blog
 outputs:
   - html

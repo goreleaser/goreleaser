@@ -6,6 +6,7 @@ tags:
 authors:
   - caarlos0
 title: Announcing GoReleaser v1.20 — a quality-of-life release
+description: "GoReleaser v1.20 delivers over 100 commits of quality-of-life improvements and refinements."
 ---
 
 A little over 100 commits in small-_ish_ quality-of-life improvements.

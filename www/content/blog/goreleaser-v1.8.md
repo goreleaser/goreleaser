@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.8 — the GOAMD64 release
+description: "GoReleaser v1.8 adds GOAMD64 build support, yaml.v3 upgrade, and new Slack announcement options."
 date: 2022-04-15
 slug: goreleaser-v1.8
 tags:

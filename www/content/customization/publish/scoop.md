@@ -1,5 +1,6 @@
 ---
 title: "Scoop Manifests"
+description: "Generate and publish Windows Scoop app manifests to a Git bucket repository with GoReleaser."
 linkTitle: Scoop
 weight: 150
 ---

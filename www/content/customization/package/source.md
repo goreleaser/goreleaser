@@ -1,5 +1,6 @@
 ---
 title: "Source Archive"
+description: "Include a Git tag source archive in your GoReleaser release for distribution or signing."
 weight: 20
 ---
 

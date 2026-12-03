@@ -1,5 +1,6 @@
 ---
 title: "GitLab CI"
+description: "Set up GitLab CI jobs using the GoReleaser Docker image and GITLAB_TOKEN to publish releases."
 weight: 80
 ---
 

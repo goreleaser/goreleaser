@@ -1,0 +1,107 @@
+{{- $description := "" -}}
+{{- with .Description -}}
+  {{- $description = . -}}
+{{- else -}}
+  {{- if .IsPage -}}
+    {{- $description = .Summary | plainify -}}
+  {{- else -}}
+    {{- with .Site.Params.description -}}
+      {{- $description = . -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+<meta property="og:title" content="{{ .Title }}">
+<meta property="og:description" content="{{ strings.TrimSpace $description }}">
+<meta property="og:type" content="{{ if .IsPage }}article{{ else }}website{{ end }}">
+<meta property="og:url" content="{{ .Permalink }}">
+
+{{- $defaultCard := "card.png" -}}
+{{- $defaultCardAlt := "GoReleaser gopher riding a rocket in a starry night sky" -}}
+{{- $images := slice -}}
+{{- with $.Params.images -}}
+  {{- $images = first 6 . -}}
+{{- else -}}
+  {{- with $.Site.Params.images -}}
+    {{- $images = first 1 . -}}
+  {{- end -}}
+{{- end -}}
+{{- range $images }}
+  {{- $res := "" -}}
+  {{- if $.Params.images -}}
+    {{- $res = $.Resources.GetMatch . -}}
+  {{- end -}}
+  {{- with $res }}
+    <meta property="og:image" content="{{ .Permalink }}">
+    {{- if and (eq .MediaType.MainType "image") (gt .Width 0) (gt .Height 0) }}
+    <meta property="og:image:width" content="{{ .Width }}">
+    <meta property="og:image:height" content="{{ .Height }}">
+    {{- end }}
+    {{- with $.Params.imageAlt }}
+    <meta property="og:image:alt" content="{{ . }}">
+    {{- end }}
+  {{- else }}
+    {{- $raw := . -}}
+    {{- $isDefault := eq (strings.TrimPrefix "/" $raw) $defaultCard -}}
+    {{- $image := $raw -}}
+    {{- if hasPrefix $image "/" -}}
+      {{- $image = relURL (strings.TrimPrefix "/" $image) -}}
+    {{- end -}}
+    <meta property="og:image" content="{{ $image | absURL }}">
+    {{- if $isDefault }}
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="{{ $.Params.imageAlt | default $defaultCardAlt }}">
+    {{- else }}
+      {{- with $.Params.imageAlt }}
+    <meta property="og:image:alt" content="{{ . }}">
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end -}}
+
+{{- if .IsPage }}
+{{- $iso8601 := "2006-01-02T15:04:05-07:00" -}}
+<meta property="article:section" content="{{ .Section }}">
+{{ with .PublishDate }}
+<meta
+  property="article:published_time"
+  {{ .Format $iso8601 | printf "content=%q" | safeHTMLAttr }}>
+{{ end }}
+{{ with .Lastmod }}
+<meta
+  property="article:modified_time"
+  {{ .Format $iso8601 | printf "content=%q" | safeHTMLAttr }}>
+{{ end }}
+{{- end -}}
+
+{{- with .Params.audio }}<meta property="og:audio" content="{{ . }}">{{ end }}
+{{- with .Params.locale }}
+<meta property="og:locale" content="{{ . }}">
+{{ end }}
+{{- with .Site.Params.title }}
+<meta property="og:site_name" content="{{ . }}">
+{{ end }}
+{{- with .Params.videos }}
+{{- range . }}
+<meta property="og:video" content="{{ . | absURL }}">
+{{ end }}
+
+{{ end }}
+
+{{- $permalink := .Permalink }}
+{{- $siteSeries := .Site.Taxonomies.series }}
+{{ with .Params.series }}
+{{- range $name := . }}
+{{- $series := index $siteSeries ($name | urlize) }}
+{{- range $page := first 6 $series.Pages }}
+{{- if ne $page.Permalink $permalink }}
+<meta property="og:see_also" content="{{ $page.Permalink }}">
+{{ end }}
+{{- end }}
+{{ end }}
+
+{{ end }}
+
+{{- with site.Params.social.facebook_admin }}
+<meta property="fb:admins" content="{{ . }}">
+{{ end }}

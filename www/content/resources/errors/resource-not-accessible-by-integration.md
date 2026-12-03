@@ -1,5 +1,6 @@
 ---
 title: "Resource not accessible by integration"
+description: "Fix 403 'Resource not accessible by integration' errors in GitHub Actions when publishing to external repositories."
 weight: 80
 ---
 

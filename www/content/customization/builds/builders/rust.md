@@ -1,5 +1,6 @@
 ---
 title: Rust
+description: "Cross-compile and release Rust binaries with cargo zigbuild using GoReleaser's Rust builder."
 weight: 30
 ---
 

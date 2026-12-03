@@ -1,6 +1,7 @@
 ---
 weight: 10
 title: Go
+description: "Configure GoReleaser's Go builder including GOOS, GOARCH, GOARM, flags, ldflags, env vars, and hooks."
 ---
 
 ## Options

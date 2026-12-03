@@ -1,5 +1,6 @@
 ---
 title: "Multi-platform Docker images"
+description: "Build and publish multi-architecture Docker images with GoReleaser using Docker buildx and manifests."
 weight: 50
 ---
 

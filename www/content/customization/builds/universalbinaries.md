@@ -1,5 +1,6 @@
 ---
 title: macOS Universal Binaries
+description: "Combine arm64 and amd64 macOS executables into a single universal (fat) binary with GoReleaser."
 weight: 120
 ---
 

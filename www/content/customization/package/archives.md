@@ -1,5 +1,6 @@
 ---
 title: "Archives"
+description: "Customize archive formats, naming templates, extra files, and packaging options in GoReleaser."
 weight: 10
 ---
 

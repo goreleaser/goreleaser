@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.22 - steady improvement
+description: "GoReleaser v1.22 adds granular --skip options, gomod proxy replace checks, and bug fixes."
 date: 2023-11-06
 slug: goreleaser-v1.22
 tags: [announcements]

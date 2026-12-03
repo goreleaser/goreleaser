@@ -1,5 +1,6 @@
 ---
 title: "Semaphore"
+description: "Configure a Semaphore 2.0 pipeline to build and release artifacts with GoReleaser."
 weight: 100
 ---
 

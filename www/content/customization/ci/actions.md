@@ -1,5 +1,6 @@
 ---
 title: "GitHub Actions"
+description: "Automate GoReleaser releases on Git tag pushes using the official GoReleaser GitHub Action."
 weight: 10
 ---
 

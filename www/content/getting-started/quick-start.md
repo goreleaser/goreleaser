@@ -1,5 +1,6 @@
 ---
 title: "Quick Start"
+description: "Build, archive, and release a sample project step by step with GoReleaser."
 weight: 30
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Jenkins"
+description: "Configure a Jenkinsfile pipeline to compile and release software with GoReleaser."
 weight: 90
 ---
 

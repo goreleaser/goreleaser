@@ -1,5 +1,6 @@
 ---
 title: "Dist folder"
+description: "Customize the output directory where GoReleaser writes built binaries, archives, and metadata files."
 weight: 30
 ---
 

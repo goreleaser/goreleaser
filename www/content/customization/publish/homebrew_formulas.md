@@ -1,5 +1,6 @@
 ---
 title: "Homebrew Formulas (deprecated)"
+description: "Legacy GoReleaser brews configuration for Homebrew formulas, deprecated in favor of Homebrew Casks."
 linkTitle: "Homebrew (deprecated)"
 weight: 230
 ---

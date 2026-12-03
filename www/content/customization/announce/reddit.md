@@ -1,5 +1,6 @@
 ---
 title: "Reddit"
+description: "Post GoReleaser release announcements to a subreddit using Reddit app credentials."
 weight: 80
 ---
 

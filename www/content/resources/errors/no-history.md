@@ -1,5 +1,6 @@
 ---
 title: "Changelog has only the latest commit"
+description: "Fix single-commit changelogs in GoReleaser caused by shallow Git clones in CI pipelines."
 weight: 90
 ---
 

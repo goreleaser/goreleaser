@@ -1,5 +1,6 @@
 ---
 title: "MSI"
+description: "Create Windows MSI installers for your binaries using msitools with GoReleaser Pro."
 weight: 80
 ---
 

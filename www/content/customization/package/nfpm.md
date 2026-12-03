@@ -1,5 +1,6 @@
 ---
 title: "nFPM - Linux and Windows packages"
+description: "Generate deb, rpm, apk, ipk, Arch Linux, and Windows MSIX packages using nFPM in GoReleaser."
 linkTitle: nFPM
 weight: 30
 ---

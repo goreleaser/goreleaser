@@ -1,5 +1,6 @@
 ---
 title: Releasing multi-platform container images with GoReleaser in Azure DevOps
+description: "Tutorial on building and publishing multi-platform container images to Azure Container Registry using GoReleaser and Azure DevOps."
 date: 2023-01-10
 slug: azure-devops-multi-platform
 tags:

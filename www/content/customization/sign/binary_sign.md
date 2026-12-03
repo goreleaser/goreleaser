@@ -1,5 +1,6 @@
 ---
 title: "Signing binaries"
+description: "Sign built binaries with GPG or custom tools before archiving in GoReleaser."
 linkTitle: "Binaries"
 weight: 10
 ---

@@ -1,5 +1,6 @@
 ---
 title: "Multiple tokens found, but only one is allowed"
+description: "Fix the GoReleaser error when more than one SCM token (GitHub, GitLab, or Gitea) is set in the environment."
 weight: 30
 ---
 
