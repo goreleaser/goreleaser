@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -631,55 +630,26 @@ func TestSourceRepo(t *testing.T) {
 	}
 }
 
-func buildFakeGoTool(t *testing.T) string {
+func writeGoModule(t *testing.T, source string) string {
 	t.Helper()
 	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	const code = `package main
-
-import (
-	"os"
-	"path/filepath"
-)
-
-func main() {
-	for i := 1; i < len(os.Args)-1; i++ {
-		if os.Args[i] == "-o" {
-			out := os.Args[i+1]
-			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-				panic(err)
-			}
-			if err := os.WriteFile(out, []byte("built-output"), 0o755); err != nil {
-				panic(err)
-			}
-			return
-		}
-	}
-}
-`
-	require.NoError(t, os.WriteFile(src, []byte(code), 0o644))
-	bin := filepath.Join(dir, "fakego")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, src).CombinedOutput()
-	require.NoError(t, err, string(out))
-	return bin
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/testmod\n\ngo 1.24\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(source), 0o644))
+	return dir
 }
 
 func TestGoProducerToStatement(t *testing.T) {
-	fakeGo := buildFakeGoTool(t)
-
-	runPipeline := func(t *testing.T, b config.Build) PreparedStatement {
+	runPipeline := func(t *testing.T, src string, targetStr string, b config.Build) (PreparedStatement, error) {
 		t.Helper()
+		modDir := writeGoModule(t, src)
 		dist := t.TempDir()
 		b.ID = "tool"
-		b.Tool = fakeGo
+		b.Dir = modDir
+		b.Tool = "go"
 		b.Command = "build"
-		b.NoMainCheck = true
 		b.Main = "."
 
-		target, err := golang.Default.Parse("linux_amd64_v1")
+		target, err := golang.Default.Parse(targetStr)
 		require.NoError(t, err)
 
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
@@ -688,11 +658,11 @@ func TestGoProducerToStatement(t *testing.T) {
 			Archives: []config.Archive{{
 				ID:           "default",
 				Formats:      []string{"tar.gz"},
-				NameTemplate: "tool_1.0.0_linux_amd64",
+				NameTemplate: "tool_1.0.0_{{ .Os }}_{{ .Arch }}",
 			}},
 		})
 
-		outPath := filepath.Join(dist, "linux_amd64_v1", "tool")
+		outPath := filepath.Join(dist, targetStr, "tool")
 		require.NoError(t, golang.Default.Build(ctx, b, build.Options{
 			Target: target,
 			Name:   "tool",
@@ -704,34 +674,65 @@ func TestGoProducerToStatement(t *testing.T) {
 		archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
 		require.Len(t, archives, 1)
 
-		prepared, err := PrepareStatement([]StatementCandidate{{
+		return PrepareStatement([]StatementCandidate{{
 			Artifact:    archives[0],
 			DownloadURL: "https://github.com/acme/tools/releases/download/v1.0.0/" + archives[0].Name,
 		}})
-		require.NoError(t, err)
-		return prepared
 	}
 
+	const mainSrc = "package main\n\nfunc main() {}\n"
+	const nonMainSrc = "package lib\n\nfunc Exported() int { return 1 }\n"
+	hostTarget := runtime.GOOS + "_" + runtime.GOARCH
+
 	t.Run("default executable is described", func(t *testing.T) {
-		prepared := runPipeline(t, config.Build{})
+		prepared, err := runPipeline(t, mainSrc, "linux_amd64_v1", config.Build{
+			Env: []string{"CGO_ENABLED=0"},
+		})
+		require.NoError(t, err)
 		require.False(t, prepared.Empty())
 	})
 
-	t.Run("plugin buildmode is not advertised as a command", func(t *testing.T) {
-		prepared := runPipeline(t, config.Build{
-			Buildmode: "plugin",
+	t.Run("non-main package archive with no_main_check is rejected", func(t *testing.T) {
+		_, err := runPipeline(t, nonMainSrc, "linux_amd64_v1", config.Build{
+			NoMainCheck: true,
+			Env:         []string{"CGO_ENABLED=0"},
 		})
+		require.ErrorContains(t, err, "output kind was not recorded")
+	})
+
+	t.Run("plugin buildmode is not advertised as a command", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("go -buildmode=plugin is not supported on windows")
+		}
+		prepared, err := runPipeline(t, mainSrc, hostTarget, config.Build{
+			Buildmode: "plugin",
+			Env:       []string{"CGO_ENABLED=1"},
+		})
+		require.NoError(t, err)
+		require.True(t, prepared.Empty())
+	})
+
+	t.Run("GOFLAGS plugin buildmode is not advertised as a command", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("go -buildmode=plugin is not supported on windows")
+		}
+		prepared, err := runPipeline(t, mainSrc, hostTarget, config.Build{
+			Env: []string{"CGO_ENABLED=1", "GOFLAGS=-buildmode=plugin"},
+		})
+		require.NoError(t, err)
 		require.True(t, prepared.Empty())
 	})
 
 	t.Run("target override to c-archive is not advertised as a command", func(t *testing.T) {
-		prepared := runPipeline(t, config.Build{
+		prepared, err := runPipeline(t, mainSrc, hostTarget, config.Build{
+			Env: []string{"CGO_ENABLED=1"},
 			BuildDetailsOverrides: []config.BuildDetailsOverride{{
-				Goos:      "linux",
-				Goarch:    "amd64",
+				Goos:      runtime.GOOS,
+				Goarch:    runtime.GOARCH,
 				Buildmode: "c-archive",
 			}},
 		})
+		require.NoError(t, err)
 		require.True(t, prepared.Empty())
 	})
 }

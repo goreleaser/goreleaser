@@ -2,6 +2,7 @@ package golang
 
 import (
 	"cmp"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -325,9 +326,9 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		return err
 	}
 
-	goBuild := goBuildOutput(effectiveBuildmode(cmd))
+	cmdBuildmode := effectiveBuildmode(cmd)
 	for _, a := range allbinaries {
-		a.GoBuild = goBuild
+		a.GoBuild = classifyGoBuildOutput(a.Path, cmdBuildmode)
 		if err := base.ChTimes(build, tpl.WithArtifact(a), a); err != nil {
 			return err
 		}
@@ -516,15 +517,45 @@ func effectiveBuildmode(cmd []string) string {
 	return mode
 }
 
-func goBuildOutput(buildmode string) *artifact.GoBuildOutput {
-	kind := artifact.GoOutputLibrary
-	switch buildmode {
-	case "", "default", "exe", "pie":
-		kind = artifact.GoOutputExecutable
+func classifyGoBuildOutput(path, cmdBuildmode string) *artifact.GoBuildOutput {
+	if cmdBuildmode != "" && cmdBuildmode != "default" && !isExecutableBuildmode(cmdBuildmode) {
+		return &artifact.GoBuildOutput{
+			OutputKind: artifact.GoOutputLibrary,
+			Buildmode:  cmdBuildmode,
+		}
+	}
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var mode string
+	for _, s := range info.Settings {
+		if s.Key == "-buildmode" {
+			mode = s.Value
+			break
+		}
+	}
+	if mode == "" {
+		return nil
+	}
+	if isExecutableBuildmode(mode) {
+		return &artifact.GoBuildOutput{
+			OutputKind: artifact.GoOutputExecutable,
+			Buildmode:  mode,
+		}
 	}
 	return &artifact.GoBuildOutput{
-		OutputKind: kind,
-		Buildmode:  buildmode,
+		OutputKind: artifact.GoOutputLibrary,
+		Buildmode:  mode,
+	}
+}
+
+func isExecutableBuildmode(mode string) bool {
+	switch mode {
+	case "exe", "pie":
+		return true
+	default:
+		return false
 	}
 }
 
