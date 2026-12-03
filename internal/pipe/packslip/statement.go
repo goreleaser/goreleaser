@@ -511,7 +511,7 @@ func sourceRepo(remote string) string {
 		if err != nil {
 			return ""
 		}
-		repoPath = u.Path
+		repoPath = u.EscapedPath()
 		switch strings.ToLower(u.Scheme) {
 		case "http", "https":
 			host = u.Host

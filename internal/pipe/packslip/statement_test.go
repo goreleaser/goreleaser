@@ -20,6 +20,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/pkg/build"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	upstream "github.com/jdx/packslip/go"
+	validator "github.com/santhosh-tekuri/jsonschema/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -217,10 +218,19 @@ func TestBuildStatementFromRealArchivesAndRaw(t *testing.T) {
 		require.Equal(t, int64(len(rawBytes)), byName[c.UploadName].Size)
 	}
 
-	// Canonical JSON round-trip and validation.
+	// Canonical JSON round-trip, JSON Schema validation, and Go validator check.
 	canonical, err := stmt.CanonicalJSON()
 	require.NoError(t, err)
 	require.Contains(t, string(canonical), `"published_at":"2026-04-10T18:30:00Z"`)
+
+	schemaBytes, err := os.ReadFile(filepath.Join("testdata", "release-v1.json"))
+	require.NoError(t, err)
+	schema, err := validator.CompileString("release-v1.json", string(schemaBytes))
+	require.NoError(t, err)
+	var doc any
+	require.NoError(t, json.Unmarshal(canonical, &doc))
+	require.NoError(t, schema.Validate(doc))
+
 	var decoded upstream.Statement
 	require.NoError(t, json.Unmarshal(canonical, &decoded))
 	require.NoError(t, decoded.Validate())
@@ -612,15 +622,18 @@ func TestBuildStatementVersionAndProvenance(t *testing.T) {
 
 func TestSourceRepo(t *testing.T) {
 	for in, want := range map[string]string{
-		"git@github.com:acme/tool.git":                               "https://github.com/acme/tool",
-		"git@github.com:acme/tool.git?ref=main#top":                  "https://github.com/acme/tool",
-		"https://github.com/acme/tool.git":                           "https://github.com/acme/tool",
-		"https://github.com/acme/tool.git?token=secret#section":      "https://github.com/acme/tool",
-		"ssh://git@github.com/acme/tool":                             "https://github.com/acme/tool",
-		"ssh://git@github.com:22/acme/tool":                          "https://github.com/acme/tool",
-		"https://gitlab-ci-token:x@gitlab.com/a/b/tool.git":          "https://gitlab.com/a/b/tool",
-		"http://user:pass@forge.example:8443/acme/tool.git?x=1#frag": "http://forge.example:8443/acme/tool",
-		"https://forge.example:9443/acme/tool.git":                   "https://forge.example:9443/acme/tool",
+		"git@github.com:acme/tool.git":                                   "https://github.com/acme/tool",
+		"git@github.com:acme/tool.git?ref=main#top":                      "https://github.com/acme/tool",
+		"https://github.com/acme/tool.git":                               "https://github.com/acme/tool",
+		"https://github.com/acme/tool.git?token=secret#section":          "https://github.com/acme/tool",
+		"ssh://git@github.com/acme/tool":                                 "https://github.com/acme/tool",
+		"ssh://git@github.com:22/acme/tool":                              "https://github.com/acme/tool",
+		"https://gitlab-ci-token:x@gitlab.com/a/b/tool.git":              "https://gitlab.com/a/b/tool",
+		"http://user:pass@forge.example:8443/acme/tool.git?x=1#frag":     "http://forge.example:8443/acme/tool",
+		"https://forge.example:9443/acme/tool.git":                       "https://forge.example:9443/acme/tool",
+		"https://forge.example/acme/tool%23kit.git":                      "https://forge.example/acme/tool%23kit",
+		"ssh://git@forge.example:22/acme/tool%23kit.git":                 "https://forge.example/acme/tool%23kit",
+		"https://user:pass@forge.example/acme/tool%3Fkit.git?ref=1#frag": "https://forge.example/acme/tool%3Fkit",
 		"":                  "",
 		"/local/path":       "",
 		"C:\\repo\\tool":    "",
