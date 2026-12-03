@@ -501,11 +501,55 @@ func effectiveBuildmode(cmd, env []string) string {
 			goflags = v
 		}
 	}
-	mode := parseBuildmodeFlag(strings.Fields(goflags))
+	var mode string
+	if tokens, ok := splitGoFlags(goflags); ok {
+		mode = parseBuildmodeFlag(tokens)
+	}
 	if cmdMode := parseBuildmodeFlag(cmd[2:]); cmdMode != "" {
 		mode = cmdMode
 	}
 	return mode
+}
+
+// splitGoFlags tokenizes GOFLAGS using Go's quoted.Split rules (single and
+// double quotes without backslash escaping).
+func splitGoFlags(s string) ([]string, bool) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	var quote byte
+	for i := range len(s) {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '\'', '"':
+			quote = c
+			inToken = true
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, true
 }
 
 func parseBuildmodeFlag(args []string) string {
@@ -516,52 +560,43 @@ func parseBuildmodeFlag(args []string) string {
 			break
 		}
 		if v, ok := strings.CutPrefix(arg, "-buildmode="); ok {
-			mode = strings.Trim(v, `"'`)
+			mode = v
 			continue
 		}
 		if v, ok := strings.CutPrefix(arg, "--buildmode="); ok {
-			mode = strings.Trim(v, `"'`)
+			mode = v
 			continue
 		}
 		if (arg == "-buildmode" || arg == "--buildmode") && i+1 < len(args) {
 			i++
-			mode = strings.Trim(args[i], `"'`)
+			mode = args[i]
 		}
 	}
 	return mode
 }
 
 func classifyGoBuildOutput(path, cmdBuildmode string) *artifact.GoBuildOutput {
+	if info, err := buildinfo.ReadFile(path); err == nil {
+		for _, s := range info.Settings {
+			if s.Key == "-buildmode" && s.Value != "" {
+				kind := artifact.GoOutputLibrary
+				if isExecutableBuildmode(s.Value) {
+					kind = artifact.GoOutputExecutable
+				}
+				return &artifact.GoBuildOutput{
+					OutputKind: kind,
+					Buildmode:  s.Value,
+				}
+			}
+		}
+	}
 	if cmdBuildmode != "" && cmdBuildmode != "default" && !isExecutableBuildmode(cmdBuildmode) {
 		return &artifact.GoBuildOutput{
 			OutputKind: artifact.GoOutputLibrary,
 			Buildmode:  cmdBuildmode,
 		}
 	}
-	info, err := buildinfo.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var mode string
-	for _, s := range info.Settings {
-		if s.Key == "-buildmode" {
-			mode = s.Value
-			break
-		}
-	}
-	if mode == "" {
-		return nil
-	}
-	if isExecutableBuildmode(mode) {
-		return &artifact.GoBuildOutput{
-			OutputKind: artifact.GoOutputExecutable,
-			Buildmode:  mode,
-		}
-	}
-	return &artifact.GoBuildOutput{
-		OutputKind: artifact.GoOutputLibrary,
-		Buildmode:  mode,
-	}
+	return nil
 }
 
 func isExecutableBuildmode(mode string) bool {

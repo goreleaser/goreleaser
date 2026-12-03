@@ -680,7 +680,7 @@ func TestGoProducerToStatement(t *testing.T) {
 		}})
 	}
 
-	const mainSrc = "package main\n\nfunc main() {}\n"
+	const mainSrc = "package main\n\nvar note string\n\nfunc main() { _ = note }\n"
 	const nonMainSrc = "package lib\n\nfunc Exported() int { return 1 }\n"
 	hostTarget := runtime.GOOS + "_" + runtime.GOARCH
 
@@ -742,6 +742,22 @@ func TestGoProducerToStatement(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.True(t, prepared.Empty())
+	})
+
+	t.Run("quoted GOFLAGS c-archive buildmode is not advertised as a command", func(t *testing.T) {
+		prepared, err := runPipeline(t, mainSrc, hostTarget, config.Build{
+			Env: []string{"CGO_ENABLED=1", "GOFLAGS='-buildmode=c-archive'"},
+		})
+		require.NoError(t, err)
+		require.True(t, prepared.Empty())
+	})
+
+	t.Run("quoted GOFLAGS ldflags containing -buildmode=c-archive still describes executable", func(t *testing.T) {
+		prepared, err := runPipeline(t, mainSrc, "linux_amd64_v1", config.Build{
+			Env: []string{"CGO_ENABLED=0", `GOFLAGS='-ldflags=-X "main.note=hello -buildmode=c-archive world"'`},
+		})
+		require.NoError(t, err)
+		require.False(t, prepared.Empty())
 	})
 }
 
