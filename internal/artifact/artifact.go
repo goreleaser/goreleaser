@@ -271,6 +271,9 @@ const (
 	ExtraSliceVariants = "SliceVariants"
 )
 
+// PackslipID is the ID of the manifests the packslip pipe adds to a release.
+const PackslipID = "packslip"
+
 // Extras represents the extra fields in an artifact.
 type Extras map[string]any
 

@@ -197,7 +197,7 @@ func (Pipe) Run(ctx *context.Context) error {
 			Name: m.name,
 			Path: file,
 			Extra: map[string]any{
-				artifact.ExtraID:           "packslip",
+				artifact.ExtraID:           artifact.PackslipID,
 				artifact.ExtraSkipChecksum: true,
 			},
 		})

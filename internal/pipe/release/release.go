@@ -173,14 +173,22 @@ func doPublish(ctx *context.Context, client client.Client) error {
 	// a broad glob can match a file that an earlier pipe already registered
 	// for upload, such as the checksums, a signature or a packslip manifest in
 	// dist. Uploading it again under its own name would be rejected by the
-	// forge, and it must not make a glob with a name_template ambiguous.
+	// forge.
 	registered := ctx.Artifacts.Filter(filters).List()
-	registeredPaths := make([]string, 0, len(registered))
+
+	// a glob with a name_template must match a single file. The packslip
+	// manifests are new next to the files such a glob used to match, so they
+	// do not make it ambiguous. Every other registered file still counts, as
+	// it always did: leaving those out as well could leave nothing to upload
+	// under that name.
+	var manifests []string
 	for _, a := range registered {
-		registeredPaths = append(registeredPaths, a.Path)
+		if a.Type == artifact.UploadableFile && a.ID() == artifact.PackslipID {
+			manifests = append(manifests, a.Path)
+		}
 	}
 
-	extraFiles, err := extrafiles.FindExcept(ctx, ctx.Config.Release.ExtraFiles, registeredPaths)
+	extraFiles, err := extrafiles.FindExcept(ctx, ctx.Config.Release.ExtraFiles, manifests)
 	if err != nil {
 		return err
 	}

@@ -23,9 +23,9 @@ func Find(ctx *context.Context, files []config.ExtraFile) (map[string]string, er
 
 // FindExcept is like [Find], but when a glob with a name_template matches
 // several files, the files in except are not counted towards that ambiguity.
-// Callers pass the files they already upload, so that a broad glob keeps
-// resolving to the one file it did before another pipe added its own output
-// next to it.
+// Callers pass the files a pipe newly writes next to the ones such a glob
+// already matched, so that the glob keeps resolving to the one file it did
+// before.
 func FindExcept(ctx *context.Context, files []config.ExtraFile, except []string) (map[string]string, error) {
 	t := tmpl.New(ctx)
 	result := map[string]string{}

@@ -597,35 +597,93 @@ func TestRunPipeExtraFileWhitespaceAlias(t *testing.T) {
 
 // A broad glob with a name_template matched a single file until the packslip
 // pipe registered its manifest next to it. The registered manifest must not
-// make the glob ambiguous, and must not be uploaded twice.
+// make the glob ambiguous, and must not be uploaded twice. The file the glob
+// names is still uploaded under that name when the release uploads it under
+// its own name too, as it does with include_meta.
 func TestRunPipeExtraFileNameTemplateIgnoresRegisteredManifest(t *testing.T) {
+	for name, tt := range map[string]struct {
+		includeMeta bool
+		want        []string
+	}{
+		"metadata is not uploaded": {
+			want: []string{"packslip.sigstore.json", "meta.json"},
+		},
+		"metadata is uploaded": {
+			includeMeta: true,
+			want:        []string{"packslip.sigstore.json", "metadata.json", "meta.json"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			distPath := t.TempDir()
+			workingDir, err := os.Getwd()
+			require.NoError(t, err)
+			dist, err := filepath.Rel(workingDir, distPath)
+			require.NoError(t, err)
+			manifest := filepath.Join(distPath, "packslip.sigstore.json")
+			require.NoError(t, os.WriteFile(manifest, []byte(`{"bundle":true}`), 0o644))
+			metadata := filepath.Join(distPath, "metadata.json")
+			require.NoError(t, os.WriteFile(metadata, []byte(`{}`), 0o644))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				Release: config.Release{
+					GitHub:      config.Repo{Owner: "test", Name: "test"},
+					IncludeMeta: tt.includeMeta,
+					ExtraFiles: []config.ExtraFile{{
+						Glob:         filepath.Join(dist, "*.json"),
+						NameTemplate: "meta.json",
+					}},
+				},
+			}, testctx.WithCurrentTag("v1.0.0"))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type: artifact.Metadata,
+				Name: "metadata.json",
+				Path: metadata,
+			})
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type:  artifact.UploadableFile,
+				Name:  "packslip.sigstore.json",
+				Path:  manifest,
+				Extra: map[string]any{artifact.ExtraID: artifact.PackslipID},
+			})
+
+			client := &client.Mock{}
+			require.NoError(t, doPublish(ctx, client))
+			require.ElementsMatch(t, tt.want, client.UploadedFileNames)
+		})
+	}
+}
+
+// Two files that are both uploaded already, neither of them a packslip
+// manifest, make a glob with a name_template ambiguous, as they always did.
+func TestRunPipeExtraFileNameTemplateRegisteredFilesStayAmbiguous(t *testing.T) {
 	distPath := t.TempDir()
 	workingDir, err := os.Getwd()
 	require.NoError(t, err)
 	dist, err := filepath.Rel(workingDir, distPath)
 	require.NoError(t, err)
-	manifest := filepath.Join(distPath, "packslip.sigstore.json")
-	require.NoError(t, os.WriteFile(manifest, []byte(`{"bundle":true}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(distPath, "metadata.json"), []byte(`{}`), 0o644))
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Dist: dist,
 		Release: config.Release{
 			GitHub: config.Repo{Owner: "test", Name: "test"},
 			ExtraFiles: []config.ExtraFile{{
-				Glob:         filepath.Join(dist, "*.json"),
-				NameTemplate: "meta.json",
+				Glob:         filepath.Join(dist, "*.txt"),
+				NameTemplate: "sums.txt",
 			}},
 		},
 	}, testctx.WithCurrentTag("v1.0.0"))
-	ctx.Artifacts.Add(&artifact.Artifact{
-		Type: artifact.UploadableFile,
-		Name: "packslip.sigstore.json",
-		Path: manifest,
-	})
+	for _, name := range []string{"checksums.txt", "notes.txt"} {
+		path := filepath.Join(distPath, name)
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o644))
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: name,
+			Path: path,
+		})
+	}
 
 	client := &client.Mock{}
-	require.NoError(t, doPublish(ctx, client))
-	require.ElementsMatch(t, []string{"packslip.sigstore.json", "meta.json"}, client.UploadedFileNames)
+	require.ErrorContains(t, doPublish(ctx, client), "glob matches multiple files")
+	require.Empty(t, client.UploadedFileNames)
 }
 
 func TestRunPipeExtraFileUploadNameCollision(t *testing.T) {
