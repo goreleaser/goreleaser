@@ -482,13 +482,17 @@ func TestPrepareStatementErrors(t *testing.T) {
 			"",
 			"ftp://example.com/tool.tar.gz",
 			"file:///tmp/tool.tar.gz",
-			"https://user:pass@example.com/tool.tar.gz",
-			"https://token@example.com/tool.tar.gz",
+			"https://user:secret-pass@example.com/tool.tar.gz",
+			"https://secret-token@example.com/tool.tar.gz",
+			"https://user:secret-pass@example.com/%zz",
+			"https://user:secret-pass@example.com/tool.tar.gz\n",
 			"https:///no-host.tar.gz",
 		} {
 			_, err := PrepareStatement([]StatementCandidate{{Artifact: a, UploadName: a.Name, DownloadURL: badURL}})
 			require.Error(t, err, "url %q should fail", badURL)
 			require.ErrorContains(t, err, "tool.tar.gz")
+			require.NotContains(t, err.Error(), "secret-pass")
+			require.NotContains(t, err.Error(), "secret-token")
 		}
 	})
 

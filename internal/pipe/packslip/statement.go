@@ -434,22 +434,22 @@ func validateDownloadURL(raw string) error {
 		return errors.New("download URL must not be empty")
 	}
 	if hasControlChar(raw) || strings.TrimSpace(raw) != raw {
-		return fmt.Errorf("invalid download URL %q", raw)
+		return errors.New("invalid download URL")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid download URL %q: %w", raw, err)
+		return errors.New("invalid download URL")
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 	default:
-		return fmt.Errorf("download URL %q must use http or https", raw)
+		return errors.New("download URL must use http or https")
 	}
 	if u.Host == "" {
-		return fmt.Errorf("download URL %q must have a host", raw)
+		return errors.New("download URL must have a host")
 	}
 	if u.User != nil {
-		return fmt.Errorf("download URL %q must not contain userinfo", raw)
+		return errors.New("download URL must not contain userinfo")
 	}
 	return nil
 }
