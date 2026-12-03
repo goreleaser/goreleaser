@@ -760,6 +760,14 @@ func TestGoProducerToStatement(t *testing.T) {
 		require.True(t, prepared.Empty())
 	})
 
+	t.Run("adjacent quoted and unquoted GOFLAGS fields still recognize c-archive buildmode", func(t *testing.T) {
+		prepared, err := runPipeline(t, mainSrc, hostTarget, config.Build{
+			Env: []string{"CGO_ENABLED=1", "GOFLAGS='-tags=release'-buildmode=c-archive"},
+		})
+		require.NoError(t, err)
+		require.True(t, prepared.Empty())
+	})
+
 	t.Run("quoted GOFLAGS ldflags containing -buildmode=c-archive still describes executable", func(t *testing.T) {
 		prepared, err := runPipeline(t, mainSrc, "linux_amd64_v1", config.Build{
 			Env: []string{"CGO_ENABLED=0", `GOFLAGS='-ldflags=-X "main.note=hello -buildmode=c-archive world"'`},

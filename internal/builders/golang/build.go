@@ -511,9 +511,9 @@ func effectiveBuildmode(cmd, env []string) string {
 	return mode
 }
 
-// splitGoFlags tokenizes GOFLAGS using Go's quoted.Split rules: quotes are
-// recognized only at the start of a whitespace-delimited field and end at the
-// matching quote followed by whitespace or end of input.
+// splitGoFlags tokenizes GOFLAGS using Go's cmd/internal/quoted.Split rules:
+// quotes are recognized only at the start of a field and start the next field
+// immediately after the closing quote.
 func splitGoFlags(s string) ([]string, bool) {
 	isSpace := func(c byte) bool {
 		return c == ' ' || c == '\t' || c == '\n' || c == '\r'
@@ -539,9 +539,6 @@ func splitGoFlags(s string) ([]string, bool) {
 			}
 			args = append(args, s[start:i])
 			i++
-			if i < len(s) && !isSpace(s[i]) {
-				return nil, false
-			}
 			continue
 		}
 		start := i
