@@ -517,10 +517,38 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
+			// a custom url_template keeps the asset name as is.
 			name: "binary-url-quote",
 			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-url-quote"},
+				URLTemplate: "https://dummyhost/download/{{ urlPathEscape .Tag }}/{{ .ArtifactName }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// the default URL escapes the asset name as a path segment.
+			name: "binary-url-escaped",
+			nix: config.Nix{
 				Name: "foobin",
-				IDs:  []string{"binary-url-quote"},
+				IDs:  []string{"binary-url-escaped"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-hooks-with-braces",
+			nix: config.Nix{
+				Name:         "foobin",
+				IDs:          []string{"binary-name-with-braces"},
+				Install:      "mkdir -p $out/bin\ninstall -m755 $src \"$out/bin/{{ .Binary }}\"",
+				ExtraInstall: "echo \"{{ .Binary }}\"",
+				PostInstall:  "echo \"{{ .Binary }}\"",
 				Repository: config.RepoRef{
 					Owner: "foo",
 					Name:  "bar",
@@ -796,6 +824,7 @@ func TestRunPipe(t *testing.T) {
 			createFakeBinary("binary-name-with-space", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my app"})
 			// the default asset name carries the binary name into the URL.
 			createFakeNamedBinary(`my"app${x}_linux_arm64`, "binary-url-quote", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: `my"app${x}`})
+			createFakeNamedBinary("my#app_linux_arm64", "binary-url-escaped", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my#app"})
 			// a literal {{ must survive the template pass over the whole package.
 			createFakeBinary("binary-name-with-braces", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "app{{"})
 			// an ARM binary without goarm (e.g. built by zig) targets the
@@ -902,6 +931,7 @@ func TestRunPipe(t *testing.T) {
 					"foo_darwin_arm64":          "sha24",
 					"foo_linux_arm":             "sha25",
 					`my"app${x}_linux_arm64`:    "sha26",
+					"my#app_linux_arm64":        "sha27",
 				},
 			}
 
@@ -1207,6 +1237,53 @@ func TestPreparePkgDescriptionIsTemplatedOnce(t *testing.T) {
 	}
 }
 
+// TestPreparePkgScriptsAreTemplatedOnce checks that the scripts, like the
+// description, are templated once, while templated dependency names are still
+// rendered everywhere they are used.
+func TestPreparePkgScriptsAreTemplatedOnce(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithEnv(map[string]string{"NIX_DEP": "bash", "HOOK": "echo {{example}}"}),
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+	archiveName := "foo_linux_amd64v1.txz"
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:    archiveName,
+		Path:    filepath.Join(folder, "dist", archiveName),
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:        "foo",
+			artifact.ExtraFormat:    "txz",
+			artifact.ExtraBinaries:  []string{"foo"},
+			artifact.ExtraWrappedIn: "",
+		},
+	})
+	nix := config.Nix{
+		Name:         "foo",
+		IDs:          []string{"foo"},
+		Goamd64:      "v1",
+		Dependencies: []config.NixDependency{{Name: "{{ .Env.NIX_DEP }}"}},
+		ExtraInstall: `echo {{ "{{example}}" }}`,
+		PostInstall:  "{{ .Env.HOOK }}",
+	}
+	content, err := preparePkg(ctx, nix, client.NewMock(), fakeHasher{archiveName: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, "\n  bash,\n")
+	require.Contains(t, content, "wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ bash ])}")
+	require.Contains(t, content, "\n    echo {{example}}\n    runHook postInstall")
+	require.Contains(t, content, "postInstall = ''\n    echo {{example}}\n")
+	require.Equal(t, "{{ .Env.NIX_DEP }}", nix.Dependencies[0].Name, "the config must not change")
+}
+
 func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(
@@ -1407,12 +1484,15 @@ func TestApplyScript(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		"same":               {script: "echo {{ .ProjectName }}", arts: binaries},
-		"same lines":         {script: `{{ if eq .Os "linux" }} echo ok{{ else }}echo ok{{ end }}`, arts: binaries, want: " echo ok"},
-		"time":               {script: `echo {{ time "15:04:05.000000000" }}`, arts: binaries},
-		"binary name":        {script: "echo {{ .Binary }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
-		"os":                 {script: "echo {{ .Os }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
-		"archives use first": {script: "echo {{ .Os }}", arts: archives, want: "echo linux"},
+		"same":                 {script: "echo {{ .ProjectName }}", arts: binaries},
+		"same lines":           {script: `{{ if eq .Os "linux" }} echo ok{{ else }}echo ok{{ end }}`, arts: binaries, want: "echo ok"},
+		"now":                  {script: `echo {{ .Now.Format "15:04:05.000000000" }}`, arts: binaries},
+		"time":                 {script: `echo {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"os and time":          {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"os and time reversed": {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: []*artifact.Artifact{binaries[1], binaries[0]}, wantErr: ErrBinaryScriptDiffers},
+		"binary name":          {script: "echo {{ .Binary }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"os":                   {script: "echo {{ .Os }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"archives use first":   {script: "echo {{ .Os }}", arts: archives, want: "echo linux"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := applyScript(ctx, "post_install", tt.script, tt.arts)
@@ -1424,6 +1504,25 @@ func TestApplyScript(t *testing.T) {
 			if tt.want != "" {
 				require.Equal(t, tt.want, got)
 			}
+		})
+	}
+}
+
+// TestInstallsBlankCustomInstall checks that a custom install that renders
+// blank for one binary only falls back to the default install in both orders.
+func TestInstallsBlankCustomInstall(t *testing.T) {
+	ctx := testctx.Wrap(t.Context())
+	linux := &artifact.Artifact{Name: "foo_linux", Goos: "linux", Goarch: "arm64", Type: artifact.UploadableBinary, Extra: map[string]any{artifact.ExtraBinary: "foo"}}
+	darwin := &artifact.Artifact{Name: "foo_darwin", Goos: "darwin", Goarch: "arm64", Type: artifact.UploadableBinary, Extra: map[string]any{artifact.ExtraBinary: "foo"}}
+	nix := config.Nix{Install: `{{ if eq .Os "linux" }} {{ end }}`}
+	for name, arts := range map[string][]*artifact.Artifact{
+		"linux first":  {linux, darwin},
+		"darwin first": {darwin, linux},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, err := installs(ctx, nix, arts)
+			require.NoError(t, err)
+			require.Contains(t, lines, "install -m755 $src $out/bin/foo")
 		})
 	}
 }

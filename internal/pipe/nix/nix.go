@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -308,12 +309,24 @@ func preparePkg(
 
 	binary := archives[0].Type == artifact.UploadableBinary
 
-	if nix.URLTemplate == "" {
+	defaultURL := nix.URLTemplate == ""
+	if defaultURL {
 		url, err := cli.ReleaseURLTemplate(ctx)
 		if err != nil {
 			return "", err
 		}
 		nix.URLTemplate = url
+	}
+
+	// Dependency names may be templates. Render them before they are used in
+	// the install lines, which the final template pass leaves as they are.
+	nix.Dependencies = slices.Clone(nix.Dependencies)
+	for i := range nix.Dependencies {
+		name, err := tmpl.New(ctx).Apply(nix.Dependencies[i].Name)
+		if err != nil {
+			return "", err
+		}
+		nix.Dependencies[i].Name = name
 	}
 
 	installs, err := installs(ctx, nix, archives)
@@ -370,12 +383,18 @@ func preparePkg(
 		if err != nil {
 			return "", err
 		}
-		url, err := tmpl.New(ctx).WithArtifact(art).Apply(nix.URLTemplate)
+		urlTmpl := tmpl.New(ctx).WithArtifact(art)
+		if defaultURL {
+			// The default release URL inserts the asset name as is: escape it
+			// as a path segment, or e.g. a `#` would start a fragment.
+			urlTmpl = urlTmpl.WithExtraFields(tmpl.Fields{"ArtifactName": url.PathEscape(art.Name)})
+		}
+		downloadURL, err := urlTmpl.Apply(nix.URLTemplate)
 		if err != nil {
 			return "", err
 		}
 		archive := Archive{
-			URL: url,
+			URL: downloadURL,
 			Sha: sha,
 		}
 
@@ -618,7 +637,7 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 			return nil, err
 		}
 		for _, format := range binInstallFormats(nix, binaryInstallFormat) {
-			result = append(result, fmt.Sprintf(format, templateLiteral(word)))
+			result = append(result, fmt.Sprintf(format, word))
 		}
 	default:
 		binInstallFormat := binInstallFormats(nix, archiveInstallFormat)
@@ -628,7 +647,7 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 				return nil, err
 			}
 			for _, format := range binInstallFormat {
-				result = append(result, fmt.Sprintf(format, templateLiteral(word)))
+				result = append(result, fmt.Sprintf(format, word))
 			}
 		}
 	}
@@ -640,46 +659,27 @@ func installs(ctx *context.Context, nix config.Nix, arts []*artifact.Artifact) (
 }
 
 // applyScript applies a script template. The package has one script for every
-// platform: archives keep applying it with the first artifact, but raw binaries
-// may differ per platform (e.g. their names), so the script must render the
-// same lines with each of them, as the artifact order is not stable.
+// platform: archives keep applying it with the first artifact, as before, but
+// raw binaries may differ per platform (e.g. their names), and their order is
+// not stable, so the script must render the same lines with each of them. The
+// lines are returned normalized, so that an install script that renders blank
+// for one artifact is blank for all.
 func applyScript(ctx *context.Context, field, script string, arts []*artifact.Artifact) (string, error) {
-	if arts[0].Type != artifact.UploadableBinary {
-		arts = arts[:1]
+	first, err := tmpl.New(ctx).WithArtifact(arts[0]).Apply(script)
+	if err != nil || arts[0].Type != artifact.UploadableBinary {
+		return first, err
 	}
-	apply := func(art *artifact.Artifact) (string, error) {
-		return tmpl.New(ctx).WithArtifact(art).Apply(script)
-	}
-	first, err := apply(arts[0])
-	if err != nil {
-		return "", err
-	}
+	lines := split(first)
 	for _, art := range arts[1:] {
-		applied, err := apply(art)
+		applied, err := tmpl.New(ctx).WithArtifact(art).Apply(script)
 		if err != nil {
 			return "", err
 		}
-		if slices.Equal(split(applied), split(first)) {
-			continue
+		if !slices.Equal(split(applied), lines) {
+			return "", fmt.Errorf("%w: nix.%s renders differently for %s and %s", ErrBinaryScriptDiffers, field, arts[0].Name, art.Name)
 		}
-		// a script that renders differently each time, e.g. with the time
-		// function, does not depend on the artifact.
-		again, err := apply(arts[0])
-		if err != nil {
-			return "", err
-		}
-		if !slices.Equal(split(again), split(first)) {
-			return first, nil
-		}
-		return "", fmt.Errorf("%w: nix.%s renders differently for %s and %s", ErrBinaryScriptDiffers, field, arts[0].Name, art.Name)
 	}
-	return first, nil
-}
-
-// templateLiteral keeps the {{ in s literal through the template pass that
-// doBuildPkg applies to the whole generated package.
-func templateLiteral(s string) string {
-	return strings.ReplaceAll(s, "{{", `{{ "{{" }}`)
+	return strings.Join(lines, "\n"), nil
 }
 
 // binaryName returns the name shared by all the raw binaries. The artifact

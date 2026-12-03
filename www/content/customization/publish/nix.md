@@ -33,7 +33,8 @@ nix:
 
     # URL which is determined by the given Token (github, gitlab or gitea).
     #
-    # Default depends on the client.
+    # Default depends on the client. In the default, the asset name is escaped
+    # as a URL path segment.
     # Templates: allowed.
     url_template: "https://github.mycompany.com/foo/bar/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
 
@@ -147,7 +148,8 @@ The binary must have the same name on every platform, unless you set a custom
 The package has a single script for every platform, so `install`,
 `extra_install` and `post_install` must render the same for each binary: a
 template such as `{{ .Binary }}` or `{{ .Os }}` that differs between them makes
-the pipe fail.
+the pipe fail. The `time` function reads the clock on every use, so it can also
+render differently: use `{{ .Now.Format "..." }}` for a stable value.
 
 A raw-binary package holds a single binary per platform. If one `archives` entry with
 `formats: binary` gets more than one build, split those builds into separate

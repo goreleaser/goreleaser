@@ -114,7 +114,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     {{- range $index, $element := .Install }}
-    {{ . -}}
+    {{ . | printf "{{ %q }}" -}}
     {{- end }}
     runHook postInstall
   '';
@@ -122,7 +122,7 @@ stdenvNoCC.mkDerivation {
   {{- with .PostInstall }}
   postInstall = ''
     {{- range $index, $element := . }}
-    {{ . -}}
+    {{ . | printf "{{ %q }}" -}}
     {{- end }}
   '';
   {{- end }}
