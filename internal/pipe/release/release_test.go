@@ -975,9 +975,9 @@ func TestDoPublishPackslipChecksumStability(t *testing.T) {
 		Release: config.Release{
 			GitHub: config.Repo{Owner: "acme", Name: "tool"},
 			ExtraFiles: []config.ExtraFile{
-				{Glob: filepath.Join(dist, "notes.txt")},
-				{Glob: externalSameBase, NameTemplate: "external_notes.txt"},
-				{Glob: filepath.Join(dist, "*.json"), NameTemplate: "meta.json"},
+				{Glob: filepath.ToSlash(filepath.Join(dist, "notes.txt"))},
+				{Glob: filepath.ToSlash(externalSameBase), NameTemplate: "external_notes.txt"},
+				{Glob: filepath.ToSlash(filepath.Join(dist, "*.json")), NameTemplate: "meta.json"},
 			},
 		},
 		Packslips: []config.Packslip{{}},
@@ -1071,7 +1071,7 @@ func TestDoPublishPackslipDockerDigestCollision(t *testing.T) {
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
 				ExtraFiles: []config.ExtraFile{{
-					Glob:         filepath.Join(dist, "digests.txt"),
+					Glob:         filepath.ToSlash(filepath.Join(dist, "digests.txt")),
 					NameTemplate: "packslip.sigstore.json",
 				}},
 			},
@@ -1099,7 +1099,7 @@ func TestDoPublishPackslipLateDigestExtra(t *testing.T) {
 		Release: config.Release{
 			GitHub: config.Repo{Owner: "acme", Name: "tool"},
 			ExtraFiles: []config.ExtraFile{{
-				Glob: filepath.Join(dist, "*.txt"),
+				Glob: filepath.ToSlash(filepath.Join(dist, "*.txt")),
 			}},
 		},
 		Packslips: []config.Packslip{{}},
@@ -1163,8 +1163,8 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
 				ExtraFiles: []config.ExtraFile{
-					{Glob: filepath.Join(dist, "*")},
-					{Glob: notesPath, NameTemplate: " notes.txt"},
+					{Glob: filepath.ToSlash(filepath.Join(dist, "*"))},
+					{Glob: filepath.ToSlash(notesPath), NameTemplate: " notes.txt"},
 				},
 			},
 			Packslips: []config.Packslip{{}},
@@ -1195,7 +1195,7 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 				GitHub:      config.Repo{Owner: "acme", Name: "tool"},
 				IncludeMeta: true,
 				ExtraFiles: []config.ExtraFile{{
-					Glob:         filepath.Join(dist, "*.json"),
+					Glob:         filepath.ToSlash(filepath.Join(dist, "*.json")),
 					NameTemplate: "meta.json",
 				}},
 			},
@@ -1231,8 +1231,8 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
 				ExtraFiles: []config.ExtraFile{
-					{Glob: first, NameTemplate: "notes.json"},
-					{Glob: second, NameTemplate: " notes.json"},
+					{Glob: filepath.ToSlash(first), NameTemplate: "notes.json"},
+					{Glob: filepath.ToSlash(second), NameTemplate: " notes.json"},
 				},
 			},
 			Packslips: []config.Packslip{{}},
@@ -1263,8 +1263,8 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
 				ExtraFiles: []config.ExtraFile{
-					{Glob: first, NameTemplate: "notes.json"},
-					{Glob: second, NameTemplate: "notes.json"},
+					{Glob: filepath.ToSlash(first), NameTemplate: "notes.json"},
+					{Glob: filepath.ToSlash(second), NameTemplate: "notes.json"},
 				},
 			},
 			Packslips: []config.Packslip{{}},
@@ -1293,7 +1293,7 @@ func TestDoPublishPackslipExtraFilePlan(t *testing.T) {
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
 				ExtraFiles: []config.ExtraFile{{
-					Glob:         filepath.Join(dist, "*.txt"),
+					Glob:         filepath.ToSlash(filepath.Join(dist, "*.txt")),
 					NameTemplate: "sums.txt",
 				}},
 			},
@@ -1341,7 +1341,7 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
 				ExtraFiles: []config.ExtraFile{{
-					Glob:         extraPath,
+					Glob:         filepath.ToSlash(extraPath),
 					NameTemplate: "packslip sigstore json",
 				}},
 			},
