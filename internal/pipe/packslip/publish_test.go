@@ -1591,9 +1591,10 @@ func TestPublishURLTemplate(t *testing.T) {
 				tpl:    "https://downloads.example.org/{{ .ArtifactName }}?token=" + secret + "&x=%2G",
 				errMsg: "percent-encoding",
 			},
-			"rendered empty":   {tpl: `{{ if false }}https://example.com/a{{ end }}`, errMsg: "must not be empty"},
-			"unknown template": {tpl: "https://downloads.example.org/{{ .UnknownField }}?token=" + secret, errMsg: "map has no entry"},
-			"invalid syntax":   {tpl: "https://downloads.example.org/{{ .ArtifactName?token=" + secret, errMsg: "failed to render template"},
+			"rendered empty":     {tpl: `{{ if false }}https://example.com/a{{ end }}`, errMsg: "must not be empty"},
+			"unknown template":   {tpl: "https://downloads.example.org/{{ .UnknownField }}?token=" + secret, errMsg: "failed to render template"},
+			"invalid syntax":     {tpl: "https://downloads.example.org/{{ .ArtifactName?token=" + secret, errMsg: "failed to render template"},
+			"failing expression": {tpl: `https://downloads.example.org/{{ .ArtifactName }}?token={{ eq "` + secret + `" 1 }}`, errMsg: "failed to render template"},
 		}
 
 		for name, tc := range cases {

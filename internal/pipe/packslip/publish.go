@@ -288,10 +288,7 @@ func resolveArtifactDownloadURL(
 	if entry.cfg.URLTemplate != "" {
 		rendered, err := tmpl.New(ctx).WithArtifact(a).Apply(entry.cfg.URLTemplate)
 		if err != nil {
-			if tmplErr, ok := errors.AsType[tmpl.Error](err); ok && tmplErr.Unwrap() != nil {
-				err = tmplErr.Unwrap()
-			}
-			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: failed to render template: %w", entry.index, a.Name, err)
+			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: failed to render template", entry.index, a.Name)
 		}
 		if rendered == "" {
 			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: download URL must not be empty", entry.index, a.Name)
