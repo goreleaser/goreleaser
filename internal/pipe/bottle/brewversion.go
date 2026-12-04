@@ -13,11 +13,24 @@ import (
 // the parsers run in Homebrew's order and the first one that matches wins,
 // so a date or another number earlier in the URL beats the release version.
 func brewDetectVersion(sourceURL string) string {
+	return detectVersion(sourceURL, true)
+}
+
+// brewDetectVersionLegacy is Version.detect from Homebrew 4.6.20, which
+// lacks 7.0's GitHub release path parser. Every other parser is the same.
+func brewDetectVersionLegacy(sourceURL string) string {
+	return detectVersion(sourceURL, false)
+}
+
+func detectVersion(sourceURL string, releasePath bool) string {
 	spec, err := url.QueryUnescape(sourceURL)
 	if err != nil {
 		return ""
 	}
 	for _, p := range brewVersionParsers {
+		if p.releasePath && !releasePath {
+			continue
+		}
 		s := spec
 		if p.stem {
 			s = brewStem(spec)
@@ -41,6 +54,9 @@ type brewVersionParser struct {
 	stem bool
 	// underscores turns a boost-style 1_39_0 into 1.39.0.
 	underscores bool
+	// releasePath marks the GitHub release path parser, which Homebrew
+	// added in 7.0.0. Older Homebrew skips it.
+	releasePath bool
 }
 
 const (
@@ -64,7 +80,7 @@ func urlParser(re string) brewVersionParser {
 var brewVersionParsers = []brewVersionParser{
 	stemParser(`(?:^|[._-]?)v?(\d{4}-\d{2}-\d{2})`),
 	urlParser(`github\.com/.+/(?:zip|tar)ball/(?:v|\w+-)?((?:\d+[._-])+\d*)$`),
-	urlParser(`github\.com/.+/releases/download/(?:[rvV]_?)?(` + brewNumericWithDots + `)/`),
+	{re: regexp.MustCompile(`github\.com/.+/releases/download/(?:[rvV]_?)?(` + brewNumericWithDots + `)/`), releasePath: true},
 	urlParser(`[_-]([Rr]\d+[AaBb]\d*(?:-\d+)?)`),
 	{re: regexp.MustCompile(`((?:\d+_)+\d+)$`), stem: true, underscores: true},
 	stemParser(`[_-](` + brewNumericWithDots + `-(?:p|P|rc|RC)?\d+)` + brewContentSuffix + `?$`),

@@ -278,9 +278,14 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 // Homebrew scans exactly that version from the source URL, which brew audit
 // flags as redundant. Homebrew reads the version from the URL with its own
 // parsers, which can pick a different number (a date in the file name, a
-// tag in the path), so the version is left out only when they agree.
+// tag in the path), so the version is left out only when they agree. The
+// parsers changed in Homebrew 7.0, so both 7.0 and the older set have to
+// agree: an older Homebrew that read another version would request a bottle
+// file GoReleaser never uploaded.
 func explicitVersion(sourceURL, version string) string {
-	if plainVersion.MatchString(version) && brewDetectVersion(sourceURL) == version {
+	if plainVersion.MatchString(version) &&
+		brewDetectVersion(sourceURL) == version &&
+		brewDetectVersionLegacy(sourceURL) == version {
 		return ""
 	}
 	return version
