@@ -128,7 +128,7 @@ func PrepareStatement(candidates []StatementCandidate) (PreparedStatement, error
 		seenNames[uploadName] = struct{}{}
 
 		if prev, dup := seenURLs[c.DownloadURL]; dup {
-			return PreparedStatement{}, fmt.Errorf("packslip: duplicate download URL %q for %q and %q", c.DownloadURL, prev, uploadName)
+			return PreparedStatement{}, fmt.Errorf("packslip: duplicate download URL %q for %q and %q", redactURLQuery(c.DownloadURL), prev, uploadName)
 		}
 		seenURLs[c.DownloadURL] = uploadName
 
@@ -762,25 +762,77 @@ func validateDownloadURL(raw string) error {
 	if raw == "" {
 		return errors.New("download URL must not be empty")
 	}
-	if hasControlChar(raw) || strings.TrimSpace(raw) != raw {
+	if hasControlChar(raw) || hasASCIIWhitespace(raw) || strings.Contains(raw, `\`) {
 		return errors.New("invalid download URL")
+	}
+	if strings.Contains(raw, "#") {
+		return errors.New("download URL must not contain a fragment")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
+		if _, ok := errors.AsType[url.EscapeError](err); ok {
+			return errors.New("download URL contains invalid percent-encoding")
+		}
 		return errors.New("invalid download URL")
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-	default:
-		return errors.New("download URL must use http or https")
+	if !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || !strings.HasPrefix(strings.ToLower(raw), "https://") {
+		return errors.New("download URL must use https")
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return errors.New("download URL must have a host")
 	}
 	if u.User != nil {
 		return errors.New("download URL must not contain userinfo")
 	}
+	rest := raw[len("https://"):]
+	authorityEnd := strings.IndexAny(rest, "/?")
+	var authority, pathAndQuery string
+	if authorityEnd < 0 {
+		authority = rest
+	} else {
+		authority = rest[:authorityEnd]
+		pathAndQuery = rest[authorityEnd:]
+	}
+	if strings.Contains(authority, "@") {
+		return errors.New("download URL must not contain userinfo")
+	}
+	if !hasValidPercentEncoding(pathAndQuery) {
+		return errors.New("download URL contains invalid percent-encoding")
+	}
 	return nil
+}
+
+func redactURLQuery(raw string) string {
+	if base, _, hasQuery := strings.Cut(raw, "?"); hasQuery {
+		return base + "?<redacted>"
+	}
+	return raw
+}
+
+func hasASCIIWhitespace(s string) bool {
+	for i := range len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', '\f', '\v':
+			return true
+		}
+	}
+	return false
+}
+
+func hasValidPercentEncoding(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' {
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
+}
+
+func isHexDigit(b byte) bool {
+	return ('0' <= b && b <= '9') || ('a' <= b && b <= 'f') || ('A' <= b && b <= 'F')
 }
 
 func validateRegularFile(path string) error {

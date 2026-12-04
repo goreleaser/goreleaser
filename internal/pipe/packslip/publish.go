@@ -2,6 +2,8 @@ package packslip
 
 import (
 	stdctx "context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,7 +27,20 @@ import (
 	upstream "github.com/jdx/packslip/go"
 )
 
-var githubAssetNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+var (
+	githubAssetNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+	gitlabAssetNamePattern = regexp.MustCompile(`^(?:[A-Za-z0-9]|[A-Za-z0-9_-][A-Za-z0-9._-]*[A-Za-z0-9])$`)
+)
+
+const gitlabDirectAssetPathMaxLen = 128
+
+type releaseTarget struct {
+	forge         context.TokenType
+	downloadBase  string
+	githubOwner   string
+	githubRepo    string
+	gitlabProject string
+}
 
 type openWriteCloserFunc func(name string, flag int, perm os.FileMode) (io.WriteCloser, error)
 
@@ -102,7 +117,7 @@ func Enabled(ctx *context.Context) (bool, error) {
 }
 
 // Publish builds, keylessly signs, and writes one Packslip bundle per resolved active
-// monorepo or repository project for the planned GitHub.com release uploads.
+// monorepo or repository project for the planned SCM release uploads.
 // It returns (nil, nil) when no active entries produce a bundle.
 func Publish(ctx *context.Context, entries []ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
 	return defaultPublisher().publishEntries(ctx, entries, uploads)
@@ -125,23 +140,23 @@ func (p publisher) publishEntries(
 		return nil, nil
 	}
 
-	downloadBase, owner, repo, err := validateGitHubComScope(ctx)
+	target, err := resolveReleaseTarget(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	activeProjects, prepared, err := p.prepareBundles(ctx, entries, downloadBase, owner, repo, uploads)
+	activeProjects, prepared, err := p.prepareBundles(ctx, entries, target, uploads)
 	if err != nil || len(prepared) == 0 {
 		return nil, err
 	}
 
-	return p.signAndWriteBundles(ctx, activeProjects, prepared)
+	return p.signAndWriteBundles(ctx, target, activeProjects, prepared)
 }
 
 func (p publisher) prepareBundles(
 	ctx *context.Context,
 	entries []ActiveEntry,
-	downloadBase, owner, repo string,
+	target releaseTarget,
 	uploads []*artifact.Artifact,
 ) ([]string, []*preparedBundle, error) {
 	activeProjects := make([]string, 0, len(entries))
@@ -150,7 +165,7 @@ func (p publisher) prepareBundles(
 	seenBundles := make(map[string]seenBundle, len(entries))
 
 	for _, entry := range entries {
-		project, name, err := resolveGitHubProject(entry.index, entry.cfg.Project, owner, repo)
+		project, name, err := target.resolveProject(entry.index, entry.cfg.Project)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -177,7 +192,7 @@ func (p publisher) prepareBundles(
 		}
 		activeProjects = append(activeProjects, project)
 
-		pb, err := p.prepareBundle(ctx, entry, project, name, downloadBase, owner, repo, uploads)
+		pb, err := p.prepareBundle(ctx, entry, target, project, name, uploads)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -192,8 +207,8 @@ func (p publisher) prepareBundles(
 func (p publisher) prepareBundle(
 	ctx *context.Context,
 	entry ActiveEntry,
+	target releaseTarget,
 	project, name string,
-	downloadBase, owner, repo string,
 	uploads []*artifact.Artifact,
 ) (*preparedBundle, error) {
 	selected := selectEntryArtifacts(uploads, entry.cfg.IDs)
@@ -209,12 +224,12 @@ func (p publisher) prepareBundle(
 
 	candidates := make([]StatementCandidate, 0, len(selected))
 	for _, a := range selected {
-		if err := validateGitHubAssetName(a.Name); err != nil {
+		if err := target.validateAssetName(a.Name); err != nil {
 			return nil, err
 		}
-		downloadURL, err := buildGitHubDownloadURL(downloadBase, owner, repo, ctx.Git.CurrentTag, a.Name)
+		downloadURL, err := resolveArtifactDownloadURL(ctx, entry, target, a)
 		if err != nil {
-			return nil, fmt.Errorf("packslip: artifact %q: %w", a.Name, err)
+			return nil, err
 		}
 		candidates = append(candidates, StatementCandidate{
 			Artifact:    a,
@@ -237,7 +252,7 @@ func (p publisher) prepareBundle(
 		return nil, nil
 	}
 
-	if err := checkBundleCollision(ctx.Config.Dist, name, uploads); err != nil {
+	if err := checkBundleCollision(ctx.Config.Dist, name, uploads, target); err != nil {
 		return nil, err
 	}
 
@@ -249,9 +264,9 @@ func (p publisher) prepareBundle(
 		SourceTag:    ctx.Git.CurrentTag,
 		Now:          p.now,
 	}
-	// Build once with a synthetic GitHub workflow identity before requesting OIDC
+	// Build once with a synthetic workflow identity before requesting OIDC
 	// so version, provenance, and file-read errors fail locally without hashing twice.
-	statement, err := BuildStatement(meta, prepared, syntheticGitHubIdentity(owner, repo))
+	statement, err := BuildStatement(meta, prepared, target.syntheticIdentity())
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +277,33 @@ func (p publisher) prepareBundle(
 		project:   project,
 		statement: statement,
 	}, nil
+}
+
+func resolveArtifactDownloadURL(
+	ctx *context.Context,
+	entry ActiveEntry,
+	target releaseTarget,
+	a *artifact.Artifact,
+) (string, error) {
+	if entry.cfg.URLTemplate != "" {
+		rendered, err := tmpl.New(ctx).WithArtifact(a).Apply(entry.cfg.URLTemplate)
+		if err != nil {
+			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: %w", entry.index, a.Name, err)
+		}
+		if rendered == "" {
+			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: download URL must not be empty", entry.index, a.Name)
+		}
+		if err := validateDownloadURL(rendered); err != nil {
+			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: %w", entry.index, a.Name, err)
+		}
+		return rendered, nil
+	}
+
+	downloadURL, err := target.defaultDownloadURL(ctx, a.Name)
+	if err != nil {
+		return "", fmt.Errorf("packslip: artifact %q: %w", a.Name, err)
+	}
+	return downloadURL, nil
 }
 
 func selectEntryArtifacts(uploads []*artifact.Artifact, ids []string) []*artifact.Artifact {
@@ -360,12 +402,18 @@ func isValidProjectSegment(seg string) bool {
 
 func (p publisher) signAndWriteBundles(
 	ctx *context.Context,
+	target releaseTarget,
 	activeProjects []string,
 	bundles []*preparedBundle,
 ) ([]*artifact.Artifact, error) {
 	token, err := p.ambientIDToken(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("packslip: could not acquire OIDC token: %w", err)
+	}
+	if target.forge == context.TokenTypeGitLab {
+		if err := validateGitLabTokenClaims(token); err != nil {
+			return nil, err
+		}
 	}
 	identity, err := upstream.IdentityFromToken(token)
 	if err != nil {
@@ -449,6 +497,175 @@ func removeCreatedBundles(paths []string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func resolveReleaseTarget(ctx *context.Context) (releaseTarget, error) {
+	switch ctx.TokenType {
+	case "", context.TokenTypeGitHub:
+		downloadBase, owner, repo, err := validateGitHubComScope(ctx)
+		if err != nil {
+			return releaseTarget{}, err
+		}
+		return releaseTarget{
+			forge:        context.TokenTypeGitHub,
+			downloadBase: downloadBase,
+			githubOwner:  owner,
+			githubRepo:   repo,
+		}, nil
+	case context.TokenTypeGitLab:
+		downloadBase, projectPath, err := validateGitLabComScope(ctx)
+		if err != nil {
+			return releaseTarget{}, err
+		}
+		return releaseTarget{
+			forge:         context.TokenTypeGitLab,
+			downloadBase:  downloadBase,
+			gitlabProject: projectPath,
+		}, nil
+	case context.TokenTypeGitea:
+		return releaseTarget{}, errors.New("packslip: Gitea releases are not supported; only GitHub.com and GitLab.com releases are supported")
+	default:
+		return releaseTarget{}, fmt.Errorf("packslip: unsupported release forge %q; only GitHub.com and GitLab.com releases are supported", ctx.TokenType)
+	}
+}
+
+func (t releaseTarget) resolveProject(index int, raw string) (project, bundle string, err error) {
+	switch t.forge {
+	case context.TokenTypeGitHub:
+		return resolveGitHubProject(index, raw, t.githubOwner, t.githubRepo)
+	case context.TokenTypeGitLab:
+		return resolveGitLabProject(index, raw, t.gitlabProject)
+	default:
+		return "", "", fmt.Errorf("packslip: unsupported release forge %q", t.forge)
+	}
+}
+
+func (t releaseTarget) validateAssetName(name string) error {
+	switch t.forge {
+	case context.TokenTypeGitHub:
+		return validateGitHubAssetName(name)
+	case context.TokenTypeGitLab:
+		return validateGitLabAssetName(name)
+	default:
+		return fmt.Errorf("packslip: unsupported release forge %q", t.forge)
+	}
+}
+
+func (t releaseTarget) defaultDownloadURL(ctx *context.Context, uploadName string) (string, error) {
+	switch t.forge {
+	case context.TokenTypeGitHub:
+		return buildGitHubDownloadURL(t.downloadBase, t.githubOwner, t.githubRepo, ctx.Git.CurrentTag, uploadName)
+	case context.TokenTypeGitLab:
+		return client.GitLabReleaseAssetURL(ctx, uploadName)
+	default:
+		return "", fmt.Errorf("packslip: unsupported release forge %q", t.forge)
+	}
+}
+
+func (t releaseTarget) syntheticIdentity() upstream.Identity {
+	switch t.forge {
+	case context.TokenTypeGitLab:
+		return syntheticGitLabIdentity(t.gitlabProject)
+	default:
+		return syntheticGitHubIdentity(t.githubOwner, t.githubRepo)
+	}
+}
+
+func resolveGitLabProject(index int, raw, projectPath string) (project, bundle string, err error) {
+	canonicalProject := "gitlab.com/" + strings.ToLower(projectPath)
+	if raw != "" {
+		if !isASCII(raw) || !strings.EqualFold(raw, canonicalProject) {
+			return "", "", fmt.Errorf(
+				"packslips[%d].project %q: must match GitLab.com release repository %q (monorepo subpaths are not supported on GitLab.com)",
+				index, raw, canonicalProject,
+			)
+		}
+	}
+	project = canonicalProject
+	bundle = upstream.BundleName(project, canonicalProject)
+	if err := validateGitLabAssetName(bundle); err != nil {
+		return "", "", fmt.Errorf("packslips[%d].project %q: derived bundle %w", index, project, err)
+	}
+	return project, bundle, nil
+}
+
+func validateGitLabComScope(ctx *context.Context) (downloadBase, projectPath string, err error) {
+	projectPath, err = client.GitLabReleaseProjectPath(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("packslip: %w", err)
+	}
+
+	apiURL, err := tmpl.New(ctx).Apply(ctx.Config.GitLabURLs.API)
+	if err != nil {
+		return "", "", fmt.Errorf("packslip: templating gitlab_urls.api: %w", err)
+	}
+	if apiURL != "" {
+		if err := validatePublicGitLabEndpoint("gitlab_urls.api", apiURL, true); err != nil {
+			return "", "", err
+		}
+	}
+
+	downloadBase, err = tmpl.New(ctx).Apply(ctx.Config.GitLabURLs.Download)
+	if err != nil {
+		return "", "", fmt.Errorf("packslip: templating gitlab_urls.download: %w", err)
+	}
+	if downloadBase == "" {
+		downloadBase = client.DefaultGitLabDownloadURL
+	}
+	if err := validatePublicGitLabEndpoint("gitlab_urls.download", downloadBase, false); err != nil {
+		return "", "", err
+	}
+
+	return downloadBase, projectPath, nil
+}
+
+func validatePublicGitLabEndpoint(key, raw string, allowAPIV4 bool) error {
+	u, err := parseCleanBaseURL(raw)
+	if err != nil {
+		return fmt.Errorf("packslip: %s: %w", key, err)
+	}
+	validPath := u.Path == "" || u.Path == "/"
+	if allowAPIV4 && (u.Path == "/api/v4" || u.Path == "/api/v4/") {
+		validPath = true
+	}
+	if !strings.EqualFold(u.Scheme, "https") ||
+		!strings.EqualFold(u.Host, "gitlab.com") ||
+		!validPath {
+		return fmt.Errorf("packslip: %s must target https://gitlab.com; self-managed GitLab is not supported", key)
+	}
+	return nil
+}
+
+func validateGitLabTokenClaims(token string) error {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return errors.New("packslip: the OIDC token is not a JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return fmt.Errorf("packslip: decode the OIDC token: %w", err)
+	}
+	var claims struct {
+		Issuer         string `json:"iss"`
+		ProjectPath    string `json:"project_path"`
+		CIConfigRefURI string `json:"ci_config_ref_uri"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return fmt.Errorf("packslip: decode the OIDC token: %w", err)
+	}
+	if claims.Issuer != "https://gitlab.com" {
+		return fmt.Errorf(
+			"packslip: GitLab.com releases require an OIDC token from https://gitlab.com (got %q); configure job id_tokens with SIGSTORE_ID_TOKEN and aud: sigstore",
+			claims.Issuer,
+		)
+	}
+	if claims.ProjectPath == "" {
+		return errors.New("packslip: the GitLab CI OIDC token has no project_path claim")
+	}
+	if claims.CIConfigRefURI == "" || hasControlChar(claims.CIConfigRefURI) || hasASCIIWhitespace(claims.CIConfigRefURI) {
+		return errors.New("packslip: the GitLab CI OIDC token has no usable ci_config_ref_uri claim")
+	}
+	return nil
 }
 
 func validateGitHubComScope(ctx *context.Context) (downloadBase, owner, repo string, err error) {
@@ -541,6 +758,9 @@ func buildGitHubDownloadURL(baseURL, owner, repo, tag, name string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", errors.New("URL must use https")
+	}
 	if owner == "" || repo == "" || tag == "" || name == "" {
 		return "", errors.New("download URL segments must not be empty")
 	}
@@ -563,7 +783,20 @@ func validateGitHubAssetName(name string) error {
 	return nil
 }
 
-func checkBundleCollision(distDir, name string, uploads []*artifact.Artifact) error {
+func validateGitLabAssetName(name string) error {
+	if len(name) == 0 ||
+		len(name)+1 > gitlabDirectAssetPathMaxLen ||
+		strings.Contains(name, "..") ||
+		!gitlabAssetNamePattern.MatchString(name) {
+		return fmt.Errorf(
+			"packslip: release asset %q is not a valid GitLab direct release link path (must be at most 127 bytes, use only ASCII letters, digits, '.', '_', and '-', start with an ASCII letter, digit, '_', or '-', end with an ASCII letter or digit, and not contain '..'); rename the asset",
+			name,
+		)
+	}
+	return nil
+}
+
+func checkBundleCollision(distDir, name string, uploads []*artifact.Artifact, target releaseTarget) error {
 	targetPath := filepath.Join(distDir, name)
 	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
@@ -579,7 +812,7 @@ func checkBundleCollision(distDir, name string, uploads []*artifact.Artifact) er
 		if a == nil {
 			continue
 		}
-		if err := validateGitHubAssetName(a.Name); err != nil {
+		if err := target.validateAssetName(a.Name); err != nil {
 			return err
 		}
 		if strings.EqualFold(a.Name, name) {
@@ -642,6 +875,19 @@ func syntheticGitHubIdentity(owner, repo string) upstream.Identity {
 			url.PathEscape(repo),
 		),
 		Issuer: "https://token.actions.githubusercontent.com",
+	}
+}
+
+func syntheticGitLabIdentity(projectPath string) upstream.Identity {
+	parts := strings.Split(projectPath, "/")
+	escaped := make([]string, len(parts))
+	for i, seg := range parts {
+		escaped[i] = url.PathEscape(seg)
+	}
+	return upstream.Identity{
+		Scheme: "sigstore-oidc",
+		KeyID:  fmt.Sprintf("https://gitlab.com/%s//.gitlab-ci.yml@refs/heads/main", strings.Join(escaped, "/")),
+		Issuer: "https://gitlab.com",
 	}
 }
 

@@ -3879,6 +3879,9 @@
 							"type": "string"
 						},
 						"type": "array"
+					},
+					"url_template": {
+						"type": "string"
 					}
 				},
 				"additionalProperties": false,

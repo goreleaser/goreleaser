@@ -10,15 +10,17 @@ artifact's checksums, target platform, download URL, and executable path, so
 installers such as [mise](https://mise.jdx.dev) can select and verify the right
 download without guessing from file names.
 
-GoReleaser can create and keylessly sign a Packslip manifest for your GitHub.com
-release and upload it as `packslip.sigstore.json`, or publish one manifest per
-tool when a monorepo release ships several tools.
+GoReleaser can create and keylessly sign a Packslip manifest for your
+GitHub.com or GitLab.com release and upload it as `packslip.sigstore.json`, or
+publish one manifest per tool when a GitHub.com monorepo release ships several
+tools.
 
 ## Usage
 
 Packslip signing uses keyless [Sigstore](https://www.sigstore.dev/) with the
-OIDC identity of your GitHub Actions job, so there is no signing key to manage.
-It is opt-in: add an entry to `packslips` to publish a manifest.
+OIDC identity of your CI job (GitHub Actions or GitLab.com CI), so there is no
+signing key to manage. It is opt-in: add an entry to `packslips` to publish a
+manifest.
 
 ```yaml {filename=".goreleaser.yaml"}
 packslips:
@@ -35,10 +37,12 @@ packslips:
     disable: "{{ .IsNightly }}"
 
     # Packslip project name.
-    # Must match the GitHub release repository (`github.com/<owner>/<repo>`)
-    # or a subpath under it (`github.com/<owner>/<repo>/<subpath>`).
+    # On GitHub.com, must match `github.com/<owner>/<repo>` or a subpath under
+    # it (`github.com/<owner>/<repo>/<subpath>`).
+    # On GitLab.com, must match `gitlab.com/<group>[/<subgroup>]/<project>`
+    # (monorepo subpaths are not supported on GitLab.com).
     #
-    # Default: `github.com/<release.github.owner>/<release.github.name>`.
+    # Default: the release repository (`github.com/...` or `gitlab.com/...`).
     project: github.com/acme/tools/foo
 
     # Archive IDs from the release upload plan to include in this manifest.
@@ -46,7 +50,38 @@ packslips:
     # Non-empty IDs that match no eligible release artifacts fail the release.
     ids:
       - foo
+
+    # Override the download URL recorded for each artifact in the manifest.
+    # Must render to an absolute `https://` URL (no `http://`, userinfo, or
+    # `#` fragments). Does not upload to the mirror; the SCM release remains
+    # the bundle sink and release asset naming rules still apply.
+    #
+    # Templates: allowed (with artifact fields such as `.ArtifactName`, `.Os`, `.Arch`).
+    # Default: the SCM release download URL.
+    url_template: "https://downloads.example.org/{{ urlPathEscape .ProjectName }}/{{ urlPathEscape .Tag }}/{{ urlPathEscape .ArtifactName }}"
 ```
+
+## Download URLs and mirrors
+
+By default, GoReleaser signs the release's HTTPS download URL:
+
+- On GitHub.com: `https://github.com/<owner>/<repo>/releases/download/<tag>/<name>`
+- On GitLab.com: `https://gitlab.com/<group>[/<subgroup>]/<project>/-/releases/<tag>/downloads/<name>`
+
+Set `url_template` when consumers download the same signed artifact bytes from
+an HTTPS mirror or CDN instead of the SCM host. GoReleaser renders
+`url_template` per selected artifact using `tmpl` with artifact fields
+(`.ArtifactName`, `.ProjectName`, `.Tag`, `.Version`, `.Os`, `.Arch`, etc.).
+Use `urlPathEscape` for individual path segments and `urlquery` for query
+values.
+
+All signed download URLs must be absolute `https://` URLs. Plain `http://` URLs
+are rejected (not silently upgraded) because `packslip` enforces HTTPS for
+network downloads and redirects. `url_template` overrides only the recorded
+download URL; it does not upload artifacts to the mirror, and the active SCM
+release still receives the uploaded bundle. Avoid embedding expiring tokens or
+secrets in `url_template` query strings, as signed download URLs are written
+into the public manifest.
 
 ## Monorepos
 
@@ -125,12 +160,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-Only public `github.com` releases are supported; self-hosted GitHub Enterprise
-and other forges are not supported yet. The GitHub Actions caller repository
-must match the release repository (`release.github`), because the keyless
-certificate is bound to the caller repository. Reusable workflows hosted in
-another repository work as long as the caller repository matches the release
-repository.
+Only public `github.com` and `gitlab.com` releases are supported; GitHub
+Enterprise, self-managed GitLab, and Gitea are not supported yet. On GitHub
+Actions, the caller repository must match the release repository
+(`release.github`), because the keyless certificate is bound to the caller
+repository. Reusable workflows hosted in another repository work as long as the
+caller repository matches the release repository.
 
 Consumers verify `packslip.sigstore.json` against the workflow certificate
 identity and the GitHub Actions OIDC issuer
@@ -144,6 +179,41 @@ cosign verify-blob-attestation \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   <artifact>
 ```
+
+## GitLab.com CI
+
+On GitLab.com, configure `id_tokens` to mint `SIGSTORE_ID_TOKEN` for the
+`sigstore` audience. Keep release upload authentication (`CI_JOB_TOKEN` or
+`GITLAB_TOKEN`) separate from `SIGSTORE_ID_TOKEN`: `CI_JOB_TOKEN` only
+authenticates GitLab API uploads and cannot sign Packslip manifests.
+
+```yaml {filename=".gitlab-ci.yml"}
+release:
+  image:
+    name: goreleaser/goreleaser:latest
+    entrypoint: [""]
+  rules:
+    - if: $CI_COMMIT_TAG
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - goreleaser release --clean
+```
+
+- `release.gitlab` must resolve to the full `<group>[/<subgroup>]/<project>`
+  path (numeric project IDs are not supported for Packslip).
+- The OIDC token must be issued by `https://gitlab.com` with a `project_path`
+  matching the release repository and a non-empty `ci_config_ref_uri`.
+- `packslip verify` supports verifying `gitlab.com` bundles against downloaded
+  artifacts; `packslip install` by project name does not support `gitlab.com`
+  in `packslip` v1.11.1.
+- Planned release asset names must be valid GitLab direct release link paths:
+  at most 127 bytes (128 bytes with the leading `/`), using only ASCII letters,
+  digits, `.`, `_`, and `-`, starting with an ASCII letter, digit, `_`, or `-`,
+  ending with an ASCII letter or digit, and containing no `..`.
 
 ## What is described
 

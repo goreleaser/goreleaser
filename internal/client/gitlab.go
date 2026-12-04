@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -487,13 +488,7 @@ func (c *gitlabClient) CreateFile(
 	return nil
 }
 
-// CreateRelease creates a new release or updates it by keeping
-// the release notes if it exists.
-func (c *gitlabClient) CreateRelease(ctx *context.Context, body string) (releaseID string, err error) {
-	title, err := tmpl.New(ctx).Apply(ctx.Config.Release.NameTemplate)
-	if err != nil {
-		return "", err
-	}
+func gitlabReleaseProjectID(ctx *context.Context) (string, error) {
 	gitlabName, err := tmpl.New(ctx).Apply(ctx.Config.Release.GitLab.Name)
 	if err != nil {
 		return "", err
@@ -502,9 +497,201 @@ func (c *gitlabClient) CreateRelease(ctx *context.Context, body string) (release
 	if ctx.Config.Release.GitLab.Owner != "" {
 		projectID = ctx.Config.Release.GitLab.Owner + "/" + projectID
 	}
+	return projectID, nil
+}
+
+// GitLabReleaseProjectPath resolves the human-readable GitLab group/project
+// path for the configured release using the same templating rules as
+// CreateRelease and Upload. Numeric-only project IDs are rejected.
+func GitLabReleaseProjectPath(ctx *context.Context) (string, error) {
+	projectID, err := gitlabReleaseProjectID(ctx)
+	if err != nil {
+		return "", err
+	}
+	if projectID == "" {
+		return "", errors.New("release.gitlab owner and name must be set")
+	}
+	if isNumericASCII(projectID) {
+		return "", fmt.Errorf(
+			"release.gitlab project %q is a numeric ID; set release.gitlab.owner and release.gitlab.name to the full group/project path",
+			projectID,
+		)
+	}
+	parts := strings.Split(projectID, "/")
+	if len(parts) < 2 {
+		return "", fmt.Errorf(
+			"release.gitlab project %q must be a full group/project path",
+			projectID,
+		)
+	}
+	for _, seg := range parts {
+		if !isValidGitLabPathSegment(seg) {
+			return "", fmt.Errorf(
+				"release.gitlab project %q contains invalid path segment %q",
+				projectID, seg,
+			)
+		}
+	}
+	return projectID, nil
+}
+
+// GitLabReleaseAssetURL builds the stable GitLab release download alias URL
+// for an uploaded release asset without modifying ReleaseURLTemplate.
+func GitLabReleaseAssetURL(ctx *context.Context, uploadName string) (string, error) {
+	projectPath, err := GitLabReleaseProjectPath(ctx)
+	if err != nil {
+		return "", err
+	}
+	if ctx.Git.CurrentTag == "" {
+		return "", errors.New("release tag must not be empty")
+	}
+	if hasControlChar(ctx.Git.CurrentTag) {
+		return "", fmt.Errorf("release tag %q contains control characters", ctx.Git.CurrentTag)
+	}
+	if uploadName == "" || uploadName == "." || uploadName == ".." ||
+		strings.ContainsAny(uploadName, `/\`) || hasControlChar(uploadName) {
+		return "", fmt.Errorf("release asset %q must be a single file name", uploadName)
+	}
+
+	downloadBase, err := tmpl.New(ctx).Apply(ctx.Config.GitLabURLs.Download)
+	if err != nil {
+		return "", fmt.Errorf("templating gitlab_urls.download: %w", err)
+	}
+	if downloadBase == "" {
+		downloadBase = DefaultGitLabDownloadURL
+	}
+	u, err := parseCleanHTTPSBaseURL(downloadBase)
+	if err != nil {
+		return "", fmt.Errorf("gitlab_urls.download: %w", err)
+	}
+
+	parts := strings.Split(projectPath, "/")
+	escapedParts := make([]string, len(parts))
+	for i, seg := range parts {
+		escapedParts[i] = url.PathEscape(seg)
+	}
+
+	basePath := strings.TrimRight(u.EscapedPath(), "/")
+	rawPath := basePath +
+		"/" + strings.Join(escapedParts, "/") +
+		"/-/releases/" + url.PathEscape(ctx.Git.CurrentTag) +
+		"/downloads/" + url.PathEscape(uploadName)
+	return strings.ToLower(u.Scheme) + "://" + u.Host + rawPath, nil
+}
+
+func isNumericASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidGitLabPathSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, `\`) {
+		return false
+	}
+	for i := range len(seg) {
+		b := seg[i]
+		if b <= 0x20 || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func hasControlChar(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasASCIIWhitespace(s string) bool {
+	for i := range len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', '\f', '\v':
+			return true
+		}
+	}
+	return false
+}
+
+func hasValidPercentEncoding(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' {
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
+}
+
+func isHexDigit(b byte) bool {
+	return ('0' <= b && b <= '9') || ('a' <= b && b <= 'f') || ('A' <= b && b <= 'F')
+}
+
+func parseCleanHTTPSBaseURL(raw string) (*url.URL, error) {
+	if raw == "" || hasControlChar(raw) || hasASCIIWhitespace(raw) || strings.Contains(raw, `\`) {
+		return nil, errors.New("invalid URL")
+	}
+	if strings.Contains(raw, "?") {
+		return nil, errors.New("URL must not contain a query")
+	}
+	if strings.Contains(raw, "#") {
+		return nil, errors.New("URL must not contain a fragment")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if _, ok := errors.AsType[url.EscapeError](err); ok {
+			return nil, errors.New("URL contains invalid percent-encoding")
+		}
+		return nil, errors.New("invalid URL")
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || !strings.HasPrefix(strings.ToLower(raw), "https://") {
+		return nil, errors.New("URL must use https")
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("URL must have a host")
+	}
+	if u.User != nil {
+		return nil, errors.New("URL must not contain userinfo")
+	}
+	rest := raw[len("https://"):]
+	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+		if strings.Contains(rest[:idx], "@") {
+			return nil, errors.New("URL must not contain userinfo")
+		}
+		if !hasValidPercentEncoding(rest[idx:]) {
+			return nil, errors.New("URL contains invalid percent-encoding")
+		}
+	} else if strings.Contains(rest, "@") {
+		return nil, errors.New("URL must not contain userinfo")
+	}
+	return u, nil
+}
+
+// CreateRelease creates a new release or updates it by keeping
+// the release notes if it exists.
+func (c *gitlabClient) CreateRelease(ctx *context.Context, body string) (releaseID string, err error) {
+	title, err := tmpl.New(ctx).Apply(ctx.Config.Release.NameTemplate)
+	if err != nil {
+		return "", err
+	}
+	projectID, err := gitlabReleaseProjectID(ctx)
+	if err != nil {
+		return "", err
+	}
 	log.
 		WithField("owner", ctx.Config.Release.GitLab.Owner).
-		WithField("name", gitlabName).
 		WithField("projectID", projectID).
 		Debug("projectID")
 
@@ -572,13 +759,9 @@ func (c *gitlabClient) PublishRelease(_ *context.Context, _ string /* releaseID 
 }
 
 func (c *gitlabClient) CanRelease(ctx *context.Context) error {
-	gitlabName, err := tmpl.New(ctx).Apply(ctx.Config.Release.GitLab.Name)
+	projectID, err := gitlabReleaseProjectID(ctx)
 	if err != nil {
 		return err
-	}
-	projectID := gitlabName
-	if ctx.Config.Release.GitLab.Owner != "" {
-		projectID = ctx.Config.Release.GitLab.Owner + "/" + projectID
 	}
 	p, _, err := gitlabDo(ctx, func() (*gitlab.Project, *gitlab.Response, error) {
 		return c.client.Projects.GetProject(projectID, nil)
@@ -657,15 +840,9 @@ func (c *gitlabClient) Upload(
 	releaseID string,
 	artifact *artifact.Artifact,
 ) error {
-	// create new template and apply name field
-	gitlabName, err := tmpl.New(ctx).Apply(ctx.Config.Release.GitLab.Name)
+	projectID, err := gitlabReleaseProjectID(ctx)
 	if err != nil {
 		return err
-	}
-	projectID := gitlabName
-	// check if owner is empty
-	if ctx.Config.Release.GitLab.Owner != "" {
-		projectID = ctx.Config.Release.GitLab.Owner + "/" + projectID
 	}
 
 	return retryx.Do(ctx, ctx.Config.Retry, func() error {
