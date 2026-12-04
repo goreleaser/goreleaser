@@ -100,7 +100,9 @@ The most common fields are:
 > [!NOTE]
 > There might be other fields in `extra` depending on the artifact type and
 > configuration. The fields listed above are the most commonly used ones
-> across multiple artifact types.
+> across multiple artifact types. Internal Packslip metadata (such as verified
+> Linux ELF linkage and UPX handoff state) is not serialized into
+> `artifacts.json`.
 
 ## Example
 
