@@ -83,6 +83,9 @@ func TestExplicitVersion(t *testing.T) {
 		// ...and a GitHub release tag in the path.
 		"https://github.com/o/foo/releases/download/v1.2.3/foo-1.2.3.tar.gz": "",
 		"https://github.com/o/foo/releases/download/v2.0.0/foo-1.2.3.tar.gz": "1.2.3",
+		// Homebrew 7.0 reads 1.2.3 from the release path, but Homebrew 4.6
+		// has no release path parser and reads 0.9.0 from the file name.
+		"https://github.com/o/foo/releases/download/v1.2.3/foo-0.9.0.tar.gz": "1.2.3",
 	} {
 		require.Equal(t, want, explicitVersion(url, "1.2.3"), url)
 	}
