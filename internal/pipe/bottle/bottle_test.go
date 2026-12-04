@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -438,4 +440,50 @@ func TestFormulaEllipsisMainNoMatch(t *testing.T) {
 	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
 	require.ErrorContains(t, err, `"./cmd/bar/..." matches no main package named "foo"`)
 	require.ErrorContains(t, err, "set install")
+}
+
+func TestLdflagsLines(t *testing.T) {
+	short := "-X main.version=1.2.3"
+	require.Equal(t, []string{`ldflags = "-X main.version=1.2.3"`}, ldflagsLines(short))
+
+	long := "-X github.com/blairham/k4a/internal/version.Version=0.3.1-next" +
+		" -X github.com/blairham/k4a/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237" +
+		" -X 'main.label=alpha -w beta' -extldflags=-static"
+	lines := ldflagsLines(long)
+	require.Equal(t, []string{
+		"ldflags = [",
+		`  "-X github.com/blairham/k4a/internal/version.Version=0.3.1-next",`,
+		`  "-X github.com/blairham/k4a/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237",`,
+		`  "-X 'main.label=alpha -w beta'",`,
+		`  "-extldflags=-static",`,
+		"]",
+	}, lines)
+	// std_go_args joins the array with spaces: go build gets the same flags.
+	var elems []string
+	for _, l := range lines[1 : len(lines)-1] {
+		elems = append(elems, strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(l), `"`), `",`))
+	}
+	require.Equal(t, long, strings.Join(elems, " "))
+}
+
+func TestFormulaLongLdflagsFitsAuditLineLength(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Ldflags = []string{
+		"-s -w",
+		"-X github.com/example/foo/internal/version.Version={{ .Version }}",
+		"-X github.com/example/foo/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237",
+		"-X github.com/example/foo/internal/version.Date=2026-12-04T01:35:58Z",
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, "    ldflags = [\n")
+	// Homebrew's .rubocop.yml exempts these from Layout/LineLength.
+	exempt := []string{` url "`, ` homepage "`, "    sha256 cellar: "}
+	for line := range strings.SplitSeq(out, "\n") {
+		if slices.ContainsFunc(exempt, func(p string) bool { return strings.Contains(line, p) }) {
+			continue
+		}
+		require.LessOrEqual(t, len(line), formulaMaxLine, line)
+	}
 }

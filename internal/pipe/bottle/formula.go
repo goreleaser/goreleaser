@@ -408,7 +408,7 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 
 	var lines []string
 	if ldflags != "" {
-		lines = append(lines, "ldflags = "+rubyQuote(ldflags))
+		lines = append(lines, ldflagsLines(ldflags)...)
 	}
 	for _, env := range build.Env {
 		if k, v, ok := strings.Cut(env, "="); ok && k == "CGO_ENABLED" {
@@ -419,6 +419,32 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 		return append(lines, fmt.Sprintf("cd %s do", rubyQuote(dir)), "  "+cmd, "end"), nil
 	}
 	return append(lines, cmd), nil
+}
+
+// formulaMaxLine is the line length brew audit --strict allows.
+const formulaMaxLine = 118
+
+// ldflagsLines assigns ldflags to a local variable, on one line when it fits
+// in brew audit's line length and otherwise as an array with one flag (and
+// its value) per line. std_go_args joins an array with spaces, so go build
+// gets the same -ldflags either way.
+func ldflagsLines(ldflags string) []string {
+	// The install block is indented by four spaces.
+	line := "ldflags = " + rubyQuote(ldflags)
+	fields, ok := splitQuotedRaw(ldflags)
+	if len(line)+4 <= formulaMaxLine || !ok || len(fields) < 2 {
+		return []string{line}
+	}
+	lines := []string{"ldflags = ["}
+	for i := 0; i < len(fields); i++ {
+		elem := fields[i]
+		if strings.HasPrefix(elem, "-") && !strings.Contains(elem, "=") && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+			elem += " " + fields[i+1]
+			i++
+		}
+		lines = append(lines, "  "+rubyQuote(elem)+",")
+	}
+	return append(lines, "]")
 }
 
 // stripLinkerStrip removes the -s and -w linker flags from ldflags, leaving
