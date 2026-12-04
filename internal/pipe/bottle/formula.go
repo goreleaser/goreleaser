@@ -394,27 +394,45 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 		main = "./" + main
 	}
 
-	// std_go_args passes -s -w itself since Homebrew 6.0.13, so passing
-	// them again only repeats them. An older Homebrew builds an unstripped
-	// binary, which behaves the same.
-	ldflags = stripLinkerStrip(ldflags)
-	var args []string
+	// A package-scoped value (pkg=-X ...) cannot go through
+	// std_go_args(ldflags:), which puts -s -w in front of it, so go build
+	// no longer sees the pattern and hands it to the linker as an argument.
+	// It goes in its own -ldflags after std_go_args, as written: go build
+	// applies the last -ldflags that matches a package, as it did for
+	// GoReleaser's own build.
+	scoped := isScopedFlag(ldflags)
+	if !scoped {
+		// std_go_args passes -s -w itself since Homebrew 6.0.13, so
+		// passing them again only repeats them. An older Homebrew builds
+		// an unstripped binary, which behaves the same.
+		ldflags = stripLinkerStrip(ldflags)
+	}
+	var ldflagsDef []string
 	if ldflags != "" {
+		ldflagsDef = ldflagsLines(ldflags)
+	}
+	var args []string
+	if ldflags != "" && !scoped {
 		args = append(args, "ldflags:")
 	}
 	// std_go_args writes to bin/<formula name> by default.
 	if bin.Name != formula {
 		args = append(args, fmt.Sprintf("output: bin/%s", rubyQuote(bin.Name)))
 	}
-	cmd := fmt.Sprintf(`system "go", "build", *std_go_args(%s), %s`, strings.Join(args, ", "), rubyQuote(main))
-	if len(args) == 0 {
-		cmd = fmt.Sprintf(`system "go", "build", *std_go_args, %s`, rubyQuote(main))
+	stdArgs := "*std_go_args"
+	if len(args) > 0 {
+		stdArgs = fmt.Sprintf("*std_go_args(%s)", strings.Join(args, ", "))
 	}
+	if scoped {
+		value := "ldflags"
+		if len(ldflagsDef) > 1 {
+			value = `ldflags.join(" ")`
+		}
+		stdArgs += fmt.Sprintf(`, "-ldflags=#{%s}"`, value)
+	}
+	cmd := fmt.Sprintf(`system "go", "build", %s, %s`, stdArgs, rubyQuote(main))
 
-	var lines []string
-	if ldflags != "" {
-		lines = append(lines, ldflagsLines(ldflags)...)
-	}
+	lines := ldflagsDef
 	for _, env := range build.Env {
 		if k, v, ok := strings.Cut(env, "="); ok && k == "CGO_ENABLED" {
 			lines = append(lines, fmt.Sprintf(`ENV["CGO_ENABLED"] = %s`, rubyQuote(v)))
@@ -424,6 +442,14 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 		return append(lines, fmt.Sprintf("cd %s do", rubyQuote(dir)), "  "+cmd, "end"), nil
 	}
 	return append(lines, cmd), nil
+}
+
+// isScopedFlag reports whether a go build per-package flag value starts with
+// a package pattern (pattern=flags), the way cmd/go/internal/load reads it:
+// after trimming spaces, any value that does not start with "-".
+func isScopedFlag(v string) bool {
+	v = strings.TrimSpace(v)
+	return v != "" && !strings.HasPrefix(v, "-")
 }
 
 // formulaMaxLine is the line length brew audit --strict allows.
@@ -443,7 +469,12 @@ func ldflagsLines(ldflags string) []string {
 	lines := []string{"ldflags = ["}
 	for i := 0; i < len(fields); i++ {
 		elem := fields[i]
-		if strings.HasPrefix(elem, "-") && !strings.Contains(elem, "=") && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+		// A package-scoped value starts with pattern=, then the flag.
+		flag := elem
+		if i == 0 && isScopedFlag(elem) {
+			_, flag, _ = strings.Cut(elem, "=")
+		}
+		if strings.HasPrefix(flag, "-") && !strings.Contains(flag, "=") && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
 			elem += " " + fields[i+1]
 			i++
 		}

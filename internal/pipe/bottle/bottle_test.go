@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -489,4 +491,65 @@ func TestFormulaLongLdflagsFitsAuditLineLength(t *testing.T) {
 		}
 		require.LessOrEqual(t, len(line), formulaMaxLine, line)
 	}
+}
+
+// A package-scoped ldflags value has to reach go build as its own -ldflags,
+// after the -ldflags=-s -w that std_go_args adds: put behind -s -w, the
+// value no longer starts with its pattern, and go build hands the pattern to
+// the linker as an argument.
+func TestFormulaScopedLdflagsBuildFromSource(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Ldflags = []string{"example.com/foo/cmd/foo=-X main.version={{ .Version }}"}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args, "-ldflags=#{ldflags}", "./cmd/foo"`)
+	m := regexp.MustCompile(`ldflags = "(.*)"`).FindStringSubmatch(out)
+	require.NotNil(t, m, out)
+	scoped := m[1]
+	require.Equal(t, "example.com/foo/cmd/foo=-X main.version="+ctx.Version, scoped)
+
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "foo"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/foo\n\ngo 1.22\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "foo", "main.go"), []byte(
+		"package main\n\nvar version = \"dev\"\n\nfunc main() { println(version) }\n"), 0o644))
+	goBuild := func(ldflags ...string) (string, error) {
+		bin := filepath.Join(t.TempDir(), "foo")
+		args := []string{"build", "-trimpath", "-o=" + bin}
+		for _, l := range ldflags {
+			args = append(args, "-ldflags="+l)
+		}
+		cmd := exec.Command("go", append(args, "./cmd/foo")...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
+		if b, err := cmd.CombinedOutput(); err != nil {
+			return string(b), err
+		}
+		b, err := exec.Command(bin).CombinedOutput()
+		return strings.TrimSpace(string(b)), err
+	}
+
+	// What std_go_args(ldflags:) would run: the pattern ends up at the linker.
+	got, err := goBuild("-s -w " + scoped)
+	require.Error(t, err)
+	require.Contains(t, got, "usage: link")
+
+	// What the formula runs.
+	got, err = goBuild("-s -w", scoped)
+	require.NoError(t, err, got)
+	require.Equal(t, ctx.Version, got)
+}
+
+func TestFormulaLongScopedLdflagsJoinsTheArray(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Ldflags = []string{
+		"example.com/foo/cmd/foo=-X example.com/foo/internal/version.Version={{ .Version }}",
+		"-X example.com/foo/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237",
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, "    ldflags = [\n      \"example.com/foo/cmd/foo=-X example.com/foo/internal/version.Version=")
+	require.Contains(t, out, `system "go", "build", *std_go_args, "-ldflags=#{ldflags.join(" ")}", "./cmd/foo"`)
 }
