@@ -422,9 +422,16 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 }
 
 // stripLinkerStrip removes the -s and -w linker flags from ldflags, leaving
-// the values of flags such as -X alone.
+// the values of flags such as -X alone. It splits ldflags the way go build
+// does (cmd/internal/quoted.Split: a quote only counts at the start of a
+// field), drops only unquoted -s and -w fields, and keeps every other field
+// as written, so a quoted value that contains " -w " survives. Unbalanced
+// quotes are returned unchanged; go build rejects them either way.
 func stripLinkerStrip(ldflags string) string {
-	fields := strings.Fields(ldflags)
+	fields, ok := splitQuotedRaw(ldflags)
+	if !ok {
+		return ldflags
+	}
 	out := make([]string, 0, len(fields))
 	for i, f := range fields {
 		if (f == "-s" || f == "-w") && (i == 0 || !strings.HasPrefix(fields[i-1], "-") || fields[i-1] == "-s" || fields[i-1] == "-w") {
@@ -433,6 +440,37 @@ func stripLinkerStrip(ldflags string) string {
 		out = append(out, f)
 	}
 	return strings.Join(out, " ")
+}
+
+// splitQuotedRaw splits s into fields like cmd/internal/quoted.Split, but
+// returns each field as written, quotes included.
+func splitQuotedRaw(s string) ([]string, bool) {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+	var fields []string
+	for len(s) > 0 {
+		for len(s) > 0 && isSpace(s[0]) {
+			s = s[1:]
+		}
+		if len(s) == 0 {
+			break
+		}
+		if q := s[0]; q == '"' || q == '\'' {
+			i := strings.IndexByte(s[1:], q)
+			if i < 0 {
+				return nil, false
+			}
+			fields = append(fields, s[:i+2])
+			s = s[i+2:]
+			continue
+		}
+		i := 0
+		for i < len(s) && !isSpace(s[i]) {
+			i++
+		}
+		fields = append(fields, s[:i])
+		s = s[i:]
+	}
+	return fields, true
 }
 
 // resolveMain returns the main package an ellipsis pattern resolved to for
