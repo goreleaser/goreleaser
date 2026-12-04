@@ -205,6 +205,7 @@ tasks:
     desc: Test docs with htmltest
     cmds:
       - task: docs:generate
+      - cd www && go test ./...
       - cd www && hugo --minify --baseURL "/"
       - htmltest www/public -c www/htmltest.yml
 

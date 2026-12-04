@@ -29,6 +29,21 @@ func TestGenerateSchema(t *testing.T) {
 	require.Equal(t, "https://json-schema.org/draft/2020-12/schema", schema["$schema"].(string))
 }
 
+func TestSchemaUpToDate(t *testing.T) {
+	cmd := newSchemaCmd().cmd
+	destination := path.Join(t.TempDir(), "schema.json")
+	cmd.SetArgs([]string{"--output", destination})
+	require.NoError(t, cmd.Execute())
+
+	got, err := os.ReadFile(destination)
+	require.NoError(t, err)
+
+	want, err := os.ReadFile(path.Join("..", "www", "static", "schema.json"))
+	require.NoError(t, err)
+
+	require.JSONEq(t, string(want), string(got), "www/static/schema.json is out of date; run 'task schema:generate'")
+}
+
 func TestSchemaCommandErrors(t *testing.T) {
 	for _, name := range []string{"jsonschema", "schema"} {
 		t.Run(name, func(t *testing.T) {
