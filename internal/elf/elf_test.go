@@ -270,6 +270,22 @@ func TestInspectExecutable(t *testing.T) {
 			opts: testlib.ELFOptions{GOARCH: "amd64", Type: elf.ET_EXEC, IncludeText: true, ExtraSections: []string{".dynamic"}},
 			want: ExecutableInfo{GOARCH: "amd64", Linkage: LinkageUnknown},
 		},
+		{
+			name: "GNU ELF with compressed debug section whose expanded size exceeds EOF",
+			opts: testlib.ELFOptions{
+				GOARCH:              "amd64",
+				Type:                elf.ET_DYN,
+				Interpreter:         "/lib64/ld-linux-x86-64.so.2",
+				HasDynamic:          true,
+				CompressedDebugSize: 16384,
+			},
+			want: ExecutableInfo{
+				Executable:  true,
+				GOARCH:      "amd64",
+				Linkage:     LinkageDynamicGNU,
+				Interpreter: "/lib64/ld-linux-x86-64.so.2",
+			},
+		},
 	}
 
 	for _, tc := range cases {

@@ -2321,13 +2321,36 @@ func TestArchiveOutputMetadata(t *testing.T) {
 					wantLibc: "musl",
 				},
 				{
-					name:    "bun musl dynamic",
+					name:    "bun musl dynamic arm64",
 					builder: "bun",
 					goarch:  "arm64",
 					target:  "bun-linux-arm64-musl",
 					prepare: func(tb testing.TB, p string) {
 						tb.Helper()
 						testlib.WriteDynamicELF(tb, p, "arm64", "/lib/ld-musl-aarch64.so.1")
+					},
+					wantLink: artifact.LinuxLinkageDynamicMusl,
+					wantLibc: "musl",
+				},
+				{
+					name:    "bun gnu baseline x64",
+					builder: "bun",
+					goarch:  "amd64",
+					target:  "bun-linux-x64-baseline",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+					},
+					wantLink: artifact.LinuxLinkageDynamicGNU,
+				},
+				{
+					name:    "bun musl baseline x64",
+					builder: "bun",
+					goarch:  "amd64",
+					target:  "bun-linux-x64-musl-baseline",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "amd64", "/lib/ld-musl-x86_64.so.1")
 					},
 					wantLink: artifact.LinuxLinkageDynamicMusl,
 					wantLibc: "musl",
@@ -2397,25 +2420,34 @@ func TestArchiveOutputMetadata(t *testing.T) {
 			}
 		})
 
-		t.Run("bun -modern target is unsupported", func(t *testing.T) {
-			ctx := newCtx(t, []string{"tar.gz"})
-			p := filepath.Join(ctx.Config.Dist, "tool")
-			testlib.WriteDynamicELF(t, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
-			ctx.Artifacts.Add(&artifact.Artifact{
-				Type:   artifact.Binary,
-				Name:   "tool",
-				Path:   p,
-				Goos:   "linux",
-				Goarch: "amd64",
-				Target: "bun-linux-x64-modern",
-				Extra:  map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "bun"},
-			})
-			require.NoError(t, Pipe{}.Default(ctx))
-			require.NoError(t, Pipe{}.Run(ctx))
+		t.Run("bun modern and implicit-modern x64 targets are unsupported", func(t *testing.T) {
+			for _, target := range []string{
+				"bun-linux-x64",
+				"bun-linux-x64-musl",
+				"bun-linux-x64-modern",
+				"bun-linux-x64-musl-modern",
+			} {
+				t.Run(target, func(t *testing.T) {
+					ctx := newCtx(t, []string{"tar.gz"})
+					p := filepath.Join(ctx.Config.Dist, "tool")
+					testlib.WriteDynamicELF(t, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+					ctx.Artifacts.Add(&artifact.Artifact{
+						Type:   artifact.Binary,
+						Name:   "tool",
+						Path:   p,
+						Goos:   "linux",
+						Goarch: "amd64",
+						Target: target,
+						Extra:  map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "bun"},
+					})
+					require.NoError(t, Pipe{}.Default(ctx))
+					require.NoError(t, Pipe{}.Run(ctx))
 
-			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
-			require.Len(t, got, 1)
-			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "modern")
+					got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+					require.Len(t, got, 1)
+					require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "modern")
+				})
+			}
 		})
 
 		t.Run("UPX digest handoff and post-UPX modification fallback", func(t *testing.T) {

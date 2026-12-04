@@ -301,10 +301,10 @@ func validateTables(r io.ReaderAt, ef *elf.File, size uint64) bool {
 	}
 
 	for _, sec := range ef.Sections {
-		if sec.Type == elf.SHT_NULL || sec.Type == elf.SHT_NOBITS || sec.Size == 0 {
+		if sec.Type == elf.SHT_NULL || sec.Type == elf.SHT_NOBITS || sec.FileSize == 0 {
 			continue
 		}
-		if !inBounds(sec.Offset, sec.Size, size) {
+		if !inBounds(sec.Offset, sec.FileSize, size) {
 			return false
 		}
 	}

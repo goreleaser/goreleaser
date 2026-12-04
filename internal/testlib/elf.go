@@ -2,6 +2,7 @@ package testlib
 
 import (
 	"bytes"
+	"compress/zlib"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
@@ -13,22 +14,23 @@ import (
 
 // ELFOptions configures a synthetic Linux ELF fixture for tests.
 type ELFOptions struct {
-	GOARCH         string
-	Type           elf.Type // defaults to ET_EXEC
-	OSABI          elf.OSABI
-	Interpreter    string
-	NoNullInterp   bool
-	RawInterp      []byte
-	HasDynamic     bool
-	IncludeText    bool
-	OmitSections   bool
-	ExtraSections  []string
-	TrailerBytes   []byte
-	ZeroEntry      bool
-	OverrideClass  elf.Class
-	OverrideData   elf.Data
-	OverrideMach   elf.Machine
-	DuplicateInter bool
+	GOARCH              string
+	Type                elf.Type // defaults to ET_EXEC
+	OSABI               elf.OSABI
+	Interpreter         string
+	NoNullInterp        bool
+	RawInterp           []byte
+	HasDynamic          bool
+	IncludeText         bool
+	OmitSections        bool
+	ExtraSections       []string
+	CompressedDebugSize uint64
+	TrailerBytes        []byte
+	ZeroEntry           bool
+	OverrideClass       elf.Class
+	OverrideData        elf.Data
+	OverrideMach        elf.Machine
+	DuplicateInter      bool
 }
 
 // WriteStaticELF writes a valid minimal static Linux ELF executable for the
@@ -221,8 +223,10 @@ func WriteELF(tb testing.TB, path string, opts ELFOptions) {
 	var shstrOff uint64
 	var shoff uint64
 	var shstrndx uint16
+	var compDebugOff uint64
+	var compDebugBytes []byte
 
-	includeSecs := !opts.OmitSections && (opts.IncludeText || len(opts.ExtraSections) > 0)
+	includeSecs := !opts.OmitSections && (opts.IncludeText || len(opts.ExtraSections) > 0 || opts.CompressedDebugSize > 0)
 	if includeSecs {
 		secs = append(secs, secSpec{}) // SHT_NULL
 		if opts.IncludeText {
@@ -250,6 +254,43 @@ func WriteELF(tb testing.TB, path string, opts ELFOptions) {
 				addr:    textVaddr,
 				off:     textOff,
 				size:    uint64(len(textBytes)),
+			})
+		}
+		if opts.CompressedDebugSize > 0 {
+			var cbuf bytes.Buffer
+			if is64 {
+				if err := binary.Write(&cbuf, bo, elf.Chdr64{
+					Type:      uint32(elf.COMPRESS_ZLIB),
+					Size:      opts.CompressedDebugSize,
+					Addralign: 1,
+				}); err != nil {
+					tb.Fatal(err)
+				}
+			} else {
+				if err := binary.Write(&cbuf, bo, elf.Chdr32{
+					Type:      uint32(elf.COMPRESS_ZLIB),
+					Size:      uint32(opts.CompressedDebugSize),
+					Addralign: 1,
+				}); err != nil {
+					tb.Fatal(err)
+				}
+			}
+			zw := zlib.NewWriter(&cbuf)
+			if _, err := zw.Write(bytes.Repeat([]byte{0x42}, int(opts.CompressedDebugSize))); err != nil {
+				tb.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				tb.Fatal(err)
+			}
+			compDebugBytes = cbuf.Bytes()
+			compDebugOff = curOff
+			curOff += uint64(len(compDebugBytes))
+			secs = append(secs, secSpec{
+				nameOff: addStr(".debug_info"),
+				stype:   elf.SHT_PROGBITS,
+				flags:   elf.SHF_COMPRESSED,
+				off:     compDebugOff,
+				size:    uint64(len(compDebugBytes)),
 			})
 		}
 		shstrNameOff := addStr(".shstrtab")
@@ -391,6 +432,10 @@ func WriteELF(tb testing.TB, path string, opts ELFOptions) {
 		buf.Write(dynBytes)
 	}
 	if includeSecs {
+		if len(compDebugBytes) > 0 {
+			padTo(compDebugOff)
+			buf.Write(compDebugBytes)
+		}
 		padTo(shstrOff)
 		buf.Write(shstrtab.Bytes())
 		padTo(shoff)

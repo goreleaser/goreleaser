@@ -566,6 +566,9 @@ func resolveNonGoLinuxTarget(builder string, a *artifact.Artifact) (artifact.GoT
 		if hasTargetToken(a.Target, "modern") {
 			return artifact.GoTarget{}, "", fmt.Sprintf("bun target %q requires modern CPU features that are not supported", a.Target)
 		}
+		if a.Goarch == "amd64" && !hasTargetToken(a.Target, "baseline") {
+			return artifact.GoTarget{}, "", fmt.Sprintf("bun target %q defaults to modern CPU features; use a baseline target for Packslip", a.Target)
+		}
 		var expectedLibc string
 		if hasTargetToken(a.Target, "musl") {
 			expectedLibc = "musl"
