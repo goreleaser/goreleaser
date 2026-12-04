@@ -310,6 +310,54 @@ type UniversalBinaryOutput struct {
 	Slices []UniversalSlice
 }
 
+// LinuxLinkage describes the verified native loader linkage of a Linux
+// executable for internal Packslip metadata.
+type LinuxLinkage uint8
+
+const (
+	LinuxLinkageUnknown LinuxLinkage = iota
+	LinuxLinkageStatic
+	LinuxLinkageDynamicGNU
+	LinuxLinkageDynamicMusl
+	LinuxLinkageDynamicUnsupported
+)
+
+func (l LinuxLinkage) String() string {
+	switch l {
+	case LinuxLinkageStatic:
+		return "static"
+	case LinuxLinkageDynamicGNU:
+		return "gnu"
+	case LinuxLinkageDynamicMusl:
+		return "musl"
+	case LinuxLinkageDynamicUnsupported:
+		return "unsupported"
+	default:
+		return "unknown"
+	}
+}
+
+// LinuxRuntime records verified native ELF runtime evidence for one Linux
+// executable.
+type LinuxRuntime struct {
+	Executable  bool
+	GOARCH      string
+	Linkage     LinuxLinkage
+	Interpreter string
+	ARMFloatABI string
+}
+
+// LinuxExecutable holds producer-recorded and UPX-handoff Linux runtime
+// evidence for an executable artifact. It stays internal to the process and
+// is excluded from artifacts.json.
+type LinuxExecutable struct {
+	Producer       LinuxRuntime
+	PackedSHA256   string
+	PackedRuntime  LinuxRuntime
+	HasPackedProof bool
+	OpaquePacked   bool
+}
+
 // ArchiveMember records producer-recorded metadata for one executable inside an
 // archive or raw binary output.
 type ArchiveMember struct {
@@ -318,6 +366,8 @@ type ArchiveMember struct {
 	GOOS            string
 	Target          GoTarget
 	UniversalSlices []UniversalSlice
+	LinuxRuntime    LinuxRuntime
+	ExpectedLibc    string
 }
 
 // ArchiveOutput holds producer-recorded metadata for an archive or raw binary
@@ -373,6 +423,7 @@ type Artifact struct {
 	TypeS           string                 `json:"type,omitempty"`
 	Extra           Extras                 `json:"extra,omitempty"`
 	GoBuild         *GoBuildOutput         `json:"-"`
+	LinuxExecutable *LinuxExecutable       `json:"-"`
 	UniversalOutput *UniversalBinaryOutput `json:"-"`
 	ArchiveOutput   *ArchiveOutput         `json:"-"`
 }

@@ -186,6 +186,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 
+	base.RecordLinuxExecutable(a)
 	ctx.Artifacts.Add(a)
 	return nil
 }

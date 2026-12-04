@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
 	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/archive"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/universalbinary"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/upx"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/build"
@@ -1386,4 +1388,535 @@ func TestBuildStatementFromRealLayer4Formats(t *testing.T) {
 		require.Equal(t, "raw", byName[barePrefix].Format)
 		require.Equal(t, []upstream.Bin{{Path: barePrefix, Name: "tool-a"}}, byName[barePrefix].Bin)
 	}
+}
+
+func testStatementMetadata() StatementMetadata {
+	return StatementMetadata{
+		Project:      "github.com/acme/tools",
+		Version:      "1.2.3",
+		SourceRemote: "https://github.com/acme/tools.git",
+		SourceCommit: "0123456789abcdef0123456789abcdef01234567",
+		SourceTag:    "v1.2.3",
+		Now:          func() time.Time { return time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC) },
+	}
+}
+
+func marshalArtifactMap(t *testing.T, stmt upstream.Statement) map[string]map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(stmt)
+	require.NoError(t, err)
+	var doc struct {
+		Predicate struct {
+			Artifacts []map[string]any `json:"artifacts"`
+		} `json:"predicate"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	out := make(map[string]map[string]any, len(doc.Predicate.Artifacts))
+	for _, a := range doc.Predicate.Artifacts {
+		out[a["name"].(string)] = a
+	}
+	return out
+}
+
+func TestLinuxLinkageEmissionAndJSON(t *testing.T) {
+	dir := t.TempDir()
+	candidates := []StatementCandidate{
+		{
+			Artifact: &artifact.Artifact{
+				Type: artifact.UploadableArchive,
+				Name: "tool_1.2.3_linux_amd64_static.tar.gz",
+				Path: writeTempFile(t, dir, "tool_1.2.3_linux_amd64_static.tar.gz", []byte("static")),
+				Extra: map[string]any{
+					artifact.ExtraFormat: "tar.gz",
+				},
+				ArchiveOutput: &artifact.ArchiveOutput{
+					Members: []artifact.ArchiveMember{{
+						EntryName: "tool",
+						GOOS:      "linux",
+						Target:    artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"},
+						LinuxRuntime: artifact.LinuxRuntime{
+							Executable: true,
+							GOARCH:     "amd64",
+							Linkage:    artifact.LinuxLinkageStatic,
+						},
+					}},
+				},
+			},
+			UploadName:  "tool_1.2.3_linux_amd64_static.tar.gz",
+			DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/tool_1.2.3_linux_amd64_static.tar.gz",
+		},
+		{
+			Artifact: &artifact.Artifact{
+				Type: artifact.UploadableArchive,
+				Name: "tool_1.2.3_linux_amd64_gnu.tar.gz",
+				Path: writeTempFile(t, dir, "tool_1.2.3_linux_amd64_gnu.tar.gz", []byte("gnu")),
+				Extra: map[string]any{
+					artifact.ExtraFormat: "tar.gz",
+				},
+				ArchiveOutput: &artifact.ArchiveOutput{
+					Members: []artifact.ArchiveMember{{
+						EntryName: "tool",
+						GOOS:      "linux",
+						Target:    artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"},
+						LinuxRuntime: artifact.LinuxRuntime{
+							Executable:  true,
+							GOARCH:      "amd64",
+							Linkage:     artifact.LinuxLinkageDynamicGNU,
+							Interpreter: "/lib64/ld-linux-x86-64.so.2",
+						},
+					}},
+				},
+			},
+			UploadName:  "tool_1.2.3_linux_amd64_gnu.tar.gz",
+			DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/tool_1.2.3_linux_amd64_gnu.tar.gz",
+		},
+		{
+			Artifact: &artifact.Artifact{
+				Type: artifact.UploadableBinary,
+				Name: "tool_1.2.3_linux_amd64_musl",
+				Path: writeTempFile(t, dir, "tool_1.2.3_linux_amd64_musl", []byte("musl")),
+				Extra: map[string]any{
+					artifact.ExtraFormat: "binary",
+				},
+				ArchiveOutput: &artifact.ArchiveOutput{
+					Members: []artifact.ArchiveMember{{
+						RawBasename: "tool",
+						GOOS:        "linux",
+						Target:      artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"},
+						LinuxRuntime: artifact.LinuxRuntime{
+							Executable:  true,
+							GOARCH:      "amd64",
+							Linkage:     artifact.LinuxLinkageDynamicMusl,
+							Interpreter: "/lib/ld-musl-x86_64.so.1",
+						},
+					}},
+				},
+			},
+			UploadName:  "tool_1.2.3_linux_amd64_musl",
+			DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/tool_1.2.3_linux_amd64_musl",
+		},
+		{
+			Artifact: &artifact.Artifact{
+				Type: artifact.UploadableArchive,
+				Name: "tool_1.2.3_linux_arm64_opaque.zip",
+				Path: writeTempFile(t, dir, "tool_1.2.3_linux_arm64_opaque.zip", []byte("opaque")),
+				Extra: map[string]any{
+					artifact.ExtraFormat: "zip",
+				},
+				ArchiveOutput: &artifact.ArchiveOutput{
+					Members: []artifact.ArchiveMember{{
+						EntryName: "tool",
+						GOOS:      "linux",
+						Target:    artifact.GoTarget{GOARCH: "arm64", GOARM64: "v8.0"},
+						LinuxRuntime: artifact.LinuxRuntime{
+							Linkage: artifact.LinuxLinkageUnknown,
+						},
+					}},
+				},
+			},
+			UploadName:  "tool_1.2.3_linux_arm64_opaque.zip",
+			DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/tool_1.2.3_linux_arm64_opaque.zip",
+		},
+	}
+
+	prepared, err := PrepareStatement(candidates)
+	require.NoError(t, err)
+	stmt, err := BuildStatement(testStatementMetadata(), prepared, fixtureIdentity())
+	require.NoError(t, err)
+	validateAgainstReleaseSchema(t, stmt)
+
+	// Coexistence: static, gnu, and musl linux/amd64 all succeeded in the same statement.
+	rawMap := marshalArtifactMap(t, stmt)
+
+	staticJSON := rawMap["tool_1.2.3_linux_amd64_static.tar.gz"]
+	_, hasLibc := staticJSON["libc"]
+	require.False(t, hasLibc, "static artifact must omit libc")
+	reqObj, ok := staticJSON["requires"].(map[string]any)
+	require.True(t, ok, "static artifact must emit requires")
+	libs, ok := reqObj["libs"].([]any)
+	require.True(t, ok, "static artifact must emit requires.libs array")
+	require.Empty(t, libs)
+
+	gnuJSON := rawMap["tool_1.2.3_linux_amd64_gnu.tar.gz"]
+	require.Equal(t, "gnu", gnuJSON["libc"])
+	_, hasReq := gnuJSON["requires"]
+	require.False(t, hasReq, "gnu artifact must omit requires")
+
+	muslJSON := rawMap["tool_1.2.3_linux_amd64_musl"]
+	require.Equal(t, "musl", muslJSON["libc"])
+	_, hasReq = muslJSON["requires"]
+	require.False(t, hasReq, "musl artifact must omit requires")
+
+	opaqueJSON := rawMap["tool_1.2.3_linux_arm64_opaque.zip"]
+	_, hasLibc = opaqueJSON["libc"]
+	_, hasReq = opaqueJSON["requires"]
+	require.False(t, hasLibc, "opaque artifact must omit libc")
+	require.False(t, hasReq, "opaque artifact must omit requires")
+}
+
+func TestLinuxConflictingMembersRejectedInBothOrders(t *testing.T) {
+	staticRT := artifact.LinuxRuntime{Executable: true, GOARCH: "amd64", Linkage: artifact.LinuxLinkageStatic}
+	gnuRT := artifact.LinuxRuntime{Executable: true, GOARCH: "amd64", Linkage: artifact.LinuxLinkageDynamicGNU, Interpreter: "/lib64/ld-linux-x86-64.so.2"}
+	muslRT := artifact.LinuxRuntime{Executable: true, GOARCH: "amd64", Linkage: artifact.LinuxLinkageDynamicMusl, Interpreter: "/lib/ld-musl-x86_64.so.1"}
+	unknownRT := artifact.LinuxRuntime{Linkage: artifact.LinuxLinkageUnknown}
+
+	pairs := []struct {
+		name string
+		a, b artifact.LinuxRuntime
+	}{
+		{"static_vs_gnu", staticRT, gnuRT},
+		{"static_vs_musl", staticRT, muslRT},
+		{"gnu_vs_musl", gnuRT, muslRT},
+		{"unknown_vs_static", unknownRT, staticRT},
+		{"unknown_vs_gnu", unknownRT, gnuRT},
+		{"unknown_vs_musl", unknownRT, muslRT},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range pairs {
+		for _, reversed := range []bool{false, true} {
+			first, second := tc.a, tc.b
+			suffix := "forward"
+			if reversed {
+				first, second = tc.b, tc.a
+				suffix = "reversed"
+			}
+			t.Run(tc.name+"_"+suffix, func(t *testing.T) {
+				cand := StatementCandidate{
+					Artifact: &artifact.Artifact{
+						Type:  artifact.UploadableArchive,
+						Name:  "mixed.tar.gz",
+						Path:  writeTempFile(t, dir, tc.name+"_"+suffix+".tar.gz", []byte("mixed")),
+						Extra: map[string]any{artifact.ExtraFormat: "tar.gz"},
+						ArchiveOutput: &artifact.ArchiveOutput{
+							Members: []artifact.ArchiveMember{
+								{EntryName: "a", GOOS: "linux", Target: artifact.GoTarget{GOARCH: "amd64"}, LinuxRuntime: first},
+								{EntryName: "b", GOOS: "linux", Target: artifact.GoTarget{GOARCH: "amd64"}, LinuxRuntime: second},
+							},
+						},
+					},
+					UploadName:  "mixed.tar.gz",
+					DownloadURL: "https://example.com/mixed.tar.gz",
+				}
+				_, err := PrepareStatement([]StatementCandidate{cand})
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "conflicting runtime requirements")
+			})
+		}
+	}
+}
+
+func TestLinuxValidationRejections(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name      string
+		member    artifact.ArchiveMember
+		wantError string
+	}{
+		{
+			name: "ELF GOARCH mismatch",
+			member: artifact.ArchiveMember{
+				EntryName: "tool",
+				GOOS:      "linux",
+				Target:    artifact.GoTarget{GOARCH: "amd64"},
+				LinuxRuntime: artifact.LinuxRuntime{
+					Executable: true,
+					GOARCH:     "arm64",
+					Linkage:    artifact.LinuxLinkageStatic,
+				},
+			},
+			wantError: "ELF architecture",
+		},
+		{
+			name: "unsupported dynamic loader",
+			member: artifact.ArchiveMember{
+				EntryName: "tool",
+				GOOS:      "linux",
+				Target:    artifact.GoTarget{GOARCH: "amd64"},
+				LinuxRuntime: artifact.LinuxRuntime{
+					Executable:  true,
+					GOARCH:      "amd64",
+					Linkage:     artifact.LinuxLinkageDynamicUnsupported,
+					Interpreter: "/lib/ld-uClibc.so.0",
+				},
+			},
+			wantError: "unsupported Linux dynamic loader",
+		},
+		{
+			name: "ARM hardfloat target with softfloat loader",
+			member: artifact.ArchiveMember{
+				EntryName: "tool",
+				GOOS:      "linux",
+				Target:    artifact.GoTarget{GOARCH: "arm", GOARM: "7", FloatABI: "hardfloat"},
+				LinuxRuntime: artifact.LinuxRuntime{
+					Executable:  true,
+					GOARCH:      "arm",
+					Linkage:     artifact.LinuxLinkageDynamicGNU,
+					Interpreter: "/lib/ld-linux.so.3",
+					ARMFloatABI: "softfloat",
+				},
+			},
+			wantError: "ARM float ABI",
+		},
+		{
+			name: "ARM softfloat target with hardfloat loader",
+			member: artifact.ArchiveMember{
+				EntryName: "tool",
+				GOOS:      "linux",
+				Target:    artifact.GoTarget{GOARCH: "arm", GOARM: "7", FloatABI: "softfloat"},
+				LinuxRuntime: artifact.LinuxRuntime{
+					Executable:  true,
+					GOARCH:      "arm",
+					Linkage:     artifact.LinuxLinkageDynamicGNU,
+					Interpreter: "/lib/ld-linux-armhf.so.3",
+					ARMFloatABI: "hardfloat",
+				},
+			},
+			wantError: "ARM float ABI",
+		},
+		{
+			name: "expected gnu libc conflicts with musl ELF",
+			member: artifact.ArchiveMember{
+				EntryName:    "tool",
+				GOOS:         "linux",
+				Target:       artifact.GoTarget{GOARCH: "amd64"},
+				ExpectedLibc: "gnu",
+				LinuxRuntime: artifact.LinuxRuntime{
+					Executable:  true,
+					GOARCH:      "amd64",
+					Linkage:     artifact.LinuxLinkageDynamicMusl,
+					Interpreter: "/lib/ld-musl-x86_64.so.1",
+				},
+			},
+			wantError: "conflicts with target libc",
+		},
+		{
+			name: "expected musl libc conflicts with gnu ELF",
+			member: artifact.ArchiveMember{
+				EntryName:    "tool",
+				GOOS:         "linux",
+				Target:       artifact.GoTarget{GOARCH: "amd64"},
+				ExpectedLibc: "musl",
+				LinuxRuntime: artifact.LinuxRuntime{
+					Executable:  true,
+					GOARCH:      "amd64",
+					Linkage:     artifact.LinuxLinkageDynamicGNU,
+					Interpreter: "/lib64/ld-linux-x86-64.so.2",
+				},
+			},
+			wantError: "conflicts with target libc",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cand := StatementCandidate{
+				Artifact: &artifact.Artifact{
+					Type:          artifact.UploadableArchive,
+					Name:          "tool.tar.gz",
+					Path:          writeTempFile(t, dir, tc.name+".tar.gz", []byte("x")),
+					Extra:         map[string]any{artifact.ExtraFormat: "tar.gz"},
+					ArchiveOutput: &artifact.ArchiveOutput{Members: []artifact.ArchiveMember{tc.member}},
+				},
+				UploadName:  "tool.tar.gz",
+				DownloadURL: "https://example.com/tool.tar.gz",
+			}
+			_, err := PrepareStatement([]StatementCandidate{cand})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.wantError)
+		})
+	}
+}
+
+func TestLinuxSelectorDuplicateIncludesLibc(t *testing.T) {
+	dir := t.TempDir()
+	gnuRT := artifact.LinuxRuntime{Executable: true, GOARCH: "amd64", Linkage: artifact.LinuxLinkageDynamicGNU, Interpreter: "/lib64/ld-linux-x86-64.so.2"}
+	c1 := StatementCandidate{
+		Artifact: &artifact.Artifact{
+			Type:  artifact.UploadableArchive,
+			Name:  "a.tar.gz",
+			Path:  writeTempFile(t, dir, "a.tar.gz", []byte("a")),
+			Extra: map[string]any{artifact.ExtraFormat: "tar.gz"},
+			ArchiveOutput: &artifact.ArchiveOutput{
+				Members: []artifact.ArchiveMember{{EntryName: "tool", GOOS: "linux", Target: artifact.GoTarget{GOARCH: "amd64"}, LinuxRuntime: gnuRT}},
+			},
+		},
+		UploadName:  "a.tar.gz",
+		DownloadURL: "https://example.com/a.tar.gz",
+	}
+	c2 := StatementCandidate{
+		Artifact: &artifact.Artifact{
+			Type:  artifact.UploadableArchive,
+			Name:  "b.tar.gz",
+			Path:  writeTempFile(t, dir, "b.tar.gz", []byte("b")),
+			Extra: map[string]any{artifact.ExtraFormat: "tar.gz"},
+			ArchiveOutput: &artifact.ArchiveOutput{
+				Members: []artifact.ArchiveMember{{EntryName: "tool", GOOS: "linux", Target: artifact.GoTarget{GOARCH: "amd64"}, LinuxRuntime: gnuRT}},
+			},
+		},
+		UploadName:  "b.tar.gz",
+		DownloadURL: "https://example.com/b.tar.gz",
+	}
+	_, err := PrepareStatement([]StatementCandidate{c1, c2})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "linux/x86_64/gnu")
+}
+
+func TestLinuxEndToEndUPXArchivePackslipAndExtraFiles(t *testing.T) {
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	folder := testlib.Mktmp(t)
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.MkdirAll(dist, 0o755))
+
+	// Create a fake UPX script that overwrites the binary with a UPX-marked ELF.
+	packedFixture := filepath.Join(t.TempDir(), "upx-packed")
+	testlib.WriteELF(t, packedFixture, testlib.ELFOptions{
+		GOARCH:       "amd64",
+		IncludeText:  true,
+		TrailerBytes: []byte("UPX!"),
+	})
+	upxScript := filepath.Join(t.TempDir(), "fake-upx")
+	if runtime.GOOS == "windows" {
+		upxScript += ".cmd"
+		require.NoError(t, os.WriteFile(upxScript, []byte("@echo off\r\nset \"LAST=\"\r\nfor %%A in (%*) do set \"LAST=%%~A\"\r\ncopy /Y \""+packedFixture+"\" \"%LAST%\" >nul\r\n"), 0o755))
+	} else {
+		require.NoError(t, os.WriteFile(upxScript, []byte("#!/bin/sh\nset -e\nfor last; do :; done\ncp \""+packedFixture+"\" \"$last\"\n"), 0o755))
+	}
+
+	// ExtraFile containing a GNU ELF must NOT taint a static binary's archive.
+	extraELF := filepath.Join(folder, "helper.elf")
+	testlib.WriteDynamicELF(t, extraELF, "amd64", "/lib64/ld-linux-x86-64.so.2")
+
+	staticBin := filepath.Join(dist, "tool_static", "tool")
+	gnuBin := filepath.Join(dist, "tool_gnu", "tool")
+	muslStaticBin := filepath.Join(dist, "tool_rust_musl", "tool")
+	for _, p := range []string{staticBin, gnuBin, muslStaticBin} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	}
+	testlib.WriteStaticELF(t, staticBin, "amd64")
+	testlib.WriteDynamicELF(t, gnuBin, "amd64", "/lib64/ld-linux-x86-64.so.2")
+	testlib.WriteStaticELF(t, muslStaticBin, "amd64")
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "tool",
+		Dist:        dist,
+		UPXs: []config.UPX{{
+			Enabled: "true",
+			Binary:  upxScript,
+			IDs:     []string{"gnu"},
+		}},
+		Archives: []config.Archive{
+			{
+				ID:           "static",
+				IDs:          []string{"static"},
+				Formats:      []string{"tar.gz"},
+				NameTemplate: "tool_static_{{ .Os }}_{{ .Arch }}",
+				Files: []config.File{{
+					Source: "helper.elf",
+				}},
+			},
+			{
+				ID:           "gnu",
+				IDs:          []string{"gnu"},
+				Formats:      []string{"tar.gz"},
+				NameTemplate: "tool_gnu_{{ .Os }}_{{ .Arch }}",
+			},
+			{
+				ID:           "rust-musl",
+				IDs:          []string{"rust-musl"},
+				Formats:      []string{"binary"},
+				NameTemplate: "tool_rust_musl_{{ .Os }}_{{ .Arch }}",
+			},
+		},
+	})
+
+	aStatic := &artifact.Artifact{
+		Type:    artifact.Binary,
+		Name:    "tool",
+		Path:    staticBin,
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+		Extra:   artifact.Extras{artifact.ExtraID: "static", artifact.ExtraBuilder: "go"},
+	}
+	base.RecordLinuxExecutable(aStatic)
+	ctx.Artifacts.Add(aStatic)
+
+	aGNU := &artifact.Artifact{
+		Type:    artifact.Binary,
+		Name:    "tool",
+		Path:    gnuBin,
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+		Extra:   artifact.Extras{artifact.ExtraID: "gnu", artifact.ExtraBuilder: "go"},
+	}
+	base.RecordLinuxExecutable(aGNU)
+	ctx.Artifacts.Add(aGNU)
+
+	aRustMuslStatic := &artifact.Artifact{
+		Type:   artifact.Binary,
+		Name:   "tool",
+		Path:   muslStaticBin,
+		Goos:   "linux",
+		Goarch: "amd64",
+		Target: "x86_64-unknown-linux-musl",
+		Extra:  artifact.Extras{artifact.ExtraID: "rust-musl", artifact.ExtraBuilder: "rust", "Abi": "musl"},
+	}
+	base.RecordLinuxExecutable(aRustMuslStatic)
+	ctx.Artifacts.Add(aRustMuslStatic)
+
+	require.NoError(t, upx.Pipe{}.Run(ctx))
+	require.NoError(t, archive.Pipe{}.Default(ctx))
+	require.NoError(t, archive.Pipe{}.Run(ctx))
+
+	// Ensure internal Linux metadata never leaks into artifacts.json.
+	artifactsJSON, err := json.Marshal(ctx.Artifacts.List())
+	require.NoError(t, err)
+	for _, forbidden := range []string{"LinuxExecutable", "LinuxRuntime", "ExpectedLibc", "PackedSHA256", "PackedRuntime", "OpaquePacked"} {
+		require.NotContains(t, string(artifactsJSON), forbidden)
+	}
+
+	var candidates []StatementCandidate
+	for _, out := range ctx.Artifacts.Filter(artifact.Or(
+		artifact.ByType(artifact.UploadableArchive),
+		artifact.ByType(artifact.UploadableBinary),
+	)).List() {
+		candidates = append(candidates, StatementCandidate{
+			Artifact:    out,
+			UploadName:  out.Name,
+			DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/" + out.Name,
+		})
+	}
+	require.Len(t, candidates, 3)
+
+	prepared, err := PrepareStatement(candidates)
+	require.NoError(t, err)
+	stmt, err := BuildStatement(testStatementMetadata(), prepared, fixtureIdentity())
+	require.NoError(t, err)
+	t.Chdir(origWD)
+	validateAgainstReleaseSchema(t, stmt)
+
+	rawMap := marshalArtifactMap(t, stmt)
+
+	// Static Go archive (with GNU ExtraFile ignored) emits requires.libs: [] and no libc.
+	staticObj := rawMap["tool_static_linux_amd64.tar.gz"]
+	_, hasLibc := staticObj["libc"]
+	require.False(t, hasLibc)
+	require.Equal(t, []any{}, staticObj["requires"].(map[string]any)["libs"])
+
+	// UPX-packed GNU Go archive still emits libc: "gnu" via SHA-256 handoff.
+	gnuObj := rawMap["tool_gnu_linux_amd64.tar.gz"]
+	require.Equal(t, "gnu", gnuObj["libc"])
+	_, hasReq := gnuObj["requires"]
+	require.False(t, hasReq)
+
+	// Static Rust x86_64-unknown-linux-musl binary emits requires.libs: [] and no libc.
+	rustObj := rawMap["tool_rust_musl_linux_amd64"]
+	_, hasLibc = rustObj["libc"]
+	require.False(t, hasLibc)
+	require.Equal(t, []any{}, rustObj["requires"].(map[string]any)["libs"])
 }

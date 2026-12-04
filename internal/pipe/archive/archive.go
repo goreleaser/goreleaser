@@ -17,6 +17,7 @@ import (
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/archivefiles"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
 	"github.com/goreleaser/goreleaser/v2/internal/deprecate"
 	"github.com/goreleaser/goreleaser/v2/internal/ids"
 	"github.com/goreleaser/goreleaser/v2/internal/semerrgroup"
@@ -457,27 +458,152 @@ func archiveMemberFromExecutable(a *artifact.Artifact, entryName, rawBasename st
 		}, ""
 	case artifact.Binary:
 		builder := artifact.ExtraOr(*a, artifact.ExtraBuilder, "")
-		if builder != "go" {
-			if builder == "" {
-				return artifact.ArchiveMember{}, "executable was not built by the Go builder"
+		switch builder {
+		case "go":
+			if a.GoBuild == nil {
+				return artifact.ArchiveMember{}, "Go builder output kind was not recorded"
 			}
+			if a.GoBuild.OutputKind != artifact.GoOutputExecutable {
+				return artifact.ArchiveMember{}, fmt.Sprintf("Go buildmode %q does not produce an executable", a.GoBuild.Buildmode)
+			}
+			member := artifact.ArchiveMember{
+				EntryName:   entryName,
+				RawBasename: rawBasename,
+				GOOS:        a.Goos,
+				Target:      artifact.GoTargetFrom(a),
+			}
+			if a.Goos == "linux" {
+				member.LinuxRuntime = resolveLinuxRuntime(a)
+			}
+			return member, ""
+		case "node", "rust", "zig", "bun", "deno":
+			if a.Goos != "linux" {
+				return artifact.ArchiveMember{}, fmt.Sprintf("builder %q is not supported for GOOS %q", builder, a.Goos)
+			}
+			target, expectedLibc, reason := resolveNonGoLinuxTarget(builder, a)
+			if reason != "" {
+				return artifact.ArchiveMember{}, reason
+			}
+			rt := resolveLinuxRuntime(a)
+			if !rt.Executable {
+				return artifact.ArchiveMember{}, fmt.Sprintf("builder %q Linux output %q does not have verified ELF executable proof", builder, a.Name)
+			}
+			return artifact.ArchiveMember{
+				EntryName:    entryName,
+				RawBasename:  rawBasename,
+				GOOS:         a.Goos,
+				Target:       target,
+				LinuxRuntime: rt,
+				ExpectedLibc: expectedLibc,
+			}, ""
+		case "":
+			return artifact.ArchiveMember{}, "executable was not built by a supported builder"
+		default:
 			return artifact.ArchiveMember{}, fmt.Sprintf("builder %q is not supported", builder)
 		}
-		if a.GoBuild == nil {
-			return artifact.ArchiveMember{}, "Go builder output kind was not recorded"
-		}
-		if a.GoBuild.OutputKind != artifact.GoOutputExecutable {
-			return artifact.ArchiveMember{}, fmt.Sprintf("Go buildmode %q does not produce an executable", a.GoBuild.Buildmode)
-		}
-		return artifact.ArchiveMember{
-			EntryName:   entryName,
-			RawBasename: rawBasename,
-			GOOS:        a.Goos,
-			Target:      artifact.GoTargetFrom(a),
-		}, ""
 	default:
 		return artifact.ArchiveMember{}, fmt.Sprintf("artifact type %s is not supported", a.Type)
 	}
+}
+
+func resolveLinuxRuntime(a *artifact.Artifact) artifact.LinuxRuntime {
+	if le := a.LinuxExecutable; le != nil {
+		if le.OpaquePacked {
+			return artifact.LinuxRuntime{}
+		}
+		if le.HasPackedProof && le.PackedSHA256 != "" {
+			if digest, err := base.FileSHA256(a.Path); err == nil && digest == le.PackedSHA256 {
+				return le.PackedRuntime
+			}
+		}
+	}
+	return base.InspectLinuxRuntime(a.Path)
+}
+
+func resolveNonGoLinuxTarget(builder string, a *artifact.Artifact) (artifact.GoTarget, string, string) {
+	linuxArch := path.Join("linux", a.Goarch)
+	switch builder {
+	case "node":
+		if a.Goarch != "amd64" && a.Goarch != "arm64" {
+			return artifact.GoTarget{}, "", fmt.Sprintf("builder %q does not support %s", builder, linuxArch)
+		}
+		return artifact.GoTarget{GOARCH: a.Goarch}, "", ""
+	case "rust":
+		rawAbi := artifact.ExtraOr(*a, "Abi", "")
+		baseAbi, _, _ := strings.Cut(rawAbi, ".")
+		switch a.Goarch {
+		case "amd64", "arm64":
+			return artifact.GoTarget{GOARCH: a.Goarch}, expectedLibcFromABI(baseAbi), ""
+		case "arm":
+			if a.Goarm != "5" && a.Goarm != "6" && a.Goarm != "7" {
+				return artifact.GoTarget{}, "", fmt.Sprintf("rust linux/arm requires supported GOARM (5, 6, or 7), got %q", a.Goarm)
+			}
+			floatABI, expectedLibc, ok := normalizeRustARMABI(baseAbi)
+			if !ok {
+				return artifact.GoTarget{}, "", fmt.Sprintf("rust linux/arm ABI %q is not supported", rawAbi)
+			}
+			if a.Goarm == "5" && floatABI == "hardfloat" {
+				return artifact.GoTarget{}, "", "rust linux/arm v5 hardfloat is not supported"
+			}
+			return artifact.GoTarget{
+				GOARCH:   "arm",
+				GOARM:    a.Goarm,
+				FloatABI: floatABI,
+			}, expectedLibc, ""
+		default:
+			return artifact.GoTarget{}, "", fmt.Sprintf("builder %q does not support %s", builder, linuxArch)
+		}
+	case "zig", "deno":
+		if a.Goarch != "amd64" && a.Goarch != "arm64" {
+			return artifact.GoTarget{}, "", fmt.Sprintf("builder %q does not support %s", builder, linuxArch)
+		}
+		baseAbi, _, _ := strings.Cut(artifact.ExtraOr(*a, "Abi", ""), ".")
+		return artifact.GoTarget{GOARCH: a.Goarch}, expectedLibcFromABI(baseAbi), ""
+	case "bun":
+		if a.Goarch != "amd64" && a.Goarch != "arm64" {
+			return artifact.GoTarget{}, "", fmt.Sprintf("builder %q does not support %s", builder, linuxArch)
+		}
+		if hasTargetToken(a.Target, "modern") {
+			return artifact.GoTarget{}, "", fmt.Sprintf("bun target %q requires modern CPU features that are not supported", a.Target)
+		}
+		var expectedLibc string
+		if hasTargetToken(a.Target, "musl") {
+			expectedLibc = "musl"
+		}
+		return artifact.GoTarget{GOARCH: a.Goarch}, expectedLibc, ""
+	default:
+		return artifact.GoTarget{}, "", fmt.Sprintf("builder %q is not supported", builder)
+	}
+}
+
+func normalizeRustARMABI(baseAbi string) (floatABI, expectedLibc string, ok bool) {
+	switch baseAbi {
+	case "gnueabi":
+		return "softfloat", "gnu", true
+	case "gnueabihf":
+		return "hardfloat", "gnu", true
+	case "musleabi":
+		return "softfloat", "musl", true
+	case "musleabihf":
+		return "hardfloat", "musl", true
+	default:
+		return "", "", false
+	}
+}
+
+func expectedLibcFromABI(baseAbi string) string {
+	switch baseAbi {
+	case "gnu":
+		return "gnu"
+	case "musl":
+		return "musl"
+	default:
+		return ""
+	}
+}
+
+func hasTargetToken(target, token string) bool {
+	return slices.Contains(strings.Split(target, "-"), token)
 }
 
 func buildArchiveOutput(members, execs []*artifact.Artifact, execEntryNames []string) *artifact.ArchiveOutput {

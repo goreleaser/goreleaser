@@ -181,3 +181,39 @@ func TestIsValid(t *testing.T) {
 		require.False(t, isValid("foo-bar"))
 	})
 }
+
+func TestBuildRecordsLinuxExecutable(t *testing.T) {
+	folder := testlib.Mktmp(t)
+	fixture := filepath.Join(t.TempDir(), "fixture")
+	testlib.WriteDynamicELF(t, fixture, "amd64", "/lib64/ld-linux-x86-64.so.2")
+
+	outPath := filepath.Join(folder, "dist", "proj_x86_64-unknown-linux-gnu", "proj")
+	fakeDeno := testlib.WriteFakeCopyScript(t, "fake-deno", fixture, outPath, "")
+
+	build, err := Default.WithDefaults(config.Build{
+		ID:      "default",
+		Tool:    fakeDeno,
+		Targets: []string{"x86_64-unknown-linux-gnu"},
+	})
+	require.NoError(t, err)
+
+	parsed, err := Default.Parse("x86_64-unknown-linux-gnu")
+	require.NoError(t, err)
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", ProjectName: "proj", Builds: []config.Build{build}})
+	require.NoError(t, Default.Build(ctx, build, api.Options{
+		Name:   "proj",
+		Path:   outPath,
+		Target: parsed,
+	}))
+
+	bins := ctx.Artifacts.List()
+	require.Len(t, bins, 1)
+	require.NotNil(t, bins[0].LinuxExecutable)
+	require.Equal(t, artifact.LinuxRuntime{
+		Executable:  true,
+		GOARCH:      "amd64",
+		Linkage:     artifact.LinuxLinkageDynamicGNU,
+		Interpreter: "/lib64/ld-linux-x86-64.so.2",
+	}, bins[0].LinuxExecutable.Producer)
+	require.True(t, artifact.ExtraOr(*bins[0], artifact.ExtranDynLink, false))
+}

@@ -248,3 +248,78 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, modTime.Equal(fi.ModTime()))
 }
+
+func TestBuildRecordsLinuxExecutable(t *testing.T) {
+	cases := []struct {
+		name    string
+		target  string
+		prepare func(tb testing.TB, path string)
+		want    artifact.LinuxRuntime
+		dynLink bool
+	}{
+		{
+			name:   "GNU ELF",
+			target: "x86_64-linux-gnu",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+			},
+			want: artifact.LinuxRuntime{
+				Executable:  true,
+				GOARCH:      "amd64",
+				Linkage:     artifact.LinuxLinkageDynamicGNU,
+				Interpreter: "/lib64/ld-linux-x86-64.so.2",
+			},
+			dynLink: true,
+		},
+		{
+			name:   "musl static ELF",
+			target: "x86_64-linux-musl",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				testlib.WriteStaticELF(tb, p, "amd64")
+			},
+			want: artifact.LinuxRuntime{
+				Executable: true,
+				GOARCH:     "amd64",
+				Linkage:    artifact.LinuxLinkageStatic,
+			},
+			dynLink: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := testlib.Mktmp(t)
+			fixture := filepath.Join(t.TempDir(), "fixture")
+			tc.prepare(t, fixture)
+
+			zigOut := filepath.Join(folder, "zig-out", tc.target, "bin", "proj")
+			outPath := filepath.Join(folder, "dist", "proj_"+tc.target, "proj")
+			require.NoError(t, os.MkdirAll(filepath.Dir(outPath), 0o755))
+			fakeZig := testlib.WriteFakeCopyScript(t, "fake-zig", fixture, zigOut, "")
+
+			build, err := Default.WithDefaults(config.Build{
+				ID:      "default",
+				Tool:    fakeZig,
+				Targets: []string{tc.target},
+			})
+			require.NoError(t, err)
+
+			parsed, err := Default.Parse(tc.target)
+			require.NoError(t, err)
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", ProjectName: "proj", Builds: []config.Build{build}})
+			require.NoError(t, Default.Build(ctx, build, api.Options{
+				Name:   "proj",
+				Path:   outPath,
+				Target: parsed,
+			}))
+
+			bins := ctx.Artifacts.List()
+			require.Len(t, bins, 1)
+			require.NotNil(t, bins[0].LinuxExecutable)
+			require.Equal(t, tc.want, bins[0].LinuxExecutable.Producer)
+			require.Equal(t, tc.dynLink, artifact.ExtraOr(*bins[0], artifact.ExtranDynLink, false))
+		})
+	}
+}

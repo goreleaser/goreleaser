@@ -2250,5 +2250,210 @@ func TestArchiveOutputMetadata(t *testing.T) {
 				})
 			}
 		})
+
+		t.Run("non-Go Linux builders record LinuxRuntime and ExpectedLibc", func(t *testing.T) {
+			cases := []struct {
+				name      string
+				builder   string
+				goarch    string
+				goarm     string
+				target    string
+				abi       string
+				prepare   func(tb testing.TB, p string)
+				wantLink  artifact.LinuxLinkage
+				wantLibc  string
+				wantFloat string
+				wantGOARM string
+			}{
+				{
+					name:    "rust gnu amd64",
+					builder: "rust",
+					goarch:  "amd64",
+					target:  "x86_64-unknown-linux-gnu.2.17",
+					abi:     "gnu",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+					},
+					wantLink: artifact.LinuxLinkageDynamicGNU,
+					wantLibc: "gnu",
+				},
+				{
+					name:    "rust armv7 gnueabihf",
+					builder: "rust",
+					goarch:  "arm",
+					goarm:   "7",
+					target:  "armv7-unknown-linux-gnueabihf",
+					abi:     "gnueabihf",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "arm", "/lib/ld-linux-armhf.so.3")
+					},
+					wantLink:  artifact.LinuxLinkageDynamicGNU,
+					wantLibc:  "gnu",
+					wantFloat: "hardfloat",
+					wantGOARM: "7",
+				},
+				{
+					name:    "rust armv7 gnueabi",
+					builder: "rust",
+					goarch:  "arm",
+					goarm:   "7",
+					target:  "armv7-unknown-linux-gnueabi",
+					abi:     "gnueabi",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "arm", "/lib/ld-linux.so.3")
+					},
+					wantLink:  artifact.LinuxLinkageDynamicGNU,
+					wantLibc:  "gnu",
+					wantFloat: "softfloat",
+					wantGOARM: "7",
+				},
+				{
+					name:     "zig musl static",
+					builder:  "zig",
+					goarch:   "amd64",
+					target:   "x86_64-linux-musl",
+					abi:      "musl",
+					prepare:  func(tb testing.TB, p string) { tb.Helper(); testlib.WriteStaticELF(tb, p, "amd64") },
+					wantLink: artifact.LinuxLinkageStatic,
+					wantLibc: "musl",
+				},
+				{
+					name:    "bun musl dynamic",
+					builder: "bun",
+					goarch:  "arm64",
+					target:  "bun-linux-arm64-musl",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "arm64", "/lib/ld-musl-aarch64.so.1")
+					},
+					wantLink: artifact.LinuxLinkageDynamicMusl,
+					wantLibc: "musl",
+				},
+				{
+					name:    "deno gnu",
+					builder: "deno",
+					goarch:  "amd64",
+					target:  "x86_64-unknown-linux-gnu",
+					abi:     "gnu",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+					},
+					wantLink: artifact.LinuxLinkageDynamicGNU,
+					wantLibc: "gnu",
+				},
+				{
+					name:    "node gnu",
+					builder: "node",
+					goarch:  "amd64",
+					target:  "linux-x64",
+					prepare: func(tb testing.TB, p string) {
+						tb.Helper()
+						testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+					},
+					wantLink: artifact.LinuxLinkageDynamicGNU,
+				},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx := newCtx(t, []string{"tar.gz"})
+					p := filepath.Join(ctx.Config.Dist, "tool")
+					tc.prepare(t, p)
+					extra := map[string]any{
+						artifact.ExtraID:      "default",
+						artifact.ExtraBuilder: tc.builder,
+					}
+					if tc.abi != "" {
+						extra["Abi"] = tc.abi
+					}
+					ctx.Artifacts.Add(&artifact.Artifact{
+						Type:   artifact.Binary,
+						Name:   "tool",
+						Path:   p,
+						Goos:   "linux",
+						Goarch: tc.goarch,
+						Goarm:  tc.goarm,
+						Target: tc.target,
+						Extra:  extra,
+					})
+					require.NoError(t, Pipe{}.Default(ctx))
+					require.NoError(t, Pipe{}.Run(ctx))
+
+					got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+					require.Len(t, got, 1)
+					require.NotNil(t, got[0].ArchiveOutput)
+					require.Empty(t, got[0].ArchiveOutput.UnsupportedReason)
+					require.Len(t, got[0].ArchiveOutput.Members, 1)
+					m := got[0].ArchiveOutput.Members[0]
+					require.Equal(t, tc.wantLink, m.LinuxRuntime.Linkage)
+					require.Equal(t, tc.wantLibc, m.ExpectedLibc)
+					require.Equal(t, tc.wantFloat, m.Target.FloatABI)
+					require.Equal(t, tc.wantGOARM, m.Target.GOARM)
+				})
+			}
+		})
+
+		t.Run("bun -modern target is unsupported", func(t *testing.T) {
+			ctx := newCtx(t, []string{"tar.gz"})
+			p := filepath.Join(ctx.Config.Dist, "tool")
+			testlib.WriteDynamicELF(t, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type:   artifact.Binary,
+				Name:   "tool",
+				Path:   p,
+				Goos:   "linux",
+				Goarch: "amd64",
+				Target: "bun-linux-x64-modern",
+				Extra:  map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "bun"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, got, 1)
+			require.Contains(t, got[0].ArchiveOutput.UnsupportedReason, "modern")
+		})
+
+		t.Run("UPX digest handoff and post-UPX modification fallback", func(t *testing.T) {
+			ctx := newCtx(t, []string{"tar.gz"})
+			p := filepath.Join(ctx.Config.Dist, "tool")
+			testlib.WriteELF(t, p, testlib.ELFOptions{
+				GOARCH:       "amd64",
+				IncludeText:  true,
+				TrailerBytes: []byte("UPX!"),
+			})
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type:    artifact.Binary,
+				Name:    "tool",
+				Path:    p,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+				LinuxExecutable: &artifact.LinuxExecutable{
+					HasPackedProof: true,
+					PackedSHA256:   "0000000000000000000000000000000000000000000000000000000000000000",
+					PackedRuntime: artifact.LinuxRuntime{
+						Executable:  true,
+						GOARCH:      "amd64",
+						Linkage:     artifact.LinuxLinkageDynamicGNU,
+						Interpreter: "/lib64/ld-linux-x86-64.so.2",
+					},
+				},
+				Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraBuilder: "go"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			got := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, got, 1)
+			require.Len(t, got[0].ArchiveOutput.Members, 1)
+			// Mismatched digest falls back to inspecting UPX-packed bytes -> Unknown.
+			require.Equal(t, artifact.LinuxLinkageUnknown, got[0].ArchiveOutput.Members[0].LinuxRuntime.Linkage)
+		})
 	})
 }
