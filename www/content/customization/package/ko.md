@@ -99,8 +99,10 @@ kos:
       - linux/arm64
 
     # Tag to build and push.
-    # Empty tags are ignored, but at least one tag must be non-empty
-    # {{< g_inline_version "v2.21-unreleased" >}}.
+    # Empty tags are ignored, but at least one tag must be non-empty when
+    # publishing {{< g_inline_version "v2.21-unreleased" >}}.
+    # Snapshots do not need any tag, as the image is loaded into the local
+    # daemon tagged with its digest.
     #
     # Default: 'latest'.
     # Templates: allowed.

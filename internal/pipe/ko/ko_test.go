@@ -758,6 +758,38 @@ func TestSnapshot(t *testing.T) {
 	require.Equal(t, manifests[0].Name, manifests[0].Path)
 	require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
 	require.Equal(t, "default", manifests[0].Extra[artifact.ExtraID])
+
+	t.Run("empty tags", func(t *testing.T) {
+		// snapshots load the image tagged with its digest, so it does not
+		// need any other tag.
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "test",
+			Builds: []config.Build{
+				{
+					ID:  "foo",
+					Env: []string{"GOCACHE=" + gocacheOnce()},
+				},
+			},
+			Kos: []config.Ko{
+				{
+					ID:         "default",
+					Build:      "foo",
+					Repository: "testimage",
+					WorkingDir: "./testdata/app/",
+					Tags:       []string{"{{ if not .IsSnapshot }}{{ .Version }}{{ end }}"},
+					SBOM:       "none",
+				},
+			},
+		}, testctx.WithVersion("1.2.0"), testctx.Snapshot)
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		manifests := ctx.Artifacts.Filter(artifact.ByType(artifact.DockerManifest)).List()
+		require.Len(t, manifests, 1)
+		require.NotEmpty(t, manifests[0].Name)
+		require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
+	})
 }
 
 func TestDisable(t *testing.T) {

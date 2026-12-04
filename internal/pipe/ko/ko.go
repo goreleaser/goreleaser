@@ -326,8 +326,10 @@ func doBuild(ctx *context.Context, ko config.Ko) error {
 	if err != nil {
 		return err
 	}
-	if len(opts.tags) == 0 {
+	if !ctx.Snapshot && len(opts.tags) == 0 {
 		// ko only pushes the given tags, so it would not push anything.
+		// Snapshots still load the image into the daemon, tagged with its
+		// digest.
 		return errNoTags
 	}
 
