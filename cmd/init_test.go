@@ -220,11 +220,30 @@ func checkExample(t *testing.T, exampleConfig []byte) {
 }
 
 func TestInitExampleConfigsAreNotDeprecated(t *testing.T) {
-	checkExample(t, static.GoExampleConfig)
-	checkExample(t, static.ZigExampleConfig)
-	checkExample(t, static.BunExampleConfig)
-	checkExample(t, static.DenoExampleConfig)
-	checkExample(t, static.RustExampleConfig)
+	cmd := newInitCmd().cmd
+	complete, ok := cmd.GetFlagCompletionFunc("language")
+	require.True(t, ok)
+
+	langs, _ := complete(cmd, nil, "")
+	require.NotEmpty(t, langs)
+
+	for _, lang := range langs {
+		t.Run(lang, func(t *testing.T) {
+			var bts []byte
+			t.Run("init", func(t *testing.T) {
+				folder := setupInitTest(t)
+				initCmd := newInitCmd().cmd
+				cfgPath := filepath.Join(folder, ".goreleaser.yaml")
+				initCmd.SetArgs([]string{"-f", cfgPath, "-l", lang})
+				require.NoError(t, initCmd.Execute())
+
+				var err error
+				bts, err = os.ReadFile(cfgPath)
+				require.NoError(t, err)
+			})
+			checkExample(t, bts)
+		})
+	}
 }
 
 func TestSetupGitignore(t *testing.T) {
