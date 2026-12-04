@@ -2,6 +2,7 @@ package nix
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -70,6 +71,8 @@ func TestHasher(t *testing.T) {
 }
 
 func TestRunPipe(t *testing.T) {
+	// the goldens assume ARM artifacts without goarm are ARMv6.
+	t.Setenv("GORELEASER_EXPERIMENTAL", "")
 	for _, tt := range []struct {
 		name                 string
 		expectDefaultErrorIs error
@@ -300,6 +303,385 @@ func TestRunPipe(t *testing.T) {
 			},
 		},
 		{
+			name: "binary",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary"},
+				Description: "my test",
+				Homepage:    "https://goreleaser.com",
+				License:     "mit",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-with-dependencies",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary"},
+				Description: "my test",
+				Homepage:    "https://goreleaser.com",
+				License:     "mit",
+				Dependencies: []config.NixDependency{
+					{Name: "curl"},
+				},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "archive-and-binary",
+			nix: config.Nix{
+				Name:        "foo",
+				IDs:         []string{"archive-and-binary"},
+				Description: "my test",
+				Homepage:    "https://goreleaser.com",
+				License:     "mit",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-nested-name",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-nested-name"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-host-nested-names",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-host-nested-names"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-name-with-space",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-name-with-space"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-name-with-space-with-dependencies",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-name-with-space"},
+				Dependencies: []config.NixDependency{
+					{Name: "curl"},
+				},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// makeBinaryWrapper keeps the $ of the name literal.
+			name: "binary-name-with-dollar-with-dependencies",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-name-with-dollar"},
+				Dependencies: []config.NixDependency{
+					{Name: "curl"},
+				},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// with only linux dependencies, darwin has nothing to wrap.
+			name: "binary-with-os-dependencies",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary"},
+				Dependencies: []config.NixDependency{
+					{Name: "curl", OS: "linux"},
+				},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// a post_install whose lines are all indented keeps them so.
+			name: "binary-post-install-indented",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-name-with-space"},
+				PostInstall: "  printf '%s' '\n  value\n  ' > $out/value\n",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// raw-binary hooks keep their indentation and blank lines.
+			name: "binary-heredoc",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-name-with-space"},
+				PostInstall: "mkdir -p $out/share\ncat > $out/share/foo.conf <<EOF\n  key: value\n\n  spaces:  \n  tab:\t\n  cost: $  \nEOF\n",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-arm-default",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-arm-default"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "archive-arm6-binary-arm-default",
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"archive-arm6-binary-arm-default"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "archive-arm6-binary-arm-default-reversed",
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"archive-arm6-binary-arm-default-reversed"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "universal-binary-partial-archive",
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"universal-binary-partial-archive"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name:           "binary-names-differ",
+			expectRunError: requireBinaryNamesDiffer,
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"binary-names-differ"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name:           "binary-names-differ-reversed",
+			expectRunError: requireBinaryNamesDiffer,
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"binary-names-differ-reversed"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-names-differ-custom-install",
+			nix: config.Nix{
+				Name:    "foo",
+				IDs:     []string{"binary-names-differ"},
+				Install: "mkdir -p $out/bin\ninstall -m755 $src $out/bin/foo",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name:           "binary-names-differ-install-tmpl",
+			expectRunError: requireErrorIs(ErrBinaryScriptDiffers),
+			nix: config.Nix{
+				Name:    "foo",
+				IDs:     []string{"binary-names-differ"},
+				Install: "install -m755 $src $out/bin/{{ .Binary }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name:           "binary-names-differ-install-tmpl-reversed",
+			expectRunError: requireErrorIs(ErrBinaryScriptDiffers),
+			nix: config.Nix{
+				Name:    "foo",
+				IDs:     []string{"binary-names-differ-reversed"},
+				Install: "install -m755 $src $out/bin/{{ .Binary }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name:           "binary-post-install-tmpl",
+			expectRunError: requireErrorIs(ErrBinaryScriptDiffers),
+			nix: config.Nix{
+				Name:        "foo",
+				IDs:         []string{"binary-host-nested-names"},
+				PostInstall: "echo {{ .Os }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// the default URL escapes the quote and the ${ of the asset name.
+			name: "binary-url-quote",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-url-quote"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// the default URL escapes each segment of the asset name, but keeps
+			// the slashes, which are part of the path on GitLab.
+			name: "binary-url-escaped",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-url-escaped"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// a custom url_template is used as is: it may use nix's ${system}.
+			name: "custom-url-system",
+			nix: config.Nix{
+				IDs:         []string{"foo"},
+				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// raw binaries also keep nix's ${system} in a custom url_template.
+			name: "binary-custom-url-system",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary"},
+				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			// a raw-binary URL is protected from the final template pass,
+			// and keeps nix's ${system}.
+			name: "binary-url-braces",
+			nix: config.Nix{
+				Name:        "foobin",
+				IDs:         []string{"binary-url-braces"},
+				URLTemplate: "https://mirror.example/${system}/{{ .ArtifactName }}",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-hooks-with-braces",
+			nix: config.Nix{
+				Name:         "foobin",
+				IDs:          []string{"binary-name-with-braces"},
+				Install:      "mkdir -p $out/bin\ninstall -m755 $src \"$out/bin/{{ .Binary }}\"",
+				ExtraInstall: "echo \"{{ .Binary }}\"",
+				PostInstall:  "echo \"{{ .Binary }}\"",
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "binary-name-with-braces",
+			nix: config.Nix{
+				Name: "foobin",
+				IDs:  []string{"binary-name-with-braces"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name: "mixed-archive-binary",
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"mixed-archive-binary"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
+			name:           "binaries-same-platform",
+			expectRunError: requireErrorIs(ErrMultipleArchivesSamePlatform),
+			nix: config.Nix{
+				Name: "foo",
+				IDs:  []string{"binaries-same-platform"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			},
+		},
+		{
 			name: "partial",
 			nix: config.Nix{
 				Name: "partial",
@@ -491,6 +873,75 @@ func TestRunPipe(t *testing.T) {
 				ctx.Artifacts.Add(&art)
 			}
 
+			createFakeNamedBinary := func(name, id, goos, goarch, goamd64, goarm string, extra map[string]any) {
+				art := artifact.Artifact{
+					Name:    name,
+					Path:    filepath.Join(folder, "dist", name),
+					Goos:    goos,
+					Goarch:  goarch,
+					Goarm:   goarm,
+					Goamd64: goamd64,
+					Type:    artifact.UploadableBinary,
+					Extra: map[string]any{
+						artifact.ExtraID:     id,
+						artifact.ExtraFormat: "binary",
+						artifact.ExtraBinary: "foo",
+					},
+				}
+				maps.Copy(art.Extra, extra)
+				ctx.Artifacts.Add(&art)
+			}
+
+			createFakeBinary := func(id, goos, goarch, goamd64, goarm string, extra map[string]any) {
+				createFakeNamedBinary("foo_"+goos+"_"+goarch+goamd64+goarm, id, goos, goarch, goamd64, goarm, extra)
+			}
+
+			createFakeBinary("binary", "linux", "amd64", "v1", "", nil)
+			createFakeBinary("binary", "linux", "arm64", "", "", nil)
+			createFakeBinary("binary", "linux", "arm", "", "7", nil)
+			createFakeBinary("binary", "darwin", "all", "", "", map[string]any{artifact.ExtraReplaces: true})
+			createFakeBinary("binary", "darwin", "amd64", "v1", "", map[string]any{artifact.ExtraReplaces: false})
+			createFakeBinary("binary", "darwin", "arm64", "", "", map[string]any{artifact.ExtraReplaces: false})
+			createFakeBinary("binary", "windows", "amd64", "v1", "", nil)
+			for _, goos := range []string{"linux", "darwin"} {
+				for _, goarch := range []string{"amd64", "arm64"} {
+					createFakeArtifact("archive-and-binary", goos, goarch, "v1", "", "tar.gz", nil)
+					createFakeBinary("archive-and-binary", goos, goarch, map[string]string{"amd64": "v1"}[goarch], "", nil)
+				}
+			}
+			createFakeBinary("binary-nested-name", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "bin/foo"})
+			// host-native separators, e.g. `bin\linux\foo` on windows.
+			createFakeBinary("binary-host-nested-names", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: filepath.Join("bin", "linux", "foo")})
+			createFakeBinary("binary-host-nested-names", "darwin", "arm64", "", "", map[string]any{artifact.ExtraBinary: filepath.Join("bin", "darwin", "foo")})
+			createFakeBinary("binary-name-with-space", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my app"})
+			createFakeBinary("binary-name-with-dollar", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "tool$flavor"})
+			createFakeNamedBinary("app{{_linux_arm64", "binary-url-braces", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "app"})
+			// the default asset name carries the binary name into the URL.
+			createFakeNamedBinary(`my"app${x}_linux_arm64`, "binary-url-quote", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: `my"app${x}`})
+			createFakeNamedBinary("nested/my#app_linux_arm64", "binary-url-escaped", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "my#app"})
+			// a literal {{ must survive the template pass over the whole package.
+			createFakeBinary("binary-name-with-braces", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "app{{"})
+			// an ARM binary without goarm (e.g. built by zig) targets the
+			// default GOARM, which an explicit arm6 archive covers.
+			createFakeBinary("binary-arm-default", "linux", "arm", "", "", nil)
+			createFakeBinary("archive-arm6-binary-arm-default", "linux", "arm", "", "", nil)
+			createFakeArtifact("archive-arm6-binary-arm-default", "linux", "arm", "", "6", "tar.gz", nil)
+			createFakeArtifact("archive-arm6-binary-arm-default-reversed", "linux", "arm", "", "6", "tar.gz", nil)
+			createFakeBinary("archive-arm6-binary-arm-default-reversed", "linux", "arm", "", "", nil)
+			createFakeBinary("universal-binary-partial-archive", "darwin", "all", "", "", map[string]any{artifact.ExtraReplaces: true})
+			createFakeArtifact("universal-binary-partial-archive", "darwin", "amd64", "v1", "", "tar.gz", nil)
+			// archives win: the binary on a platform no archive covers is ignored.
+			createFakeArtifact("mixed-archive-binary", "darwin", "arm64", "", "", "zip", nil)
+			createFakeBinary("mixed-archive-binary", "linux", "arm64", "", "", nil)
+			// two builds in one `formats: binary` entry: one platform, two names.
+			createFakeBinary("binaries-same-platform", "linux", "amd64", "v1", "", map[string]any{artifact.ExtraBinary: "foo"})
+			createFakeBinary("binaries-same-platform", "linux", "amd64", "v1", "", map[string]any{artifact.ExtraBinary: "bar"})
+			// same platforms, differing binary names, in both artifact orders.
+			createFakeBinary("binary-names-differ", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "foo-linux"})
+			createFakeBinary("binary-names-differ", "darwin", "arm64", "", "", map[string]any{artifact.ExtraBinary: "foo-darwin"})
+			createFakeBinary("binary-names-differ-reversed", "darwin", "arm64", "", "", map[string]any{artifact.ExtraBinary: "foo-darwin"})
+			createFakeBinary("binary-names-differ-reversed", "linux", "arm64", "", "", map[string]any{artifact.ExtraBinary: "foo-linux"})
+
 			createFakeArtifact("unibin-replaces", "darwin", "all", "", "", "tar.gz", map[string]any{artifact.ExtraReplaces: true})
 			createFakeArtifact("unibin", "darwin", "all", "", "", "tgz", nil)
 			for _, goos := range []string{"linux", "darwin", "windows"} {
@@ -566,6 +1017,16 @@ func TestRunPipe(t *testing.T) {
 					"foo_linux_386.tar.gz":      "sha16",
 					"foo_linux_arm.zip":         "sha17",
 					"foo_linux_arm.tar.gz":      "sha18",
+					"foo_linux_amd64v1":         "sha19",
+					"foo_linux_arm64":           "sha20",
+					"foo_linux_arm7":            "sha21",
+					"foo_darwin_all":            "sha22",
+					"foo_darwin_amd64v1.tar.gz": "sha23",
+					"foo_darwin_arm64":          "sha24",
+					"foo_linux_arm":             "sha25",
+					`my"app${x}_linux_arm64`:    "sha26",
+					"my#app_linux_arm64":        "sha27",
+					"app{{_linux_arm64":         "sha28",
 				},
 			}
 
@@ -871,6 +1332,74 @@ func TestPreparePkgDescriptionIsTemplatedOnce(t *testing.T) {
 	}
 }
 
+// TestPreparePkgScriptsTemplating checks that the scripts of archive packages
+// go through the final template pass, as they always did, while those of raw
+// binaries, which may hold artifact-derived text, are templated once. Templated
+// dependency names are rendered everywhere they are used, in both cases.
+func TestPreparePkgScriptsTemplating(t *testing.T) {
+	for name, tt := range map[string]struct {
+		typ     artifact.Type
+		extra   map[string]any
+		install string
+		hook    string
+	}{
+		"archive": {
+			typ:     artifact.UploadableArchive,
+			extra:   map[string]any{artifact.ExtraFormat: "txz", artifact.ExtraBinaries: []string{"foo"}, artifact.ExtraWrappedIn: ""},
+			install: "cp -vr ./foo $out/bin/foo",
+			hook:    "echo foo",
+		},
+		"binary": {
+			typ:     artifact.UploadableBinary,
+			extra:   map[string]any{artifact.ExtraFormat: "binary", artifact.ExtraBinary: "foo"},
+			install: "install -m755 $src $out/bin/foo",
+			hook:    "echo {{ .ProjectName }}",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+				},
+				testctx.WithEnv(map[string]string{"NIX_DEP": "bash", "HOOK": "echo {{ .ProjectName }}"}),
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+			)
+			name := "foo_linux_amd64v1"
+			extra := map[string]any{artifact.ExtraID: "foo"}
+			maps.Copy(extra, tt.extra)
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    name,
+				Path:    filepath.Join(folder, "dist", name),
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    tt.typ,
+				Extra:   extra,
+			})
+			nix := config.Nix{
+				Name:         "foo",
+				IDs:          []string{"foo"},
+				Goamd64:      "v1",
+				Dependencies: []config.NixDependency{{Name: "{{ .Env.NIX_DEP }}"}},
+				ExtraInstall: `echo {{ "{{ .ProjectName }}" }}`,
+				PostInstall:  "{{ .Env.HOOK }}",
+			}
+			content, err := preparePkg(ctx, nix, client.NewMock(), fakeHasher{name: "sha"})
+			require.NoError(t, err)
+			require.Contains(t, content, "\n  bash,\n")
+			require.Contains(t, content, "\n    "+tt.install+"\n")
+			require.Contains(t, content, "wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ bash ])}")
+			require.Contains(t, content, "\n    "+tt.hook+"\n    runHook postInstall")
+			require.Contains(t, content, "postInstall = ''\n    "+tt.hook+"\n")
+			require.Equal(t, "{{ .Env.NIX_DEP }}", nix.Dependencies[0].Name, "the config must not change")
+		})
+	}
+}
+
 func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(
@@ -973,7 +1502,7 @@ func TestErrNoArchivesFound(t *testing.T) {
 func TestBinInstallFormats(t *testing.T) {
 	t.Run("no-deps", func(t *testing.T) {
 		golden.RequireEqual(t, []byte(strings.Join(
-			binInstallFormats(config.Nix{}),
+			binInstallFormats(config.Nix{}, false),
 			"\n",
 		)))
 	})
@@ -985,7 +1514,7 @@ func TestBinInstallFormats(t *testing.T) {
 					{Name: "bash"},
 					{Name: "zsh"},
 				},
-			}),
+			}, false),
 			"\n",
 		)))
 	})
@@ -996,7 +1525,7 @@ func TestBinInstallFormats(t *testing.T) {
 					linuxDep("foo"),
 					linuxDep("bar"),
 				},
-			}),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1007,7 +1536,7 @@ func TestBinInstallFormats(t *testing.T) {
 					darwinDep("foo"),
 					darwinDep("bar"),
 				},
-			}),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1019,7 +1548,7 @@ func TestBinInstallFormats(t *testing.T) {
 					linuxDep("foo"),
 					darwinDep("bar"),
 				},
-			}),
+			}, false),
 			"\n",
 		)))
 	})
@@ -1031,6 +1560,14 @@ func requireErrorIs(target error) func(testing.TB, error) {
 		tb.Helper()
 		require.ErrorIs(tb, err, target)
 	}
+}
+
+// requireBinaryNamesDiffer checks that the error lists the differing binary
+// names sorted, so the message does not depend on the artifact order.
+func requireBinaryNamesDiffer(tb testing.TB, err error) {
+	tb.Helper()
+	require.ErrorIs(tb, err, ErrBinaryNamesDiffer)
+	require.ErrorContains(tb, err, ErrBinaryNamesDiffer.Error()+": foo-darwin, foo-linux")
 }
 
 func darwinDep(s string) config.NixDependency {
@@ -1047,10 +1584,183 @@ func linuxDep(s string) config.NixDependency {
 	}
 }
 
+func TestApplyScript(t *testing.T) {
+	ctx := testctx.Wrap(t.Context())
+	binaries := []*artifact.Artifact{
+		{Name: "foo_linux", Goos: "linux", Type: artifact.UploadableBinary, Extra: map[string]any{artifact.ExtraBinary: "foo-linux"}},
+		{Name: "foo_darwin", Goos: "darwin", Type: artifact.UploadableBinary, Extra: map[string]any{artifact.ExtraBinary: "foo-darwin"}},
+	}
+	archives := []*artifact.Artifact{
+		{Name: "foo_linux.tar.gz", Goos: "linux", Type: artifact.UploadableArchive},
+		{Name: "foo_darwin.tar.gz", Goos: "darwin", Type: artifact.UploadableArchive},
+	}
+	for name, tt := range map[string]struct {
+		script  string
+		arts    []*artifact.Artifact
+		want    string
+		wantErr error
+	}{
+		"same":                 {script: "echo {{ .ProjectName }}", arts: binaries},
+		"same lines":           {script: `{{ if eq .Os "linux" }}echo ok{{ else }}echo {{ "ok" }}{{ end }}`, arts: binaries, want: "echo ok"},
+		"keeps indentation":    {script: "\ncat <<EOF\n  a\n\n  b\nEOF\n\n", arts: binaries, want: "cat <<EOF\n  a\n\n  b\nEOF"},
+		"indentation differs":  {script: `{{ if eq .Os "linux" }} {{ end }}echo ok`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"trailing differs":     {script: `echo ok{{ if eq .Os "linux" }} {{ end }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"keeps trailing":       {script: "cat <<EOF\nkey: value  \t\nEOF", arts: binaries, want: "cat <<EOF\nkey: value  \t\nEOF"},
+		"now":                  {script: `echo {{ .Now.Format "15:04:05.000000000" }}`, arts: binaries},
+		"os and time":          {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"os and time reversed": {script: `echo {{ .Os }} {{ time "15:04:05.000000000" }}`, arts: []*artifact.Artifact{binaries[1], binaries[0]}, wantErr: ErrBinaryScriptDiffers},
+		"binary name":          {script: "echo {{ .Binary }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"os":                   {script: "echo {{ .Os }}", arts: binaries, wantErr: ErrBinaryScriptDiffers},
+		"archives use first":   {script: "echo {{ .Os }}", arts: archives, want: "echo linux"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := applyScript(ctx, "post_install", tt.script, tt.arts)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if tt.want != "" {
+				require.Equal(t, tt.want, got)
+			}
+		})
+	}
+}
+
+// TestInstallsBlankCustomInstall checks that a custom install that renders
+// blank for one binary only falls back to the default install in both orders.
+func TestInstallsBlankCustomInstall(t *testing.T) {
+	ctx := testctx.Wrap(t.Context())
+	linux := &artifact.Artifact{Name: "foo_linux", Goos: "linux", Goarch: "arm64", Type: artifact.UploadableBinary, Extra: map[string]any{artifact.ExtraBinary: "foo"}}
+	darwin := &artifact.Artifact{Name: "foo_darwin", Goos: "darwin", Goarch: "arm64", Type: artifact.UploadableBinary, Extra: map[string]any{artifact.ExtraBinary: "foo"}}
+	nix := config.Nix{Install: `{{ if eq .Os "linux" }} {{ end }}`}
+	for name, arts := range map[string][]*artifact.Artifact{
+		"linux first":  {linux, darwin},
+		"darwin first": {darwin, linux},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, err := installs(ctx, nix, arts)
+			require.NoError(t, err)
+			require.Contains(t, lines, "install -m755 $src $out/bin/foo")
+		})
+	}
+}
+
+// TestInstallsArchiveNamesAsIs checks that archive binaries are installed with
+// their names as is, as before, while raw-binary names are quoted.
+func TestInstallsArchiveNamesAsIs(t *testing.T) {
+	ctx := testctx.Wrap(t.Context())
+	art := &artifact.Artifact{
+		Name:   "foo_linux_amd64.tar.gz",
+		Goos:   "linux",
+		Goarch: "amd64",
+		Type:   artifact.UploadableArchive,
+		Extra:  map[string]any{artifact.ExtraBinaries: []string{"foo!", "tool\rname"}},
+	}
+	lines, err := installs(ctx, config.Nix{}, []*artifact.Artifact{art})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"mkdir -p $out/bin",
+		"cp -vr ./foo! $out/bin/foo!",
+		"cp -vr ./tool\rname $out/bin/tool\rname",
+	}, lines)
+}
+
+// TestPreparePkgArchiveDefaultURL checks that the default URL of an archive
+// keeps its name as is, as before.
+func TestPreparePkgArchiveDefaultURL(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{Dist: folder, ProjectName: "foo"},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+	name := "foo!_linux_amd64v1.txz"
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:    name,
+		Path:    filepath.Join(folder, "dist", name),
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:        "foo",
+			artifact.ExtraFormat:    "txz",
+			artifact.ExtraBinaries:  []string{"foo"},
+			artifact.ExtraWrappedIn: "",
+		},
+	})
+	content, err := preparePkg(ctx, config.Nix{Name: "foo", IDs: []string{"foo"}, Goamd64: "v1"}, client.NewMock(), fakeHasher{name: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, `x86_64-linux = "https://dummyhost/download/v1.2.1/foo!_linux_amd64v1.txz";`)
+}
+
+func TestEscapePath(t *testing.T) {
+	for in, want := range map[string]string{
+		"foo_linux_amd64.tar.gz": "foo_linux_amd64.tar.gz",
+		"foo+bar~1@x:y=z":        "foo+bar~1@x:y=z",
+		"my#app":                 "my%23app",
+		"a b?c%d":                "a%20b%3Fc%25d",
+		`my"app${x}`:             "my%22app$%7Bx%7D",
+		"linux/foo#bar.tar.gz":   "linux/foo%23bar.tar.gz",
+		"/a//b/":                 "/a//b/",
+		"../foo":                 "../foo",
+		"":                       "",
+	} {
+		t.Run(in, func(t *testing.T) {
+			require.Equal(t, want, escapePath(in))
+		})
+	}
+}
+
+func TestShellWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"foo":        "foo",
+		"foo-1.2_x+": "foo-1.2_x+",
+		"my app":     `"my app"`,
+		"it's":       `"it's"`,
+		"a''b":       `"a'''b"`,
+		"''${x}":     `"'''\''${x}"`,
+		"$x `y`":     "\"\\$x \\`y\\`\"",
+		`a"b\c`:      `"a\"b\\c"`,
+	} {
+		t.Run(in, func(t *testing.T) {
+			got, err := shellWord(in)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		})
+	}
+	for _, in := range []string{"a\nb", "a\r\nb", "a\rb"} {
+		_, err := shellWord(in)
+		require.ErrorContains(t, err, "contains a line break")
+	}
+}
+
+func TestPlatformKeys(t *testing.T) {
+	arm := &artifact.Artifact{Goos: "linux", Goarch: "arm"}
+	arm7 := &artifact.Artifact{Goos: "linux", Goarch: "arm", Goarm: "7"}
+	unibin := &artifact.Artifact{Goos: "darwin", Goarch: "all"}
+
+	t.Setenv("GORELEASER_EXPERIMENTAL", "")
+	require.Equal(t, []string{"linuxarm6"}, platformKeys(arm))
+	require.Equal(t, []string{"linuxarm7"}, platformKeys(arm7))
+	require.Equal(t, []string{"darwinamd64", "darwinarm64"}, platformKeys(unibin))
+
+	t.Setenv("GORELEASER_EXPERIMENTAL", "defaultgoarm")
+	require.Equal(t, []string{"linuxarm7"}, platformKeys(arm))
+}
+
 type fakeHasher map[string]string
 
+// Hash fails on files it has no hash for, so that a fixture missing an entry
+// cannot silently drop a platform from the generated shaMap.
 func (m fakeHasher) Hash(path string) (string, error) {
-	return m[filepath.Base(path)], nil
+	sha, ok := m[filepath.Base(path)]
+	if !ok {
+		return "", fmt.Errorf("fakeHasher: no hash for %s", filepath.Base(path))
+	}
+	return sha, nil
 }
 
 const zeroHash = "0000000000000000000000000000000000000000000000000000"

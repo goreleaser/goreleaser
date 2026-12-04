@@ -41,29 +41,29 @@ let
 
   urlMap = {
     {{- with  .Archives.linux386.URL }}
-    i686-linux = "{{ . }}";
+    i686-linux = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
     {{- with  .Archives.linuxamd64.URL }}
-    x86_64-linux = "{{ . }}";
+    x86_64-linux = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
     {{- with  .Archives.linuxarm6.URL }}
-    armv6l-linux = "{{ . }}";
+    armv6l-linux = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
     {{- with  .Archives.linuxarm7.URL }}
-    armv7l-linux = "{{ . }}";
+    armv7l-linux = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
     {{- with  .Archives.linuxarm64.URL }}
-    aarch64-linux = "{{ . }}";
+    aarch64-linux = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
     {{- with  .Archives.darwinamd64.URL }}
-    x86_64-darwin = "{{ . }}";
+    x86_64-darwin = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
     {{- with  .Archives.darwinarm64.URL }}
-    aarch64-darwin = "{{ . }}";
+    aarch64-darwin = "{{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end }}";
     {{- end }}
   };
 
-  {{- if not .SourceRoot }}
+  {{- if not (or .Binary .SourceRoot) }}
   sourceRootMap = {
     {{- with  .SourceRoots.linux386 }}
     i686-linux = "{{ . }}";
@@ -93,11 +93,20 @@ stdenvNoCC.mkDerivation {
   pname = "{{ .Name }}";
   version = "{{ .Version }}";
   src = fetchurl {
+    {{- /* fetchurl names the download after the URL, which may hold
+      characters that are not valid in a store path name, e.g. `%`. */}}
+    {{- if .Binary }}
+    name = "source";
+    {{- end }}
     url = urlMap.${system};
     sha256 = shaMap.${system};
   };
 
+  {{ if .Binary -}}
+  dontUnpack = true;
+  {{- else -}}
   sourceRoot = {{ with .SourceRoot }}"{{ . }}"{{ else }}sourceRootMap.${system}{{ end }};
+  {{- end }}
 
   nativeBuildInputs = [ {{ range $input, $plat := .Inputs }}{{ . }} {{ end }}]{{ if .DynamicallyLinked }} ++ lib.optionals stdenvNoCC.isLinux [ autoPatchelfHook ]{{ end }};
 {{- if .DynamicallyLinked }}
@@ -110,7 +119,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     {{- range $index, $element := .Install }}
-    {{ . -}}
+    {{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end -}}
     {{- end }}
     runHook postInstall
   '';
@@ -118,7 +127,7 @@ stdenvNoCC.mkDerivation {
   {{- with .PostInstall }}
   postInstall = ''
     {{- range $index, $element := . }}
-    {{ . -}}
+    {{ if $.Binary }}{{ . | printf "{{ %q }}" }}{{ else }}{{ . }}{{ end -}}
     {{- end }}
   '';
   {{- end }}
