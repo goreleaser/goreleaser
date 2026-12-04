@@ -44,3 +44,17 @@ func TestBrewDetectVersion(t *testing.T) {
 		require.Equal(t, want, brewDetectVersion(url), url)
 	}
 }
+
+// Homebrew 4.6.20 has every parser 7.0 has except the GitHub release path.
+func TestBrewDetectVersionLegacy(t *testing.T) {
+	for url, want := range map[string][2]string{
+		"https://github.com/foo/bar/releases/download/v1.2/foo-1.2.0.tar.gz":           {"1.2", "1.2.0"},
+		"https://github.com/o/foo/releases/download/v1.2.3/foo-0.9.0.tar.gz":           {"1.2.3", "0.9.0"},
+		"https://github.com/o/foo/releases/download/v1.2.3/foo-1.2.3.tar.gz":           {"1.2.3", "1.2.3"},
+		"https://github.com/clojure/clojurescript/releases/download/r1.9.293/cljs.jar": {"1.9.293", "1.9.293"},
+		"https://x/foobar-4.5.1.tar.gz":                                                {"4.5.1", "4.5.1"},
+	} {
+		require.Equal(t, want[0], brewDetectVersion(url), url)
+		require.Equal(t, want[1], brewDetectVersionLegacy(url), url)
+	}
+}
