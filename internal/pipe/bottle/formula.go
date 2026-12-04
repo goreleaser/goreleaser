@@ -275,25 +275,13 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 }
 
 // explicitVersion returns the version the formula has to state, or "" when
-// Homebrew scans the same version from the source URL, which brew audit
-// flags as redundant. Homebrew's scan misreads some names (a snapshot
-// suffix, a name with no version), so the version is left out only for a
-// plain numeric version right before the archive extension.
+// Homebrew scans exactly that version from the source URL, which brew audit
+// flags as redundant. Homebrew reads the version from the URL with its own
+// parsers, which can pick a different number (a date in the file name, a
+// tag in the path), so the version is left out only when they agree.
 func explicitVersion(sourceURL, version string) string {
-	if !plainVersion.MatchString(version) {
-		return version
-	}
-	base := path.Base(sourceURL)
-	for _, ext := range []string{".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".zip"} {
-		stem, ok := strings.CutSuffix(base, ext)
-		if !ok {
-			continue
-		}
-		for _, sep := range []string{"-", "_", "-v", "_v"} {
-			if name, ok := strings.CutSuffix(stem, sep+version); ok && name != "" {
-				return ""
-			}
-		}
+	if plainVersion.MatchString(version) && brewDetectVersion(sourceURL) == version {
+		return ""
 	}
 	return version
 }
