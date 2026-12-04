@@ -565,15 +565,17 @@ func GitLabReleaseAssetURL(ctx *context.Context, uploadName string) (string, err
 		return "", fmt.Errorf("gitlab_urls.download: %w", err)
 	}
 
-	parts := strings.Split(projectPath, "/")
-	escapedParts := make([]string, len(parts))
-	for i, seg := range parts {
-		escapedParts[i] = url.PathEscape(seg)
+	var escapedProject strings.Builder
+	for i, seg := range strings.Split(projectPath, "/") {
+		if i > 0 {
+			escapedProject.WriteByte('/')
+		}
+		escapedProject.WriteString(url.PathEscape(seg))
 	}
 
 	basePath := strings.TrimRight(u.EscapedPath(), "/")
 	rawPath := basePath +
-		"/" + strings.Join(escapedParts, "/") +
+		"/" + escapedProject.String() +
 		"/-/releases/" + url.PathEscape(ctx.Git.CurrentTag) +
 		"/downloads/" + url.PathEscape(uploadName)
 	return strings.ToLower(u.Scheme) + "://" + u.Host + rawPath, nil

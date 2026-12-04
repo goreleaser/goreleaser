@@ -288,7 +288,10 @@ func resolveArtifactDownloadURL(
 	if entry.cfg.URLTemplate != "" {
 		rendered, err := tmpl.New(ctx).WithArtifact(a).Apply(entry.cfg.URLTemplate)
 		if err != nil {
-			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: %w", entry.index, a.Name, err)
+			if tmplErr, ok := errors.AsType[tmpl.Error](err); ok && tmplErr.Unwrap() != nil {
+				err = tmplErr.Unwrap()
+			}
+			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: failed to render template: %w", entry.index, a.Name, err)
 		}
 		if rendered == "" {
 			return "", fmt.Errorf("packslips[%d].url_template for artifact %q: download URL must not be empty", entry.index, a.Name)
@@ -879,14 +882,16 @@ func syntheticGitHubIdentity(owner, repo string) upstream.Identity {
 }
 
 func syntheticGitLabIdentity(projectPath string) upstream.Identity {
-	parts := strings.Split(projectPath, "/")
-	escaped := make([]string, len(parts))
-	for i, seg := range parts {
-		escaped[i] = url.PathEscape(seg)
+	var escaped strings.Builder
+	for i, seg := range strings.Split(projectPath, "/") {
+		if i > 0 {
+			escaped.WriteByte('/')
+		}
+		escaped.WriteString(url.PathEscape(seg))
 	}
 	return upstream.Identity{
 		Scheme: "sigstore-oidc",
-		KeyID:  fmt.Sprintf("https://gitlab.com/%s//.gitlab-ci.yml@refs/heads/main", strings.Join(escaped, "/")),
+		KeyID:  fmt.Sprintf("https://gitlab.com/%s//.gitlab-ci.yml@refs/heads/main", escaped.String()),
 		Issuer: "https://gitlab.com",
 	}
 }

@@ -1592,7 +1592,8 @@ func TestPublishURLTemplate(t *testing.T) {
 				errMsg: "percent-encoding",
 			},
 			"rendered empty":   {tpl: `{{ if false }}https://example.com/a{{ end }}`, errMsg: "must not be empty"},
-			"unknown template": {tpl: "https://downloads.example.org/{{ .UnknownField }}", errMsg: "map has no entry"},
+			"unknown template": {tpl: "https://downloads.example.org/{{ .UnknownField }}?token=" + secret, errMsg: "map has no entry"},
+			"invalid syntax":   {tpl: "https://downloads.example.org/{{ .ArtifactName?token=" + secret, errMsg: "failed to render template"},
 		}
 
 		for name, tc := range cases {
