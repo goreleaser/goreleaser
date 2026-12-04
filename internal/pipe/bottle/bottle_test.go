@@ -90,12 +90,16 @@ func TestExplicitVersion(t *testing.T) {
 
 func TestStripLinkerStrip(t *testing.T) {
 	for in, want := range map[string]string{
-		"-s -w -X main.version=1.2.3": "-X main.version=1.2.3",
-		"-X main.version=1.2.3 -s -w": "-X main.version=1.2.3",
-		"-w":                          "",
-		"-X main.a=1 -X main.b=2":     "-X main.a=1 -X main.b=2",
-		"-extldflags -s -X main.a=1":  "-extldflags -s -X main.a=1",
-		"-s -w -extldflags -w":        "-extldflags -w",
+		`-s -w -X 'main.label=alpha -w beta'`: `-X 'main.label=alpha -w beta'`,
+		`-s -X "main.label=alpha -s -w" -w`:   `-X "main.label=alpha -s -w"`,
+		`-X main.a=1 '-w'`:                    `-X main.a=1 '-w'`,
+		`-s -X 'main.label=unterminated -w`:   `-s -X 'main.label=unterminated -w`,
+		"-s -w -X main.version=1.2.3":         "-X main.version=1.2.3",
+		"-X main.version=1.2.3 -s -w":         "-X main.version=1.2.3",
+		"-w":                                  "",
+		"-X main.a=1 -X main.b=2":             "-X main.a=1 -X main.b=2",
+		"-extldflags -s -X main.a=1":          "-extldflags -s -X main.a=1",
+		"-s -w -extldflags -w":                "-extldflags -w",
 	} {
 		require.Equal(t, want, stripLinkerStrip(in), in)
 	}
