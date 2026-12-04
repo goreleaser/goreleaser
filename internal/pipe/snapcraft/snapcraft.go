@@ -103,7 +103,7 @@ type LayoutMetadata struct {
 	Type     string `yaml:",omitempty"`
 }
 
-const defaultNameTemplate = `{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}{{ with .Mips }}_{{ . }}{{ end }}{{ if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}`
+const defaultNameTemplate = `{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}{{ with .Mips }}_{{ . }}{{ end }}{{ if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}{{ .Riscv64 }}`
 
 // Pipe for snapcraft packaging.
 type Pipe struct{}
@@ -543,6 +543,13 @@ func linuxArch(key string) string {
 		"v4",
 	} {
 		arch = strings.TrimSuffix(arch, suffix)
+	}
+
+	// GOARCH is riscv64 regardless of the GORISCV64 variant (rva20u64,
+	// rva22u64...) that GroupByPlatform may append to the key. The variant
+	// is kept in the name template, so separate groups don't collide.
+	if strings.HasPrefix(arch, "riscv64") {
+		return "riscv64"
 	}
 
 	if got, ok := archToSnap[arch]; ok {
