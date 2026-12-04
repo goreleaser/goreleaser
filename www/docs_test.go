@@ -13,7 +13,7 @@ var (
 	percentHTMLShortcode = regexp.MustCompile(`\{\{%\s*(g_version|g_inline_version|g_featpro|g_inline_pro|g_experimental|g_templates|tabs|tab)\b`)
 	angleInclude         = regexp.MustCompile(`\{\{<\s*g_include\b`)
 	includeFileArg       = regexp.MustCompile(`\{\{%\s*g_include\s+[^%]*file="([^"]+)"`)
-	unreleasedVersion    = regexp.MustCompile(`g_(?:inline_)?version\s+"(v\d+\.\d+)(?:\.\d+)?-unreleased"`)
+	unreleasedVersion    = regexp.MustCompile(`g_(?:inline_)?version\s+"(v\d+\.\d+)(\.\d+)?-unreleased"`)
 )
 
 func TestDocsShortcodes(t *testing.T) {
@@ -49,7 +49,10 @@ func TestDocsShortcodes(t *testing.T) {
 			}
 		}
 		for _, match := range unreleasedVersion.FindAllStringSubmatch(text, -1) {
-			minor := match[1]
+			minor, patch := match[1], match[2]
+			if patch != "" {
+				t.Errorf("%s: %s%s-unreleased must omit the patch version; use %s-unreleased", path, minor, patch, minor)
+			}
 			blogPost := filepath.Join(blogDir, "goreleaser-"+minor+".md")
 			if _, err := os.Stat(blogPost); err == nil {
 				t.Errorf("%s: %s-unreleased is stale because %s already exists", path, minor, blogPost)
