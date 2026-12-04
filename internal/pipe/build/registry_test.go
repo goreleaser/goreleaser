@@ -73,6 +73,10 @@ func discoverBuilderRegistrations(t *testing.T, root string) []string {
 			}
 			parsed, err := parser.ParseFile(fset, filepath.Join(dir, f.Name()), nil, 0)
 			require.NoError(t, err)
+			buildPkgAlias := findImportName(parsed, "github.com/goreleaser/goreleaser/v2/pkg/build")
+			if buildPkgAlias == "" {
+				continue
+			}
 			ast.Inspect(parsed, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok || len(call.Args) != 2 {
@@ -82,9 +86,13 @@ func discoverBuilderRegistrations(t *testing.T, root string) []string {
 				if !ok || sel.Sel.Name != "Register" {
 					return true
 				}
+				pkgIdent, ok := sel.X.(*ast.Ident)
+				if !ok || pkgIdent.Name != buildPkgAlias {
+					return true
+				}
 				lit, ok := call.Args[0].(*ast.BasicLit)
 				if !ok || lit.Kind != token.STRING {
-					return true
+					t.Fatalf("%s: %s.Register() name argument must be a string literal", fset.Position(call.Pos()), buildPkgAlias)
 				}
 				name, err := strconv.Unquote(lit.Value)
 				require.NoError(t, err)
@@ -94,6 +102,24 @@ func discoverBuilderRegistrations(t *testing.T, root string) []string {
 		}
 	}
 	return names
+}
+
+func findImportName(file *ast.File, importPath string) string {
+	for _, imp := range file.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || p != importPath {
+			continue
+		}
+		if imp.Name != nil {
+			if imp.Name.Name == "_" || imp.Name.Name == "." {
+				return ""
+			}
+			return imp.Name.Name
+		}
+		parts := strings.Split(p, "/")
+		return parts[len(parts)-1]
+	}
+	return ""
 }
 
 func builderSchemaEnum(t *testing.T) []string {

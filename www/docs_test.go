@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	percentHTMLShortcode = regexp.MustCompile(`\{\{%\s*(g_version|g_inline_version|g_featpro|g_inline_pro|g_experimental|g_templates|tabs|tab)\b`)
+	percentHTMLShortcode = regexp.MustCompile(`\{\{%\s*(g_button|g_version|g_inline_version|g_featpro|g_inline_pro|g_experimental|g_templates|tabs|tab)\b`)
 	angleInclude         = regexp.MustCompile(`\{\{<\s*g_include\b`)
 	includeFileArg       = regexp.MustCompile(`\{\{%\s*g_include\s+[^%]*file="([^"]+)"`)
 	unreleasedVersion    = regexp.MustCompile(`g_(?:inline_)?version\s+"(v\d+\.\d+)(\.\d+)?-unreleased"`)
