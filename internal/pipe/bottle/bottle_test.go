@@ -59,19 +59,28 @@ func TestFormulaClass(t *testing.T) {
 }
 
 func TestExplicitVersion(t *testing.T) {
-	// Each name Homebrew's Version.detect reads as the version is left
-	// out; the others keep an explicit version (checked against
-	// Homebrew 7.0's Version.detect).
+	// The version is left out exactly when Homebrew's Version.detect reads
+	// it from the URL; every case was checked against Homebrew 7.0.19.
 	for url, want := range map[string]string{
-		"https://x/v1.2.3/foo-1.2.3.tar.gz":                  "",
-		"https://x/v1.2.3/foo_1.2.3.tgz":                     "",
-		"https://x/v1.2.3/foo-v1.2.3.zip":                    "",
-		"https://x/v1.2.3/foo-cli-1.2.3.tar.xz":              "",
-		"https://x/v1.2.3/foo.tar.gz":                        "1.2.3",
-		"https://x/v1.2.3/1.2.3.tar.gz":                      "1.2.3",
+		"https://x/v1.2.3/foo-1.2.3.tar.gz":     "",
+		"https://x/v1.2.3/foo_1.2.3.tgz":        "",
+		"https://x/v1.2.3/foo-v1.2.3.zip":       "",
+		"https://x/v1.2.3/foo-cli-1.2.3.tar.xz": "",
+		// Homebrew reads the release directory, /v1.2.3/.
+		"https://x/v1.2.3/foo.tar.gz":                        "",
+		"https://x/v1.2.3/1.2.3.tar.gz":                      "",
+		"https://x/foo.tar.gz":                               "1.2.3",
 		"https://x/v1.2.3/foo-1.2.3-SNAPSHOT-abc1234.tar.gz": "1.2.3",
-		"https://x/v1.2.3/foo-1.2.3.tar":                     "1.2.3",
+		"https://x/v1.2.3/foo-1.2.3.tar":                     "",
 		"https://x/v1.2.3/foo-11.2.3.tar.gz":                 "1.2.3",
+		"https://x/v1.2.3/k9s-1.2.3.tar.gz":                  "",
+		// Homebrew reads a date in the name before the release version.
+		"https://x/v1.2.3/foo-2024-01-02-1.2.3.tar.gz": "1.2.3",
+		// ...and two dash-joined numbers ("2-1").
+		"https://x/v1.2.3/foo-2-1.2.3.tar.gz": "1.2.3",
+		// ...and a GitHub release tag in the path.
+		"https://github.com/o/foo/releases/download/v1.2.3/foo-1.2.3.tar.gz": "",
+		"https://github.com/o/foo/releases/download/v2.0.0/foo-1.2.3.tar.gz": "1.2.3",
 	} {
 		require.Equal(t, want, explicitVersion(url, "1.2.3"), url)
 	}
