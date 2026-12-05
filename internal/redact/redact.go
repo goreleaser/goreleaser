@@ -164,6 +164,7 @@ var keySuffixes = []string{
 	"_PASSWORD",
 	"_PASSPHRASE",
 	"_TOKEN",
+	"_CREDENTIALS",
 }
 
 var valuePrefixes = []string{
@@ -200,6 +201,23 @@ func Strings(s, env []string) []string {
 		out[i] = r.Replace(v)
 	}
 	return out
+}
+
+// Any redacts secret-looking environment variable values in v when v is a
+// string, []string, or error, returning other types unchanged.
+//
+// Each entry in env should be in "KEY=VALUE" format.
+func Any(v any, env []string) any {
+	switch val := v.(type) {
+	case string:
+		return String(val, env)
+	case []string:
+		return Strings(val, env)
+	case error:
+		return Error(val, env)
+	default:
+		return v
+	}
 }
 
 // Error returns an error whose message has secret-looking environment variable

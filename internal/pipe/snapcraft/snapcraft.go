@@ -445,7 +445,7 @@ func create(ctx *context.Context, snap config.Snapcraft, arch string, binaries [
 	snapFile := filepath.Join(ctx.Config.Dist, folder+".snap")
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, "snapcraft", "pack", primeDir, "--output", snapFile)
-	redactEnv := snapcraftRedactEnv(ctx)
+	redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
 	log.WithField("snap", redact.String(snapFile, redactEnv)).Info("creating")
 	if out, err = cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf(
@@ -522,7 +522,7 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 		func() error {
 			/* #nosec */
 			cmd := exec.CommandContext(ctx, "snapcraft", "upload", "--release="+strings.Join(releases, ","), snap.Path)
-			redactEnv := snapcraftRedactEnv(ctx)
+			redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
 			log.WithField("args", redact.Strings(cmd.Args, redactEnv)).Info("pushing snap")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
@@ -554,17 +554,6 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 	ctx.Artifacts.Add(snap)
 	summary.Appendf("Pushed snap `%s` to the Snap Store", snap.Name)
 	return nil
-}
-
-func snapcraftRedactEnv(ctx *context.Context) []string {
-	env := slices.Concat(os.Environ(), ctx.Env.Strings())
-	if v := os.Getenv("SNAPCRAFT_STORE_CREDENTIALS"); v != "" {
-		env = append(env, "SNAPCRAFT_STORE_CREDENTIALS_SECRET="+v)
-	}
-	if v := ctx.Env["SNAPCRAFT_STORE_CREDENTIALS"]; v != "" {
-		env = append(env, "SNAPCRAFT_STORE_CREDENTIALS_SECRET="+v)
-	}
-	return env
 }
 
 func processChannelsTemplates(ctx *context.Context, snap config.Snapcraft) ([]string, error) {

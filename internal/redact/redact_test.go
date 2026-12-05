@@ -303,6 +303,25 @@ func TestRedactString(t *testing.T) {
 		got := String("nothing secret here", env)
 		require.Equal(t, "nothing secret here", got)
 	})
+
+	t.Run("redacts credentials suffix", func(t *testing.T) {
+		t.Parallel()
+		env := []string{"SNAPCRAFT_STORE_CREDENTIALS=macaroon-export-value-123456"}
+		got := String("using macaroon-export-value-123456", env)
+		require.Equal(t, "using $SNAPCRAFT_STORE_CREDENTIALS", got)
+	})
+}
+
+func TestRedactAny(t *testing.T) {
+	t.Parallel()
+
+	env := []string{"API_KEY=key123key123"}
+	require.Equal(t, "tok=$API_KEY", Any("tok=key123key123", env))
+	require.Equal(t, []string{"$API_KEY", "ok"}, Any([]string{"key123key123", "ok"}, env))
+	errVal, ok := Any(errors.New("boom key123key123"), env).(error)
+	require.True(t, ok)
+	require.Equal(t, "boom $API_KEY", errVal.Error())
+	require.Equal(t, 42, Any(42, env))
 }
 
 func TestRedactStrings(t *testing.T) {

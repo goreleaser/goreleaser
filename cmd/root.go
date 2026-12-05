@@ -76,13 +76,7 @@ func errorHandler(_ io.Writer, _ fang.Styles, err error) {
 			)
 		}
 		for k, v := range de.Details() {
-			switch val := v.(type) {
-			case string:
-				v = redact.String(val, env)
-			case []string:
-				v = redact.Strings(val, env)
-			}
-			log = log.WithField(k, v)
+			log = log.WithField(k, redact.Any(v, env))
 		}
 		if out := de.Output(); out != "" {
 			log = log.WithField("output", redact.String(out, env))
