@@ -211,6 +211,9 @@ func Error(err error, env []string) error {
 	if err == nil {
 		return nil
 	}
+	if r, ok := err.(interface{ Redact([]string) error }); ok {
+		return r.Redact(env)
+	}
 	if _, ok := err.(*exec.ExitError); ok {
 		return err
 	}
