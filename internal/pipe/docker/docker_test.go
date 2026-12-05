@@ -152,6 +152,11 @@ func TestDockerCommandHelper(_ *testing.T) {
 		return
 	}
 
+	if msg := os.Getenv("DOCKER_ENV_HELPER_STDERR"); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+		os.Exit(1)
+	}
+
 	value := os.Getenv(os.Getenv("DOCKER_ENV_HELPER_KEY"))
 	if record := os.Getenv("DOCKER_ENV_HELPER_RECORD"); record != "" {
 		if err := os.WriteFile(record, []byte(value), 0o644); err != nil {
@@ -1871,5 +1876,40 @@ func TestDockerBuildRetries(t *testing.T) {
 			nil,
 		))
 		require.Equal(t, int32(1), im.calls.Load())
+	})
+}
+
+func TestRunCommandRetriesMaskedErrors(t *testing.T) {
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
+	t.Setenv("GO_WANT_DOCKER_COMMAND_HELPER", "1")
+	t.Setenv("TEST_CREDENTIALS", "Unavailable")
+
+	ctx := testctx.Wrap(t.Context())
+
+	t.Run("build and push 503", func(t *testing.T) {
+		t.Setenv("DOCKER_ENV_HELPER_STDERR", "received unexpected HTTP status: 503 Service Unavailable")
+
+		err := runCommand(ctx, t.TempDir(), os.Args[0], "-test.run=TestDockerCommandHelper")
+		require.Error(t, err)
+		require.True(t, isRetriableBuild(err))
+		require.Contains(t, err.Error(), "503 Service $TEST_CREDENTIALS")
+		require.NotContains(t, err.Error(), "Unavailable")
+
+		_, err = runCommandWithOutput(ctx, t.TempDir(), os.Args[0], "-test.run=TestDockerCommandHelper")
+		require.Error(t, err)
+		require.True(t, isRetriablePush(err))
+		require.Contains(t, err.Error(), "503 Service $TEST_CREDENTIALS")
+		require.NotContains(t, err.Error(), "Unavailable")
+	})
+
+	t.Run("manifest verification", func(t *testing.T) {
+		t.Setenv("TEST_CREDENTIALS", "verification failed")
+		t.Setenv("DOCKER_ENV_HELPER_STDERR", "manifest verification failed for digest sha256:abc")
+
+		err := runCommand(ctx, t.TempDir(), os.Args[0], "-test.run=TestDockerCommandHelper")
+		require.Error(t, err)
+		require.True(t, isRetriableManifestCreate(err))
+		require.Contains(t, err.Error(), "manifest $TEST_CREDENTIALS for digest")
+		require.NotContains(t, err.Error(), "verification failed")
 	})
 }

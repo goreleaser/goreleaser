@@ -1094,6 +1094,38 @@ func TestIsRetriableBuild(t *testing.T) {
 	})
 }
 
+func TestDoBuildRetriesMasked503(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh")
+
+	binDir := t.TempDir()
+	attemptsFile := filepath.Join(t.TempDir(), "attempts")
+	script := "#!/bin/sh\necho x >> " + attemptsFile + "\necho 'received unexpected HTTP status: 503 Service Unavailable' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755))
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_CREDENTIALS", "Unavailable")
+
+	ctx := testctx.Wrap(t.Context())
+	_, err := doBuild(ctx, config.DockerV2{
+		ID: "test",
+		Retry: config.Retry{
+			Attempts: 2,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+	}, t.TempDir(), []string{"buildx", "build", "."})
+	require.Error(t, err)
+
+	attempts, readErr := os.ReadFile(attemptsFile)
+	require.NoError(t, readErr)
+	require.Equal(t, 2, strings.Count(string(attempts), "x"))
+
+	de, ok := errors.AsType[gerrors.ErrDetailed](err)
+	require.True(t, ok)
+	require.Contains(t, de.Output(), "503 Service $TEST_CREDENTIALS")
+	require.NotContains(t, de.Output(), "Unavailable")
+}
+
 func TestTagSuffix(t *testing.T) {
 	for plat, suffix := range map[string]string{
 		"linux/amd64":   "amd64",

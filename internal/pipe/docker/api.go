@@ -10,6 +10,7 @@ import (
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/logext"
+	v2 "github.com/goreleaser/goreleaser/v2/internal/pipe/docker/v2"
 	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
@@ -44,18 +45,39 @@ type manifester interface {
 	Push(ctx *context.Context, manifest string, flags []string) (digest string, err error)
 }
 
+type cmdError struct {
+	err               error
+	retriableBuild    bool
+	retriablePush     bool
+	retriableManifest bool
+}
+
+func (e cmdError) Error() string { return e.err.Error() }
+func (e cmdError) Unwrap() error { return e.err }
+
+func newCmdError(rawErr, redactedErr error, rawOut, redactedOut string) error {
+	rawCombined := fmt.Errorf("%w: %s", rawErr, rawOut)
+	return cmdError{
+		err:               fmt.Errorf("%w: %s", redactedErr, redactedOut),
+		retriableBuild:    v2.IsRetriableBuild(rawCombined),
+		retriablePush:     isRetriablePush(rawCombined),
+		retriableManifest: isRetriableManifestCreate(rawCombined),
+	}
+}
+
 func runCommand(ctx *context.Context, dir, binary string, args ...string) error {
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), ctx.Env.Strings()...)
 
-	var b bytes.Buffer
+	var b, raw bytes.Buffer
 	w := gio.Safe(&b)
+	rawW := gio.Safe(&raw)
 	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
 	stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-	cmd.Stderr = stderr
-	cmd.Stdout = stdout
+	cmd.Stderr = io.MultiWriter(stderr, rawW)
+	cmd.Stdout = io.MultiWriter(stdout, rawW)
 
 	log.
 		WithField("cmd", redact.Strings([]string{binary, args[0]}, cmd.Env)).
@@ -66,7 +88,7 @@ func runCommand(ctx *context.Context, dir, binary string, args ...string) error 
 	stderrErr := stderr.Close()
 	stdoutErr := stdout.Close()
 	if runErr != nil {
-		return fmt.Errorf("%w: %s", redact.Error(runErr, cmd.Env), b.String())
+		return newCmdError(runErr, redact.Error(runErr, cmd.Env), raw.String(), b.String())
 	}
 	if stderrErr != nil {
 		return stderrErr
@@ -83,10 +105,10 @@ func runCommandWithOutput(ctx *context.Context, dir, binary string, args ...stri
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), ctx.Env.Strings()...)
 
-	var b bytes.Buffer
+	var b, rawStderr bytes.Buffer
 	w := gio.Safe(&b)
 	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-	cmd.Stderr = stderr
+	cmd.Stderr = io.MultiWriter(stderr, &rawStderr)
 
 	log.
 		WithField("cmd", redact.Strings([]string{binary, args[0]}, cmd.Env)).
@@ -104,7 +126,7 @@ func runCommandWithOutput(ctx *context.Context, dir, binary string, args ...stri
 		return nil, closeErr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", redact.Error(err, cmd.Env), b.String())
+		return nil, newCmdError(err, redact.Error(err, cmd.Env), rawStderr.String()+string(out), b.String())
 	}
 
 	return out, nil

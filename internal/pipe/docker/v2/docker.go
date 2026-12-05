@@ -290,19 +290,23 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 			redactedCmdArgs := redact.Strings(cmd.Args, cmd.Env)
 			log.WithField("arg", redactedCmdArgs[1:]).
 				Debug("running docker build")
-			var b bytes.Buffer
+			var b, raw bytes.Buffer
 			w := gio.Safe(&b)
+			rawW := gio.Safe(&raw)
 			stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
 			stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-			cmd.Stderr = stderr
-			cmd.Stdout = stdout
+			cmd.Stderr = io.MultiWriter(stderr, rawW)
+			cmd.Stdout = io.MultiWriter(stdout, rawW)
 			runErr := cmd.Run()
 			stderrErr := stderr.Close()
 			stdoutErr := stdout.Close()
 			if runErr != nil {
 				redactedErr := redact.Error(runErr, cmd.Env)
-				if isFileNotFoundError(b.String()) {
-					return gerrors.Wrap(
+				rawOut := raw.String()
+				retriable := isRetriableBuildOutput(rawOut) || isRetriableBuildOutput(runErr.Error())
+				var wrapped error
+				if isFileNotFoundError(rawOut) {
+					wrapped = gerrors.Wrap(
 						redactedErr,
 						gerrors.WithMessage("could not build docker image"),
 						gerrors.WithOutput(b.String()),
@@ -311,16 +315,18 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 							"details", fileNotFoundDetails(wd),
 						),
 					)
+				} else {
+					wrapped = gerrors.Wrap(
+						redactedErr,
+						gerrors.WithMessage("could not build docker image"),
+						gerrors.WithOutput(b.String()),
+						gerrors.WithDetails(
+							"args", strings.Join(redactedCmdArgs, " "),
+							"id", d.ID,
+						),
+					)
 				}
-				return gerrors.Wrap(
-					redactedErr,
-					gerrors.WithMessage("could not build docker image"),
-					gerrors.WithOutput(b.String()),
-					gerrors.WithDetails(
-						"args", strings.Join(redactedCmdArgs, " "),
-						"id", d.ID,
-					),
-				)
+				return buildError{err: wrapped, retriable: retriable}
 			}
 			if stderrErr != nil {
 				return stderrErr
@@ -844,6 +850,14 @@ func tplMapFlags(tpl *tmpl.Template, flag string, m map[string]string) ([]string
 	return result, nil
 }
 
+type buildError struct {
+	err       error
+	retriable bool
+}
+
+func (e buildError) Error() string { return e.err.Error() }
+func (e buildError) Unwrap() error { return e.err }
+
 // IsRetriableBuild reports whether a failed docker build is worth retrying.
 //
 // Besides genuine network errors, docker builds routinely fail for transient
@@ -854,6 +868,9 @@ func IsRetriableBuild(err error) bool {
 	if err == nil {
 		return false
 	}
+	if e, ok := errors.AsType[buildError](err); ok {
+		return e.retriable
+	}
 	// For build errors we care about the command output, which docker v2 keeps
 	// in the detailed error; v1 embeds it in the error message itself.
 	var out string
@@ -862,6 +879,10 @@ func IsRetriableBuild(err error) bool {
 	} else {
 		out = err.Error()
 	}
+	return isRetriableBuildOutput(out)
+}
+
+func isRetriableBuildOutput(out string) bool {
 	if retryx.IsNetworkError(errors.New(out)) {
 		return true
 	}
