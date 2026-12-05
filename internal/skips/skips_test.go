@@ -59,4 +59,25 @@ func TestComplete(t *testing.T) {
 		[]string{"announce", "archive", "aur", "aur-source"},
 		skips.Release.Complete("a"),
 	)
+	require.Equal(
+		t,
+		[]string{"packslip", "publish"},
+		skips.Release.Complete("p"),
+	)
+}
+
+func TestPackslipSkipScope(t *testing.T) {
+	t.Run("allowed on release", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		require.NoError(t, skips.SetRelease(ctx, "packslip"))
+		require.True(t, skips.Any(ctx, skips.Packslip))
+	})
+	t.Run("disallowed on build", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		require.ErrorContains(t, skips.SetBuild(ctx, "packslip"), "--skip=packslip is not allowed.")
+	})
+	t.Run("sign does not imply packslip", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context(), testctx.Skip(skips.Sign))
+		require.False(t, skips.Any(ctx, skips.Packslip))
+	})
 }
