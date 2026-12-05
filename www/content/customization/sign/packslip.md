@@ -147,7 +147,9 @@ cosign verify-blob-attestation \
 
 ## What is described
 
-- Go executables packaged in `tar`, `tar.gz` (`tgz`), `tar.xz` (`txz`), `tar.zst`
+- Go executables (across supported platforms) and verified Linux ELF executables
+  built by `node`, `rust`, `zig`, `bun` (excluding `-modern` targets), and
+  `deno`, packaged in `tar`, `tar.gz` (`tgz`), `tar.xz` (`txz`), `tar.zst`
   (`tzst`), `zip`, `gz`, or `xz` archives, or uploaded as raw binaries
   (`formats: [binary]`). Format aliases (`tgz`, `txz`, `tzst`) keep their
   uploaded file names and download URLs while signing canonical Packslip format
@@ -181,7 +183,26 @@ cosign verify-blob-attestation \
   `release.ids` filtering). Unsupported selected outputs fail preflight before
   requesting an OIDC token or creating the release; use `packslips[].ids` (or
   `release.ids`) to exclude unsupported sibling archives.
-- No Linux `libc` or `requires.libs` metadata is inferred or emitted.
+- Verified Linux ELF executable linkage:
+  - Verified static Linux ELF executables omit `libc` and emit
+    `requires.libs: []`.
+  - Verified dynamically linked Linux ELF executables using a standard GNU
+    (`glibc`) or `musl` dynamic loader emit `libc: "gnu"` or `libc: "musl"` and
+    omit `requires`.
+  - Distinct Linux runtimes for the same OS, architecture, variant, and format
+    (for example, GNU, musl, and static builds) coexist in the same manifest;
+    duplicate selectors for the same runtime fail validation.
+  - Opaque Linux executables (such as non-ELF outputs, binaries already packed
+    before GoReleaser runs, or binaries modified after `upx` runs) omit both
+    `libc` and `requires` instead of guessing.
+  - When GoReleaser's `upx` pipe packs a Linux executable, pre-UPX linkage
+    evidence is carried to archiving via SHA-256 verification of the packed
+    binary.
+  - Archives mixing conflicting Linux runtimes (static vs dynamic, GNU vs musl,
+    or opaque vs proven), executables with mismatched ELF architecture,
+    unsupported dynamic loaders, ARM float-ABI mismatches, or target `libc`
+    conflicts fail validation. Non-executable `archives[].files` entries do not
+    affect Linux linkage inspection.
 - The final bytes produced after signing, notarizing, and artifact refresh.
 - Asset file names using ASCII letters, digits, `.`, `_`, and `-` without a
   leading or trailing `.` (to prevent GitHub from rewriting asset names after

@@ -225,6 +225,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		a.Extra[artifact.ExtranDynLink] = true
 	}
 
+	base.RecordLinuxExecutable(a)
 	ctx.Artifacts.Add(a)
 	return nil
 }

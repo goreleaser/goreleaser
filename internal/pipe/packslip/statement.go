@@ -63,6 +63,7 @@ type StatementMetadata struct {
 type selectorKey struct {
 	os      string
 	arch    string
+	libc    string
 	variant string
 	format  string
 }
@@ -134,13 +135,14 @@ func PrepareStatement(candidates []StatementCandidate) (PreparedStatement, error
 		sel := selectorKey{
 			os:      described.OS,
 			arch:    described.Arch,
+			libc:    described.Libc,
 			variant: described.Variant,
 			format:  described.Format,
 		}
 		if prev, dup := seenSelectors[sel]; dup {
 			return PreparedStatement{}, fmt.Errorf(
 				"packslip: duplicate install selector (%s, format %s) for %q and %q",
-				formatTarget(described.OS, described.Arch, described.Variant), described.Format, prev, uploadName,
+				formatTarget(described.OS, described.Arch, described.Libc, described.Variant), described.Format, prev, uploadName,
 			)
 		}
 		seenSelectors[sel] = uploadName
@@ -214,13 +216,16 @@ func (r resolvedTarget) String() string {
 	if r.universal {
 		return path.Join(r.os, "universal")
 	}
-	return formatTarget(r.os, r.arch, r.variant)
+	return formatTarget(r.os, r.arch, "", r.variant)
 }
 
-func formatTarget(osName, arch, variant string) string {
+func formatTarget(osName, arch, libc, variant string) string {
 	parts := []string{osName}
 	if arch != "" {
 		parts = append(parts, arch)
+	}
+	if libc != "" {
+		parts = append(parts, libc)
 	}
 	if variant != "" {
 		parts = append(parts, variant)
@@ -258,6 +263,18 @@ func describe(out *artifact.ArchiveOutput, uploadName, format string, bare bool,
 				"archive contains executables for mismatched targets: %q (%s) and %q (%s)",
 				memberLabel(out.Members[0]), firstTarget, memberLabel(m), rt,
 			)
+		}
+	}
+
+	var (
+		libc     string
+		requires *upstream.Requires
+	)
+	if firstTarget.os == "linux" {
+		var err error
+		libc, requires, err = resolveLinuxMembers(out.Members)
+		if err != nil {
+			return upstream.Artifact{}, err
 		}
 	}
 
@@ -314,14 +331,91 @@ func describe(out *artifact.ArchiveOutput, uploadName, format string, bare bool,
 	}
 
 	return upstream.Artifact{
-		Name:    uploadName,
-		OS:      firstTarget.os,
-		Arch:    firstTarget.arch,
-		Variant: firstTarget.variant,
-		URL:     downloadURL,
-		Format:  format,
-		Bin:     bins,
+		Name:     uploadName,
+		OS:       firstTarget.os,
+		Arch:     firstTarget.arch,
+		Libc:     libc,
+		Variant:  firstTarget.variant,
+		URL:      downloadURL,
+		Format:   format,
+		Bin:      bins,
+		Requires: requires,
 	}, nil
+}
+
+func resolveLinuxMembers(members []artifact.ArchiveMember) (string, *upstream.Requires, error) {
+	var firstLinkage artifact.LinuxLinkage
+	for i, m := range members {
+		rt := m.LinuxRuntime
+		if rt.GOARCH != "" && rt.GOARCH != m.Target.GOARCH {
+			return "", nil, fmt.Errorf(
+				"executable %q has ELF architecture %q, which does not match target GOARCH %q",
+				memberLabel(m), rt.GOARCH, m.Target.GOARCH,
+			)
+		}
+		if rt.Linkage == artifact.LinuxLinkageDynamicUnsupported {
+			return "", nil, fmt.Errorf(
+				"executable %q uses unsupported Linux dynamic loader %q",
+				memberLabel(m), rt.Interpreter,
+			)
+		}
+		if m.Target.GOARCH == "arm" && rt.ARMFloatABI != "" {
+			if targetABI := expectedARMFloatABI(m.Target.GOARM, m.Target.FloatABI); targetABI != "" && rt.ARMFloatABI != targetABI {
+				return "", nil, fmt.Errorf(
+					"executable %q uses %s loader %q, which conflicts with target ARM float ABI %q",
+					memberLabel(m), rt.ARMFloatABI, rt.Interpreter, targetABI,
+				)
+			}
+		}
+		if m.ExpectedLibc != "" && (rt.Linkage == artifact.LinuxLinkageDynamicGNU || rt.Linkage == artifact.LinuxLinkageDynamicMusl) {
+			if rt.Linkage.String() != m.ExpectedLibc {
+				return "", nil, fmt.Errorf(
+					"executable %q uses %s loader %q, which conflicts with target libc %q",
+					memberLabel(m), rt.Linkage, rt.Interpreter, m.ExpectedLibc,
+				)
+			}
+		}
+		if i == 0 {
+			firstLinkage = rt.Linkage
+			continue
+		}
+		if rt.Linkage != firstLinkage {
+			return "", nil, fmt.Errorf(
+				"archive contains Linux executables with conflicting runtime requirements: %q (%s) and %q (%s)",
+				memberLabel(members[0]), firstLinkage, memberLabel(m), rt.Linkage,
+			)
+		}
+	}
+
+	switch firstLinkage {
+	case artifact.LinuxLinkageDynamicGNU:
+		return "gnu", nil, nil
+	case artifact.LinuxLinkageDynamicMusl:
+		return "musl", nil, nil
+	case artifact.LinuxLinkageStatic:
+		empty := []string{}
+		return "", &upstream.Requires{Libs: &empty}, nil
+	default:
+		return "", nil, nil
+	}
+}
+
+func expectedARMFloatABI(goarm, floatABI string) string {
+	if floatABI != "" {
+		return floatABI
+	}
+	ver, inlineABI, hasComma := strings.Cut(goarm, ",")
+	if hasComma && inlineABI != "" {
+		return inlineABI
+	}
+	switch ver {
+	case "5":
+		return "softfloat"
+	case "6", "7":
+		return "hardfloat"
+	default:
+		return ""
+	}
 }
 
 func resolveMemberTarget(m artifact.ArchiveMember) (resolvedTarget, error) {

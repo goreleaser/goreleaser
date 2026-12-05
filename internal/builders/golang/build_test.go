@@ -2457,3 +2457,146 @@ func TestBuildGoBuildLineEllipsisOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRecordsLinuxExecutable(t *testing.T) {
+	t.Run("static ELF", func(t *testing.T) {
+		folder := testlib.Mktmp(t)
+		require.NoError(t, os.WriteFile("main.go", []byte("package main\nfunc main(){}\n"), 0o644))
+		require.NoError(t, os.WriteFile("go.mod", []byte("module test\ngo 1.24\n"), 0o644))
+		fixture := filepath.Join(t.TempDir(), "static-elf")
+		testlib.WriteStaticELF(t, fixture, "amd64")
+
+		outPath := filepath.Join(folder, "dist", "foo_linux_amd64_v1", "foo")
+		fakeGo := testlib.WriteFakeCopyScript(t, "fake-go", fixture, outPath, "")
+
+		build, err := Default.WithDefaults(config.Build{
+			ID:      "default",
+			Binary:  "foo",
+			Main:    ".",
+			Tool:    fakeGo,
+			Targets: []string{"linux_amd64_v1"},
+		})
+		require.NoError(t, err)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", Builds: []config.Build{build}})
+		require.NoError(t, Default.Build(ctx, build, api.Options{
+			Name:   "foo",
+			Path:   outPath,
+			Target: mustParse(t, "linux_amd64_v1"),
+		}))
+
+		bins := ctx.Artifacts.List()
+		require.Len(t, bins, 1)
+		require.NotNil(t, bins[0].LinuxExecutable)
+		require.Equal(t, artifact.LinuxRuntime{
+			Executable: true,
+			GOARCH:     "amd64",
+			Linkage:    artifact.LinuxLinkageStatic,
+		}, bins[0].LinuxExecutable.Producer)
+		require.False(t, artifact.ExtraOr(*bins[0], artifact.ExtranDynLink, false))
+	})
+
+	t.Run("cgo GNU dynamic ELF", func(t *testing.T) {
+		folder := testlib.Mktmp(t)
+		require.NoError(t, os.WriteFile("main.go", []byte("package main\nfunc main(){}\n"), 0o644))
+		require.NoError(t, os.WriteFile("go.mod", []byte("module test\ngo 1.24\n"), 0o644))
+		fixture := filepath.Join(t.TempDir(), "gnu-elf")
+		testlib.WriteDynamicELF(t, fixture, "amd64", "/lib64/ld-linux-x86-64.so.2")
+
+		outPath := filepath.Join(folder, "dist", "foo_linux_amd64_v1", "foo")
+		fakeGo := testlib.WriteFakeCopyScript(t, "fake-go", fixture, outPath, "")
+
+		build, err := Default.WithDefaults(config.Build{
+			ID:      "default",
+			Binary:  "foo",
+			Main:    ".",
+			Tool:    fakeGo,
+			Targets: []string{"linux_amd64_v1"},
+		})
+		require.NoError(t, err)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", Builds: []config.Build{build}})
+		require.NoError(t, Default.Build(ctx, build, api.Options{
+			Name:   "foo",
+			Path:   outPath,
+			Target: mustParse(t, "linux_amd64_v1"),
+		}))
+
+		bins := ctx.Artifacts.List()
+		require.Len(t, bins, 1)
+		require.NotNil(t, bins[0].LinuxExecutable)
+		require.Equal(t, artifact.LinuxRuntime{
+			Executable:  true,
+			GOARCH:      "amd64",
+			Linkage:     artifact.LinuxLinkageDynamicGNU,
+			Interpreter: "/lib64/ld-linux-x86-64.so.2",
+		}, bins[0].LinuxExecutable.Producer)
+		require.True(t, artifact.ExtraOr(*bins[0], artifact.ExtranDynLink, false))
+	})
+
+	t.Run("unknown native ELF", func(t *testing.T) {
+		folder := testlib.Mktmp(t)
+		require.NoError(t, os.WriteFile("main.go", []byte("package main\nfunc main(){}\n"), 0o644))
+		require.NoError(t, os.WriteFile("go.mod", []byte("module test\ngo 1.24\n"), 0o644))
+		fixture := filepath.Join(t.TempDir(), "opaque")
+		require.NoError(t, os.WriteFile(fixture, []byte("#!/bin/sh\n"), 0o755))
+
+		outPath := filepath.Join(folder, "dist", "foo_linux_amd64_v1", "foo")
+		fakeGo := testlib.WriteFakeCopyScript(t, "fake-go", fixture, outPath, "")
+
+		build, err := Default.WithDefaults(config.Build{
+			ID:      "default",
+			Binary:  "foo",
+			Main:    ".",
+			Tool:    fakeGo,
+			Targets: []string{"linux_amd64_v1"},
+		})
+		require.NoError(t, err)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", Builds: []config.Build{build}})
+		require.NoError(t, Default.Build(ctx, build, api.Options{
+			Name:   "foo",
+			Path:   outPath,
+			Target: mustParse(t, "linux_amd64_v1"),
+		}))
+
+		bins := ctx.Artifacts.List()
+		require.Len(t, bins, 1)
+		require.NotNil(t, bins[0].LinuxExecutable)
+		require.Equal(t, artifact.LinuxLinkageUnknown, bins[0].LinuxExecutable.Producer.Linkage)
+	})
+
+	t.Run("c-archive library does not record LinuxExecutable", func(t *testing.T) {
+		folder := testlib.Mktmp(t)
+		require.NoError(t, os.WriteFile("main.go", []byte("package main\nfunc main(){}\n"), 0o644))
+		require.NoError(t, os.WriteFile("go.mod", []byte("module test\ngo 1.24\n"), 0o644))
+		fixture := filepath.Join(t.TempDir(), "libfoo.a")
+		require.NoError(t, os.WriteFile(fixture, []byte("!<arch>\n"), 0o644))
+
+		outPath := filepath.Join(folder, "dist", "foo_linux_amd64_v1", "libfoo.a")
+		fakeGo := testlib.WriteFakeCopyScript(t, "fake-go", fixture, outPath, "")
+
+		build, err := Default.WithDefaults(config.Build{
+			ID:        "default",
+			Binary:    "libfoo",
+			Main:      ".",
+			Tool:      fakeGo,
+			Targets:   []string{"linux_amd64_v1"},
+			Buildmode: "c-archive",
+		})
+		require.NoError(t, err)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", Builds: []config.Build{build}})
+		require.NoError(t, Default.Build(ctx, build, api.Options{
+			Name:   "libfoo.a",
+			Path:   outPath,
+			Ext:    ".a",
+			Target: mustParse(t, "linux_amd64_v1"),
+		}))
+
+		bins := ctx.Artifacts.List()
+		require.Len(t, bins, 1)
+		require.Equal(t, artifact.CArchive, bins[0].Type)
+		require.Nil(t, bins[0].LinuxExecutable)
+	})
+}

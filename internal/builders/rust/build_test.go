@@ -382,6 +382,8 @@ func TestBuild(t *testing.T) {
 	require.Len(t, bins, 1)
 
 	bin := bins[0]
+	require.NotNil(t, bin.LinuxExecutable)
+	bin.LinuxExecutable = nil
 	require.Equal(t, artifact.Artifact{
 		Name:   "proj",
 		Path:   filepath.ToSlash(options.Path),
@@ -454,6 +456,8 @@ func TestBuildArm(t *testing.T) {
 	require.Len(t, bins, 1)
 
 	bin := bins[0]
+	require.NotNil(t, bin.LinuxExecutable)
+	bin.LinuxExecutable = nil
 	require.Equal(t, artifact.Artifact{
 		Name:   "proj",
 		Path:   filepath.ToSlash(options.Path),
@@ -568,6 +572,88 @@ func TestIsSettingPackage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := isSettingPackage(tt.flags)
 			require.Equal(t, tt.expect, got)
+		})
+	}
+}
+
+func TestBuildRecordsLinuxExecutable(t *testing.T) {
+	cases := []struct {
+		name    string
+		target  string
+		prepare func(tb testing.TB, path string)
+		want    artifact.LinuxRuntime
+		dynLink bool
+		wantAbi string
+	}{
+		{
+			name:   "GNU ELF with glibc version",
+			target: "x86_64-unknown-linux-gnu.2.17",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+			},
+			want: artifact.LinuxRuntime{
+				Executable:  true,
+				GOARCH:      "amd64",
+				Linkage:     artifact.LinuxLinkageDynamicGNU,
+				Interpreter: "/lib64/ld-linux-x86-64.so.2",
+			},
+			dynLink: true,
+			wantAbi: "gnu",
+		},
+		{
+			name:   "static musl ELF",
+			target: "x86_64-unknown-linux-musl",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				testlib.WriteStaticELF(tb, p, "amd64")
+			},
+			want: artifact.LinuxRuntime{
+				Executable: true,
+				GOARCH:     "amd64",
+				Linkage:    artifact.LinuxLinkageStatic,
+			},
+			dynLink: false,
+			wantAbi: "musl",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := testlib.Mktmp(t)
+			require.NoError(t, os.WriteFile("Cargo.toml", []byte("[package]\nname = \"proj\"\nversion = \"0.1.0\"\n"), 0o644))
+			fixture := filepath.Join(t.TempDir(), "fixture")
+			tc.prepare(t, fixture)
+
+			parsed, err := Default.Parse(tc.target)
+			require.NoError(t, err)
+			rt := parsed.(Target)
+			cargoOut := filepath.Join(folder, "target", rt.clean(), "release", "proj")
+			fakeCargo := testlib.WriteFakeCopyScript(t, "fake-cargo", fixture, cargoOut, "")
+
+			build, err := Default.WithDefaults(config.Build{
+				ID:      "default",
+				Tool:    fakeCargo,
+				Targets: []string{tc.target},
+			})
+			require.NoError(t, err)
+
+			outPath := filepath.Join(folder, "dist", "proj_"+tc.target, "proj")
+			require.NoError(t, os.MkdirAll(filepath.Dir(outPath), 0o755))
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist", ProjectName: "proj", Builds: []config.Build{build}})
+			require.NoError(t, Default.Build(ctx, build, api.Options{
+				Name:   "proj",
+				Path:   outPath,
+				Target: parsed,
+			}))
+
+			bins := ctx.Artifacts.List()
+			require.Len(t, bins, 1)
+			require.NotNil(t, bins[0].LinuxExecutable)
+			require.Equal(t, tc.want, bins[0].LinuxExecutable.Producer)
+			require.Equal(t, tc.dynLink, artifact.ExtraOr(*bins[0], artifact.ExtranDynLink, false))
+			require.Equal(t, tc.wantAbi, artifact.ExtraOr(*bins[0], keyAbi, ""))
 		})
 	}
 }

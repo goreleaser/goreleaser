@@ -1,11 +1,18 @@
 package node
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"debug/elf"
 	"debug/macho"
 	"debug/pe"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +22,7 @@ import (
 	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/nodedist"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
@@ -332,4 +340,137 @@ func createFakeExecutable(tb testing.TB, name, unix, windows string) string {
 	path := filepath.Join(dir, name)
 	require.NoError(tb, os.WriteFile(path, []byte(unix), 0o755))
 	return path
+}
+
+func TestBuildRecordsLinuxExecutable(t *testing.T) {
+	const version = "v25.5.0"
+
+	cases := []struct {
+		name    string
+		target  string
+		goarch  string
+		prepare func(tb testing.TB, path string)
+		want    artifact.LinuxRuntime
+	}{
+		{
+			name:   "GNU ELF",
+			target: "linux-x64",
+			goarch: "amd64",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				testlib.WriteDynamicELF(tb, p, "amd64", "/lib64/ld-linux-x86-64.so.2")
+			},
+			want: artifact.LinuxRuntime{
+				Executable:  true,
+				GOARCH:      "amd64",
+				Linkage:     artifact.LinuxLinkageDynamicGNU,
+				Interpreter: "/lib64/ld-linux-x86-64.so.2",
+			},
+		},
+		{
+			name:   "musl ELF",
+			target: "linux-arm64",
+			goarch: "arm64",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				testlib.WriteDynamicELF(tb, p, "arm64", "/lib/ld-musl-aarch64.so.1")
+			},
+			want: artifact.LinuxRuntime{
+				Executable:  true,
+				GOARCH:      "arm64",
+				Linkage:     artifact.LinuxLinkageDynamicMusl,
+				Interpreter: "/lib/ld-musl-aarch64.so.1",
+			},
+		},
+		{
+			name:   "opaque non-ELF output",
+			target: "linux-x64",
+			goarch: "amd64",
+			prepare: func(tb testing.TB, p string) {
+				tb.Helper()
+				require.NoError(tb, os.WriteFile(p, []byte("not an elf"), 0o755))
+			},
+			want: artifact.LinuxRuntime{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := testlib.Mktmp(t)
+			require.NoError(t, os.WriteFile("index.js", []byte("console.log('hi')\n"), 0o644))
+			require.NoError(t, os.WriteFile("package.json", []byte(`{"engines":{"node":"25.5.0"}}`), 0o644))
+
+			// Serve a tiny fake node tarball via httptest so ensureNode works offline.
+			name := "node-" + version + "-" + tc.target
+			var archive bytes.Buffer
+			gz := gzip.NewWriter(&archive)
+			tw := tar.NewWriter(gz)
+			data := []byte("fake node binary")
+			require.NoError(t, tw.WriteHeader(&tar.Header{Name: name + "/bin/node", Mode: 0o755, Size: int64(len(data))}))
+			_, err := tw.Write(data)
+			require.NoError(t, err)
+			require.NoError(t, tw.Close())
+			require.NoError(t, gz.Close())
+
+			prevReleases := nodedist.Releases
+			nodedist.Releases = func() map[string]map[string]string {
+				return map[string]map[string]string{
+					version: {
+						name + ".tar.gz": fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())),
+					},
+				}
+			}
+			t.Cleanup(func() { nodedist.Releases = prevReleases })
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(archive.Bytes())
+			}))
+			t.Cleanup(server.Close)
+
+			serverURL, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			prevTransport := http.DefaultClient.Transport
+			http.DefaultClient.Transport = &nodeRedirectTransport{target: serverURL, base: server.Client().Transport}
+			t.Cleanup(func() { http.DefaultClient.Transport = prevTransport })
+
+			fixture := filepath.Join(t.TempDir(), "fixture")
+			tc.prepare(t, fixture)
+			outPath := filepath.Join(folder, "dist", "proj_"+tc.target, "proj")
+			fakeNode := testlib.WriteFakeCopyScript(t, "fake-node", fixture, outPath, version)
+
+			parsed, err := Default.Parse(tc.target)
+			require.NoError(t, err)
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: "dist"})
+			require.NoError(t, Default.Build(ctx, config.Build{
+				ID:   "default",
+				Dir:  ".",
+				Main: "index.js",
+				Tool: fakeNode,
+			}, api.Options{
+				Name:   "proj",
+				Path:   outPath,
+				Target: parsed,
+			}))
+
+			bins := ctx.Artifacts.List()
+			require.Len(t, bins, 1)
+			require.NotNil(t, bins[0].LinuxExecutable)
+			require.Equal(t, tc.want, bins[0].LinuxExecutable.Producer)
+			// Node must not set legacy DynamicallyLinked.
+			testlib.RequireNoExtraField(t, bins[0], artifact.ExtranDynLink)
+		})
+	}
+}
+
+type nodeRedirectTransport struct {
+	target *url.URL
+	base   http.RoundTripper
+}
+
+func (r *nodeRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = r.target.Scheme
+	clone.URL.Host = r.target.Host
+	return r.base.RoundTrip(clone)
 }
