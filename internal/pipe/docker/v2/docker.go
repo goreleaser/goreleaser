@@ -292,22 +292,17 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 				Debug("running docker build")
 			var b bytes.Buffer
 			w := gio.Safe(&b)
-			stdoutMatch := newBuildOutputMatcher()
-			stderrMatch := newBuildOutputMatcher()
 			stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
 			stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-			cmd.Stderr = io.MultiWriter(stderr, stderrMatch)
-			cmd.Stdout = io.MultiWriter(stdout, stdoutMatch)
+			cmd.Stderr = stderr
+			cmd.Stdout = stdout
 			runErr := cmd.Run()
 			stderrErr := stderr.Close()
 			stdoutErr := stdout.Close()
 			if runErr != nil {
 				redactedErr := redact.Error(runErr, cmd.Env)
-				retriable := stdoutMatch.matched[0] || stderrMatch.matched[0] || isRetriableBuildOutput(runErr.Error())
-				fileNotFound := stdoutMatch.matched[1] || stderrMatch.matched[1]
-				var wrapped error
-				if fileNotFound {
-					wrapped = gerrors.Wrap(
+				if isFileNotFoundError(b.String()) {
+					return gerrors.Wrap(
 						redactedErr,
 						gerrors.WithMessage("could not build docker image"),
 						gerrors.WithOutput(b.String()),
@@ -316,18 +311,16 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 							"details", redact.String(fileNotFoundDetails(wd), cmd.Env),
 						),
 					)
-				} else {
-					wrapped = gerrors.Wrap(
-						redactedErr,
-						gerrors.WithMessage("could not build docker image"),
-						gerrors.WithOutput(b.String()),
-						gerrors.WithDetails(
-							"args", strings.Join(redactedCmdArgs, " "),
-							"id", d.ID,
-						),
-					)
 				}
-				return buildError{err: wrapped, retriable: retriable}
+				return gerrors.Wrap(
+					redactedErr,
+					gerrors.WithMessage("could not build docker image"),
+					gerrors.WithOutput(b.String()),
+					gerrors.WithDetails(
+						"args", strings.Join(redactedCmdArgs, " "),
+						"id", d.ID,
+					),
+				)
 			}
 			if stderrErr != nil {
 				return stderrErr
@@ -851,55 +844,6 @@ func tplMapFlags(tpl *tmpl.Template, flag string, m map[string]string) ([]string
 	return result, nil
 }
 
-const maxMarkerOverlap = 128
-
-// streamMatcher evaluates substring predicates incrementally across Write calls
-// while retaining at most maxMarkerOverlap trailing bytes.
-type streamMatcher struct {
-	tail    []byte
-	checks  []func(string) bool
-	matched []bool
-}
-
-func newBuildOutputMatcher() *streamMatcher {
-	return &streamMatcher{
-		checks:  []func(string) bool{isRetriableBuildOutput, isFileNotFoundError},
-		matched: make([]bool, 2),
-	}
-}
-
-func (m *streamMatcher) Write(p []byte) (int, error) {
-	if len(p) == 0 || !slices.Contains(m.matched, false) {
-		return len(p), nil
-	}
-	window := make([]byte, len(m.tail)+len(p))
-	copy(window, m.tail)
-	copy(window[len(m.tail):], p)
-	s := string(window)
-	for i, check := range m.checks {
-		if !m.matched[i] && check(s) {
-			m.matched[i] = true
-		}
-	}
-	if !slices.Contains(m.matched, false) {
-		m.tail = nil
-		return len(p), nil
-	}
-	if len(window) > maxMarkerOverlap {
-		window = window[len(window)-maxMarkerOverlap:]
-	}
-	m.tail = append(m.tail[:0], window...)
-	return len(p), nil
-}
-
-type buildError struct {
-	err       error
-	retriable bool
-}
-
-func (e buildError) Error() string { return e.err.Error() }
-func (e buildError) Unwrap() error { return e.err }
-
 // IsRetriableBuild reports whether a failed docker build is worth retrying.
 //
 // Besides genuine network errors, docker builds routinely fail for transient
@@ -910,9 +854,6 @@ func IsRetriableBuild(err error) bool {
 	if err == nil {
 		return false
 	}
-	if e, ok := errors.AsType[buildError](err); ok {
-		return e.retriable
-	}
 	// For build errors we care about the command output, which docker v2 keeps
 	// in the detailed error; v1 embeds it in the error message itself.
 	var out string
@@ -921,10 +862,6 @@ func IsRetriableBuild(err error) bool {
 	} else {
 		out = err.Error()
 	}
-	return isRetriableBuildOutput(out)
-}
-
-func isRetriableBuildOutput(out string) bool {
 	if retryx.IsNetworkError(errors.New(out)) {
 		return true
 	}

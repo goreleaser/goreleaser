@@ -1094,39 +1094,6 @@ func TestIsRetriableBuild(t *testing.T) {
 	})
 }
 
-func TestDoBuildRetriesMasked503(t *testing.T) {
-	testlib.SkipIfWindows(t, "uses sh")
-
-	binDir := t.TempDir()
-	attemptsFile := filepath.Join(t.TempDir(), "attempts")
-	script := "#!/bin/sh\necho x >> \"$ATTEMPTS_FILE\"\necho 'received unexpected HTTP status: 503 Service Unavailable' >&2\nexit 1\n"
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755))
-
-	t.Setenv("ATTEMPTS_FILE", attemptsFile)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEST_CREDENTIALS", "Unavailable")
-
-	ctx := testctx.Wrap(t.Context())
-	_, err := doBuild(ctx, config.DockerV2{
-		ID: "test",
-		Retry: config.Retry{
-			Attempts: 2,
-			Delay:    time.Millisecond,
-			MaxDelay: time.Millisecond,
-		},
-	}, t.TempDir(), []string{"buildx", "build", "."})
-	require.Error(t, err)
-
-	attempts, readErr := os.ReadFile(attemptsFile)
-	require.NoError(t, readErr)
-	require.Equal(t, 2, strings.Count(string(attempts), "x"))
-
-	de, ok := errors.AsType[gerrors.ErrDetailed](err)
-	require.True(t, ok)
-	require.Contains(t, de.Output(), "503 Service $TEST_CREDENTIALS")
-	require.NotContains(t, de.Output(), "Unavailable")
-}
-
 func TestDoBuildRedactsFileNotFoundDetails(t *testing.T) {
 	testlib.SkipIfWindows(t, "uses sh")
 
@@ -1139,7 +1106,6 @@ func TestDoBuildRedactsFileNotFoundDetails(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(wd, secret+".txt"), []byte("x"), 0o644))
 
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEST_CREDENTIALS", "COPY")
 
 	ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
 		"CONTEXT_ONLY_SECRET": secret,
@@ -1159,27 +1125,6 @@ func TestDoBuildRedactsFileNotFoundDetails(t *testing.T) {
 	require.NotEmpty(t, details)
 	require.Contains(t, details, "$CONTEXT_ONLY_SECRET.txt")
 	require.NotContains(t, details, secret)
-}
-
-func TestStreamMatcherSplitWrites(t *testing.T) {
-	m := newBuildOutputMatcher()
-	_, err := m.Write([]byte(strings.Repeat("a", 512)))
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(m.tail), maxMarkerOverlap)
-
-	_, err = m.Write([]byte("received unexpected HTTP status: 503 Service "))
-	require.NoError(t, err)
-	require.False(t, m.matched[0])
-
-	_, err = m.Write([]byte("Unavailable\n>>> CO"))
-	require.NoError(t, err)
-	require.True(t, m.matched[0])
-	require.False(t, m.matched[1])
-
-	_, err = m.Write([]byte("PY failed: file not found\n"))
-	require.NoError(t, err)
-	require.True(t, m.matched[1])
-	require.Empty(t, m.tail)
 }
 
 func TestTagSuffix(t *testing.T) {

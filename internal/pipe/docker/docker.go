@@ -326,15 +326,8 @@ func dockerBuild(ctx *context.Context, docker config.Docker, root string, images
 		func() error {
 			return imagers[docker.Use].Build(ctx, root, images, buildFlags)
 		},
-		isRetriableBuild,
+		v2.IsRetriableBuild,
 	)
-}
-
-func isRetriableBuild(err error) bool {
-	if e, ok := errors.AsType[cmdError](err); ok {
-		return e.retriableBuild
-	}
-	return v2.IsRetriableBuild(err)
 }
 
 func isFileNotFoundError(out string) bool {
@@ -434,9 +427,6 @@ func dockerPush(ctx *context.Context, image *artifact.Artifact) error {
 }
 
 func isRetriablePush(err error) bool {
-	if e, ok := errors.AsType[cmdError](err); ok {
-		return e.retriablePush
-	}
 	if errors.Is(err, io.EOF) {
 		return true
 	}

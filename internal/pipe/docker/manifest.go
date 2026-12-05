@@ -2,7 +2,6 @@ package docker
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -231,8 +230,5 @@ func withDigest(name string, images []*artifact.Artifact) string {
 }
 
 func isRetriableManifestCreate(err error) bool {
-	if e, ok := errors.AsType[cmdError](err); ok {
-		return e.retriableManifest
-	}
 	return strings.Contains(err.Error(), "manifest verification failed for digest")
 }
