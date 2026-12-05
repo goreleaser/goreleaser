@@ -4,6 +4,7 @@ package redact
 import (
 	"cmp"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 )
@@ -184,6 +185,50 @@ var valuePrefixes = []string{
 func String(s string, env []string) string {
 	return redact(env).Replace(s)
 }
+
+// Strings redacts secret-looking environment variable values in each element
+// of s with their "$NAME" counterparts.
+//
+// Each entry in env should be in "KEY=VALUE" format.
+func Strings(s, env []string) []string {
+	if s == nil {
+		return nil
+	}
+	r := redact(env)
+	out := make([]string, len(s))
+	for i, v := range s {
+		out[i] = r.Replace(v)
+	}
+	return out
+}
+
+// Error returns an error whose message has secret-looking environment variable
+// values replaced with their "$NAME" counterparts, while preserving error
+// unwrapping for [errors.Is] and [errors.As].
+//
+// Each entry in env should be in "KEY=VALUE" format.
+func Error(err error, env []string) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(*exec.ExitError); ok {
+		return err
+	}
+	orig := err.Error()
+	msg := String(orig, env)
+	if msg == orig {
+		return err
+	}
+	return redactedError{err: err, msg: msg}
+}
+
+type redactedError struct {
+	err error
+	msg string
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }
 
 func looksSecret(k, v string) bool {
 	for _, s := range keySuffixes {
