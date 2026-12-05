@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,11 +20,10 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
+	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	upstream "github.com/jdx/packslip/go"
 )
-
-const bundleName = "packslip.sigstore.json"
 
 var githubAssetNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
@@ -35,11 +36,23 @@ type publisher struct {
 	openFile       openWriteCloserFunc
 }
 
+// ActiveEntry is a packslips config entry whose disable template evaluated to false.
+type ActiveEntry struct {
+	index int
+	cfg   config.Packslip
+}
+
 type preparedBundle struct {
 	name      string
 	path      string
 	project   string
 	statement upstream.Statement
+}
+
+type seenBundle struct {
+	index   int
+	name    string
+	project string
 }
 
 func defaultPublisher() publisher {
@@ -59,68 +72,138 @@ func defaultPublisher() publisher {
 	}
 }
 
-// Enabled reports whether Packslip manifest publishing is active for this release.
-// It returns an error if a disable template is invalid or more than one entry is enabled.
-func Enabled(ctx *context.Context) (bool, error) {
+// ResolveActive evaluates packslips disable templates once and returns all active entries.
+func ResolveActive(ctx *context.Context) ([]ActiveEntry, error) {
 	if len(ctx.Config.Packslips) == 0 || ctx.Snapshot || skips.Any(ctx, skips.Publish, skips.Packslip) {
-		return false, nil
+		return nil, nil
 	}
-	enabled := 0
+	entries := make([]ActiveEntry, 0, len(ctx.Config.Packslips))
 	for i, cfg := range ctx.Config.Packslips {
 		disabled, err := tmpl.New(ctx).Bool(cfg.Disable)
 		if err != nil {
-			return false, fmt.Errorf("packslips[%d].disable: %w", i, err)
+			return nil, fmt.Errorf("packslips[%d].disable: %w", i, err)
 		}
-		if !disabled {
-			enabled++
+		if disabled {
+			continue
 		}
+		entries = append(entries, ActiveEntry{index: i, cfg: cfg})
 	}
-	if enabled == 0 {
-		return false, nil
-	}
-	if enabled > 1 {
-		return false, fmt.Errorf("packslips: at most one enabled entry is supported, found %d", enabled)
-	}
-	return true, nil
+	return entries, nil
 }
 
-// Publish builds, keylessly signs, and writes the Packslip bundle for the planned
-// GitHub.com release uploads. It returns (nil, nil) when no eligible artifacts are selected.
-func Publish(ctx *context.Context, uploads []*artifact.Artifact) (*artifact.Artifact, error) {
-	return defaultPublisher().publish(ctx, uploads)
+// Enabled reports whether Packslip manifest publishing is active for this release.
+// It returns an error if any disable template is invalid.
+func Enabled(ctx *context.Context) (bool, error) {
+	entries, err := ResolveActive(ctx)
+	if err != nil {
+		return false, err
+	}
+	return len(entries) > 0, nil
 }
 
-func (p publisher) publish(ctx *context.Context, uploads []*artifact.Artifact) (*artifact.Artifact, error) {
+// Publish builds, keylessly signs, and writes one Packslip bundle per resolved active
+// monorepo or repository project for the planned GitHub.com release uploads.
+// It returns (nil, nil) when no active entries produce a bundle.
+func Publish(ctx *context.Context, entries []ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	return defaultPublisher().publishEntries(ctx, entries, uploads)
+}
+
+func (p publisher) publish(ctx *context.Context, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+	entries, err := ResolveActive(ctx)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	return p.publishEntries(ctx, entries, uploads)
+}
+
+func (p publisher) publishEntries(
+	ctx *context.Context,
+	entries []ActiveEntry,
+	uploads []*artifact.Artifact,
+) ([]*artifact.Artifact, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
 	downloadBase, owner, repo, err := validateGitHubComScope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := p.prepareBundle(ctx, downloadBase, owner, repo, uploads)
-	if err != nil || prepared == nil {
+
+	activeProjects, prepared, err := p.prepareBundles(ctx, entries, downloadBase, owner, repo, uploads)
+	if err != nil || len(prepared) == 0 {
 		return nil, err
 	}
-	return p.signAndWriteBundle(ctx, prepared)
+
+	return p.signAndWriteBundles(ctx, activeProjects, prepared)
+}
+
+func (p publisher) prepareBundles(
+	ctx *context.Context,
+	entries []ActiveEntry,
+	downloadBase, owner, repo string,
+	uploads []*artifact.Artifact,
+) ([]string, []*preparedBundle, error) {
+	activeProjects := make([]string, 0, len(entries))
+	bundles := make([]*preparedBundle, 0, len(entries))
+	seenProjects := make(map[string]int, len(entries))
+	seenBundles := make(map[string]seenBundle, len(entries))
+
+	for _, entry := range entries {
+		project, name, err := resolveGitHubProject(entry.index, entry.cfg.Project, owner, repo)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if prevIdx, dup := seenProjects[project]; dup {
+			return nil, nil, fmt.Errorf(
+				"packslips[%d].project: duplicate project %q (already configured by packslips[%d])",
+				entry.index, project, prevIdx,
+			)
+		}
+		seenProjects[project] = entry.index
+
+		foldedName := strings.ToLower(name)
+		if prev, dup := seenBundles[foldedName]; dup {
+			return nil, nil, fmt.Errorf(
+				"packslips[%d].project: bundle name %q for %q conflicts with %q for %q (packslips[%d])",
+				entry.index, name, project, prev.name, prev.project, prev.index,
+			)
+		}
+		seenBundles[foldedName] = seenBundle{
+			index:   entry.index,
+			name:    name,
+			project: project,
+		}
+		activeProjects = append(activeProjects, project)
+
+		pb, err := p.prepareBundle(ctx, entry, project, name, downloadBase, owner, repo, uploads)
+		if err != nil {
+			return nil, nil, err
+		}
+		if pb != nil {
+			bundles = append(bundles, pb)
+		}
+	}
+
+	return activeProjects, bundles, nil
 }
 
 func (p publisher) prepareBundle(
 	ctx *context.Context,
+	entry ActiveEntry,
+	project, name string,
 	downloadBase, owner, repo string,
 	uploads []*artifact.Artifact,
 ) (*preparedBundle, error) {
-	selected := make([]*artifact.Artifact, 0, len(uploads))
-	for _, a := range uploads {
-		if a == nil {
-			continue
-		}
-		if a.Type != artifact.UploadableArchive && a.Type != artifact.UploadableBinary {
-			continue
-		}
-		if a.ArchiveOutput == nil {
-			continue
-		}
-		selected = append(selected, a)
-	}
+	selected := selectEntryArtifacts(uploads, entry.cfg.IDs)
 	if len(selected) == 0 {
+		if len(entry.cfg.IDs) > 0 {
+			return nil, fmt.Errorf(
+				"packslips[%d]: ids %v match no eligible release archives or binaries for %q",
+				entry.index, entry.cfg.IDs, project,
+			)
+		}
 		return nil, nil
 	}
 
@@ -145,14 +228,19 @@ func (p publisher) prepareBundle(
 		return nil, err
 	}
 	if prepared.Empty() {
+		if len(entry.cfg.IDs) > 0 {
+			return nil, fmt.Errorf(
+				"packslips[%d]: ids %v match no eligible release archives or binaries for %q",
+				entry.index, entry.cfg.IDs, project,
+			)
+		}
 		return nil, nil
 	}
 
-	if err := checkBundleCollision(ctx.Config.Dist, bundleName, uploads); err != nil {
+	if err := checkBundleCollision(ctx.Config.Dist, name, uploads); err != nil {
 		return nil, err
 	}
 
-	project := "github.com/" + owner + "/" + repo
 	meta := StatementMetadata{
 		Project:      project,
 		Version:      ctx.Version,
@@ -169,14 +257,112 @@ func (p publisher) prepareBundle(
 	}
 
 	return &preparedBundle{
-		name:      bundleName,
-		path:      filepath.Join(ctx.Config.Dist, bundleName),
+		name:      name,
+		path:      filepath.Join(ctx.Config.Dist, name),
 		project:   project,
 		statement: statement,
 	}, nil
 }
 
-func (p publisher) signAndWriteBundle(ctx *context.Context, pb *preparedBundle) (*artifact.Artifact, error) {
+func selectEntryArtifacts(uploads []*artifact.Artifact, ids []string) []*artifact.Artifact {
+	selected := make([]*artifact.Artifact, 0, len(uploads))
+	for _, a := range uploads {
+		if a == nil {
+			continue
+		}
+		if a.Type != artifact.UploadableArchive && a.Type != artifact.UploadableBinary {
+			continue
+		}
+		if a.ArchiveOutput == nil {
+			continue
+		}
+		if len(ids) > 0 && !slices.Contains(ids, a.ID()) {
+			continue
+		}
+		selected = append(selected, a)
+	}
+	return selected
+}
+
+func resolveGitHubProject(index int, raw, owner, repo string) (project, bundle string, err error) {
+	if !isValidProjectSegment(owner) || !isValidProjectSegment(repo) {
+		return "", "", fmt.Errorf("packslip: invalid GitHub repository %q/%q", owner, repo)
+	}
+	canonicalRepo := "github.com/" + strings.ToLower(owner) + "/" + strings.ToLower(repo)
+
+	if raw == "" {
+		project = canonicalRepo
+	} else {
+		parts := strings.Split(raw, "/")
+		if len(parts) < 3 {
+			return "", "", fmt.Errorf(
+				"packslips[%d].project %q: must be %q or a subpath under it",
+				index, raw, canonicalRepo,
+			)
+		}
+		if !isASCII(parts[0]) || !strings.EqualFold(parts[0], "github.com") {
+			return "", "", fmt.Errorf(
+				"packslips[%d].project %q: only github.com projects matching %q are supported",
+				index, raw, canonicalRepo,
+			)
+		}
+		if !isValidProjectSegment(parts[1]) || !isValidProjectSegment(parts[2]) ||
+			!strings.EqualFold(parts[1], owner) ||
+			!strings.EqualFold(parts[2], repo) {
+			return "", "", fmt.Errorf(
+				"packslips[%d].project %q: must match release repository %q",
+				index, raw, canonicalRepo,
+			)
+		}
+		project = canonicalRepo
+		if len(parts) > 3 {
+			for _, seg := range parts[3:] {
+				if !isValidProjectSegment(seg) {
+					return "", "", fmt.Errorf(
+						"packslips[%d].project %q: invalid subpath segment %q",
+						index, raw, seg,
+					)
+				}
+			}
+			project = path.Join(append([]string{canonicalRepo}, parts[3:]...)...)
+		}
+	}
+
+	bundle = upstream.BundleName(project, canonicalRepo)
+	if err := validateGitHubAssetName(bundle); err != nil {
+		return "", "", fmt.Errorf("packslips[%d].project %q: derived bundle %w", index, project, err)
+	}
+	return project, bundle, nil
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidProjectSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	for i := range len(seg) {
+		b := seg[i]
+		isAlphaNum := ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9')
+		if !isAlphaNum && b != '.' && b != '_' && b != '-' && b != '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func (p publisher) signAndWriteBundles(
+	ctx *context.Context,
+	activeProjects []string,
+	bundles []*preparedBundle,
+) ([]*artifact.Artifact, error) {
 	token, err := p.ambientIDToken(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("packslip: could not acquire OIDC token: %w", err)
@@ -185,31 +371,84 @@ func (p publisher) signAndWriteBundle(ctx *context.Context, pb *preparedBundle) 
 	if err != nil {
 		return nil, fmt.Errorf("packslip: could not derive signer identity: %w", err)
 	}
-	if err := upstream.CheckProjectSigner(pb.project, token); err != nil {
-		return nil, fmt.Errorf("packslip: %w", err)
+	for _, project := range activeProjects {
+		if err := upstream.CheckProjectSigner(project, token); err != nil {
+			return nil, fmt.Errorf("packslip: %w", err)
+		}
 	}
 
-	statement := pb.statement
-	statement.Predicate.Identity = identity
-	if err := statement.Validate(); err != nil {
-		return nil, fmt.Errorf("packslip: invalid statement: %w", err)
+	statements := make([]upstream.Statement, len(bundles))
+	for i, pb := range bundles {
+		stmt := pb.statement
+		stmt.Predicate.Identity = identity
+		if err := stmt.Validate(); err != nil {
+			return nil, fmt.Errorf("packslip: invalid statement for %q: %w", pb.project, err)
+		}
+		statements[i] = stmt
 	}
 
-	log.WithField("file", pb.name).Info("signing packslip manifest")
-	bundle, err := p.signKeyless(ctx, statement, token)
-	if err != nil {
-		return nil, fmt.Errorf("packslip: could not sign manifest %s: %w", pb.name, err)
+	signed := make([][]byte, 0, len(bundles))
+	completed := make([]string, 0, len(bundles))
+	for i, pb := range bundles {
+		log.WithField("file", pb.name).WithField("project", pb.project).Info("signing packslip manifest")
+		bundle, err := p.signKeyless(ctx, statements[i], token)
+		if err != nil {
+			return nil, formatPostSignError(
+				fmt.Sprintf("could not sign manifest %s for %s", pb.name, pb.project),
+				completed,
+				err,
+			)
+		}
+		signed = append(signed, bundle)
+		completed = append(completed, fmt.Sprintf("%s (%s)", pb.name, pb.project))
 	}
 
-	if err := writeBundleExclusive(pb.path, bundle, p.openFile); err != nil {
-		return nil, err
+	written := make([]string, 0, len(bundles))
+	artifacts := make([]*artifact.Artifact, 0, len(bundles))
+	for i, pb := range bundles {
+		if err := writeBundleExclusive(pb.path, signed[i], p.openFile); err != nil {
+			cleanupErr := removeCreatedBundles(written)
+			return nil, formatPostSignError(
+				fmt.Sprintf("could not write manifest %s for %s", pb.name, pb.project),
+				completed,
+				errors.Join(err, cleanupErr),
+			)
+		}
+		written = append(written, pb.path)
+		artifacts = append(artifacts, &artifact.Artifact{
+			Type: artifact.UploadableFile,
+			Name: pb.name,
+			Path: pb.path,
+		})
 	}
 
-	return &artifact.Artifact{
-		Type: artifact.UploadableFile,
-		Name: pb.name,
-		Path: pb.path,
-	}, nil
+	return artifacts, nil
+}
+
+func formatPostSignError(action string, completed []string, err error) error {
+	if len(completed) > 0 {
+		return fmt.Errorf(
+			"packslip: %s (already signed: %s; public Rekor transparency log entries may already exist and cannot be rolled back): %w",
+			action,
+			strings.Join(completed, ", "),
+			err,
+		)
+	}
+	return fmt.Errorf(
+		"packslip: %s (public Rekor transparency log entries may already exist and cannot be rolled back): %w",
+		action,
+		err,
+	)
+}
+
+func removeCreatedBundles(paths []string) error {
+	var errs []error
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil {
+			errs = append(errs, fmt.Errorf("cleanup %s: %w", p, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func validateGitHubComScope(ctx *context.Context) (downloadBase, owner, repo string, err error) {

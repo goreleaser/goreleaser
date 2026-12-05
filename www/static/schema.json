@@ -3870,6 +3870,15 @@
 								"type": "boolean"
 							}
 						]
+					},
+					"project": {
+						"type": "string"
+					},
+					"ids": {
+						"items": {
+							"type": "string"
+						},
+						"type": "array"
 					}
 				},
 				"additionalProperties": false,
