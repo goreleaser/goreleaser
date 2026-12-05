@@ -1099,9 +1099,10 @@ func TestDoBuildRetriesMasked503(t *testing.T) {
 
 	binDir := t.TempDir()
 	attemptsFile := filepath.Join(t.TempDir(), "attempts")
-	script := "#!/bin/sh\necho x >> " + attemptsFile + "\necho 'received unexpected HTTP status: 503 Service Unavailable' >&2\nexit 1\n"
+	script := "#!/bin/sh\necho x >> \"$ATTEMPTS_FILE\"\necho 'received unexpected HTTP status: 503 Service Unavailable' >&2\nexit 1\n"
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755))
 
+	t.Setenv("ATTEMPTS_FILE", attemptsFile)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TEST_CREDENTIALS", "Unavailable")
 
