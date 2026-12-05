@@ -126,6 +126,9 @@ GoReleaser Pro is a separate binary, so install it first — see the
 Then pass your license key with the `--key` flag or the `GORELEASER_KEY`
 environment variable.
 
+If you cancel your subscription, your license key keeps working until the end
+of the period you already paid for, and is rejected after that.
+
 If you use the GitHub Action, set the `distribution` option to `goreleaser-pro`.
 Check the [GitHub Actions documentation](/customization/ci/actions/) for more
 details.
