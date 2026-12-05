@@ -209,3 +209,23 @@ func TestGitColumnUI(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "1.2.3\x00commit\n", out)
 }
+
+func TestGitRedactsEnvSecrets(t *testing.T) {
+	const secret = "git-env-secret-987654"
+	ctx := testctx.Wrap(t.Context())
+	ctx.Env["GIT_API_TOKEN"] = secret
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	out, err := git.Run(ctx, "command-"+secret)
+	require.Empty(t, out)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$GIT_API_TOKEN")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$GIT_API_TOKEN")
+}

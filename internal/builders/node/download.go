@@ -10,12 +10,15 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/nodedist"
 	"github.com/goreleaser/goreleaser/v2/internal/packagejson"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
+	gcontext "github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/klauspost/compress/gzip"
 )
 
@@ -110,20 +113,32 @@ func validateNodeSEAVersion(v *semver.Version) error {
 func checkHostNodeVersion(ctx context.Context, tool string, env []string) error {
 	cmd := exec.CommandContext(ctx, tool, "--version") //nolint:gosec
 	cmd.Env = env
+	redactEnv := cmd.Environ()
+	if gctx, ok := ctx.(*gcontext.Context); ok && gctx != nil {
+		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("node: check host node version: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf(
+			"node: check host node version: %w: %s",
+			redact.Error(err, redactEnv),
+			redact.String(strings.TrimSpace(string(out)), redactEnv),
+		)
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) == 0 {
-		return fmt.Errorf("node: check host node version: empty output from %s", tool)
+		return fmt.Errorf("node: check host node version: empty output from %s", redact.String(tool, redactEnv))
 	}
 	v, err := semver.NewVersion(strings.TrimPrefix(fields[0], "v"))
 	if err != nil {
-		return fmt.Errorf("node: parse host node version %q: %w", strings.TrimSpace(string(out)), err)
+		return fmt.Errorf(
+			"node: parse host node version %q: %w",
+			redact.String(strings.TrimSpace(string(out)), redactEnv),
+			redact.Error(err, redactEnv),
+		)
 	}
 	if err := validateNodeSEAVersion(v); err != nil {
-		return fmt.Errorf("node: host node %s does not support SEA: %w", tool, err)
+		return fmt.Errorf("node: host node %s does not support SEA: %w", redact.String(tool, redactEnv), err)
 	}
 	return nil
 }

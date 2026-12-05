@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,11 +30,14 @@ func Run(ctx *context.Context, dir string, command, env []string, output bool) e
 	cmd.WaitDelay = time.Second
 	cmd.Env = env
 
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
+	redactedCmd := redact.Strings(command, redactEnv)
+
 	var b bytes.Buffer
 	w := gio.Safe(&b)
 
-	stderr := redact.Writer(io.MultiWriter(logext.NewConditionalWriter(output), w), env)
-	stdout := redact.Writer(io.MultiWriter(logext.NewConditionalWriter(output), w), env)
+	stderr := redact.Writer(io.MultiWriter(logext.NewConditionalWriter(output), w), redactEnv)
+	stdout := redact.Writer(io.MultiWriter(logext.NewConditionalWriter(output), w), redactEnv)
 	cmd.Stderr = stderr
 	cmd.Stdout = stdout
 
@@ -41,8 +45,8 @@ func Run(ctx *context.Context, dir string, command, env []string, output bool) e
 		cmd.Dir = dir
 	}
 
-	log.WithField("cmd", redactArgs(command, cmd.Env)).
-		WithField("dir", dir).
+	log.WithField("cmd", redactedCmd).
+		WithField("dir", redact.String(dir, redactEnv)).
 		Debug("running")
 
 	start := time.Now()
@@ -50,7 +54,7 @@ func Run(ctx *context.Context, dir string, command, env []string, output bool) e
 
 	runErr := cmd.Run()
 	if errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
-		log.WithField("cmd", command[0]).
+		log.WithField("cmd", redactedCmd[0]).
 			Warn("command exited successfully but left its output open: output may be incomplete")
 		runErr = nil
 	}
@@ -58,9 +62,9 @@ func Run(ctx *context.Context, dir string, command, env []string, output bool) e
 	stdoutErr := stdout.Close()
 	if runErr != nil {
 		return gerrors.Wrap(
-			runErr,
+			redact.Error(runErr, redactEnv),
 			gerrors.WithMessage("command failed"),
-			gerrors.WithDetails("cmd", command[0]),
+			gerrors.WithDetails("cmd", redactedCmd[0]),
 			gerrors.WithOutput(strings.TrimSpace(b.String())),
 		)
 	}
@@ -72,12 +76,4 @@ func Run(ctx *context.Context, dir string, command, env []string, output bool) e
 	}
 
 	return nil
-}
-
-func redactArgs(args, env []string) []string {
-	redacted := make([]string, len(args))
-	for i, arg := range args {
-		redacted[i] = redact.String(arg, env)
-	}
-	return redacted
 }

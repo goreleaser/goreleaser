@@ -5,11 +5,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
+	gcontext "github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // IsRepo returns true if current folder is a git repository.
@@ -40,13 +44,19 @@ func RunWithEnv(ctx context.Context, env []string, args ...string) (string, erro
 
 	err := cmd.Run()
 
+	redactEnv := slices.Concat(os.Environ(), cmd.Environ())
+	if gctx, ok := ctx.(*gcontext.Context); ok && gctx != nil {
+		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
+	}
+
 	logArgs := make([]string, len(args))
 	for i, arg := range args {
-		logArgs[i] = RedactURLCredentials(arg)
+		logArgs[i] = redact.String(RedactURLCredentials(arg), redactEnv)
 	}
-	stderrText := RedactURLCredentials(stderr.String())
+	stdoutText := redact.String(RedactURLCredentials(stdout.String()), redactEnv)
+	stderrText := redact.String(RedactURLCredentials(stderr.String()), redactEnv)
 	log.WithField("args", logArgs).
-		WithField("stdout", strings.TrimSpace(RedactURLCredentials(stdout.String()))).
+		WithField("stdout", strings.TrimSpace(stdoutText)).
 		WithField("stderr", strings.TrimSpace(stderrText)).
 		Debug("git command result")
 

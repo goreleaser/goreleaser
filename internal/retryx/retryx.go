@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
 	retry "github.com/avast/retry-go/v4"
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	gcontext "github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // HTTPError carries an HTTP status code alongside the original error.
@@ -89,7 +93,11 @@ func opts(ctx context.Context, c config.Retry, retryIf func(error) bool) []retry
 		retry.MaxDelay(c.MaxDelay),
 		retry.LastErrorOnly(true),
 		retry.OnRetry(func(n uint, err error) {
-			log.WithError(err).WithField("try", n+1).Warn("retrying")
+			redactEnv := os.Environ()
+			if gctx, ok := ctx.(*gcontext.Context); ok && gctx != nil {
+				redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
+			}
+			log.WithError(redact.Error(err, redactEnv)).WithField("try", n+1).Warn("retrying")
 		}),
 	}
 	if retryIf != nil {

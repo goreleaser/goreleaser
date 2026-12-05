@@ -1,6 +1,7 @@
 package retryx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/stretchr/testify/require"
 )
@@ -234,6 +237,29 @@ func TestHTTPError(t *testing.T) {
 		err := HTTP(errors.New("forbidden"), &http.Response{StatusCode: http.StatusForbidden})
 		require.False(t, IsRetriable(err))
 	})
+}
+
+func TestDoRedactsRetryLog(t *testing.T) {
+	const secret = "retry-secret-value-123456"
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	t.Cleanup(func() { log.Log = previous })
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		ctx.Env["RETRY_API_KEY"] = secret
+		var calls atomic.Int32
+		err := Do(ctx, retryConfig(2), func() error {
+			if calls.Add(1) == 1 {
+				return errors.New("transient error with " + secret)
+			}
+			return nil
+		}, nil)
+		require.NoError(t, err)
+	})
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$RETRY_API_KEY")
 }
 
 func TestDoHonorsRetryAfter(t *testing.T) {

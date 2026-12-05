@@ -168,3 +168,30 @@ func TestRunRedactsDebugCommand(t *testing.T) {
 	require.NotContains(t, logs.String(), secret)
 	require.Contains(t, logs.String(), "$API_KEY")
 }
+
+func TestRunRedactsContextEnvAndStartupError(t *testing.T) {
+	var logs bytes.Buffer
+	previousLog := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() {
+		log.Log = previousLog
+	})
+
+	const secret = "shell-ctx-secret-123456"
+	ctx := testctx.Wrap(t.Context())
+	ctx.Env["SHELL_SECRET"] = secret
+
+	err := shell.Run(
+		ctx,
+		filepath.Join(t.TempDir(), "dir-"+secret),
+		[]string{"missing-cmd-" + secret, "--token=" + secret},
+		nil,
+		true,
+	)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$SHELL_SECRET")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$SHELL_SECRET")
+}

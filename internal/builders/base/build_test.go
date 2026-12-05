@@ -212,6 +212,21 @@ func TestExecRedactsSecrets(t *testing.T) {
 		require.NotContains(t, err.Error(), secret)
 		require.Contains(t, err.Error(), "$GITHUB_TOKEN")
 	})
+
+	t.Run("context env and startup error", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		ctx.Env["BUILD_SECRET"] = secret
+		var err error
+		out := captureLogs(t, func() {
+			log.SetLevel(log.DebugLevel)
+			err = Exec(ctx, []string{"missing-builder-" + secret, "--key=" + secret}, nil, "")
+		})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), secret)
+		require.Contains(t, err.Error(), "$BUILD_SECRET")
+		require.NotContains(t, out, secret)
+		require.Contains(t, out, "$BUILD_SECRET")
+	})
 }
 
 func captureLogs(tb testing.TB, fn func()) string {
