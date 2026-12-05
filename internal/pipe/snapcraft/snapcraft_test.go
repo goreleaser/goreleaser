@@ -3,6 +3,7 @@ package snapcraft
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -732,6 +733,14 @@ func TestIsRetriableSnapPush(t *testing.T) {
 	}
 	require.False(t, isRetriableSnapPush(fmt.Errorf("some other error")))
 	require.False(t, isRetriableSnapPush(fmt.Errorf("[404] not found")))
+}
+
+func TestSnapcraftRedactEnv(t *testing.T) {
+	const cred = "macaroon-export-value-123456"
+	t.Setenv("SNAPCRAFT_STORE_CREDENTIALS", cred)
+	ctx := testctx.Wrap(t.Context())
+	env := snapcraftRedactEnv(ctx, exec.CommandContext(t.Context(), "snapcraft"))
+	require.Contains(t, env, "SNAPCRAFT_STORE_CREDENTIALS_SECRET="+cred)
 }
 
 func Test_processChannelsTemplates(t *testing.T) {

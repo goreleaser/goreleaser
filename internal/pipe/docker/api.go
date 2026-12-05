@@ -58,15 +58,15 @@ func runCommand(ctx *context.Context, dir, binary string, args ...string) error 
 	cmd.Stdout = stdout
 
 	log.
-		WithField("cmd", append([]string{binary}, args[0])).
-		WithField("cwd", dir).
-		WithField("args", redactArgs(args[1:], cmd.Env)).
+		WithField("cmd", redact.Strings([]string{binary, args[0]}, cmd.Env)).
+		WithField("cwd", redact.String(dir, cmd.Env)).
+		WithField("args", redact.Strings(args[1:], cmd.Env)).
 		Debug("running")
 	runErr := cmd.Run()
 	stderrErr := stderr.Close()
 	stdoutErr := stdout.Close()
 	if runErr != nil {
-		return fmt.Errorf("%w: %s", runErr, b.String())
+		return fmt.Errorf("%w: %s", redact.Error(runErr, cmd.Env), b.String())
 	}
 	if stderrErr != nil {
 		return stderrErr
@@ -89,9 +89,9 @@ func runCommandWithOutput(ctx *context.Context, dir, binary string, args ...stri
 	cmd.Stderr = stderr
 
 	log.
-		WithField("cmd", append([]string{binary}, args[0])).
-		WithField("cwd", dir).
-		WithField("args", redactArgs(args[1:], cmd.Env)).
+		WithField("cmd", redact.Strings([]string{binary, args[0]}, cmd.Env)).
+		WithField("cwd", redact.String(dir, cmd.Env)).
+		WithField("args", redact.Strings(args[1:], cmd.Env)).
 		Debug("running")
 	out, err := cmd.Output()
 	if out != nil {
@@ -104,16 +104,8 @@ func runCommandWithOutput(ctx *context.Context, dir, binary string, args ...stri
 		return nil, closeErr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", err, b.String())
+		return nil, fmt.Errorf("%w: %s", redact.Error(err, cmd.Env), b.String())
 	}
 
 	return out, nil
-}
-
-func redactArgs(args, env []string) []string {
-	redacted := make([]string, len(args))
-	for i, arg := range args {
-		redacted[i] = redact.String(arg, env)
-	}
-	return redacted
 }

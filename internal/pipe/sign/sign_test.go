@@ -630,6 +630,38 @@ func TestSignArtifacts(t *testing.T) {
 	}
 }
 
+func TestSignRedactsSecrets(t *testing.T) {
+	const secret = "sign-secret-token-123456"
+	dir := t.TempDir()
+	artPath := filepath.Join(dir, "artifact.bin")
+	require.NoError(t, os.WriteFile(artPath, []byte("bin"), 0o644))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dir,
+		Env:  []string{"SIGN_API_TOKEN=" + secret},
+	})
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	_, err := signone(ctx, config.Sign{
+		Cmd:       "missing-signer-" + secret,
+		Args:      []string{"--token=" + secret},
+		Signature: "${artifact}.sig",
+	}, &artifact.Artifact{
+		Name: "artifact.bin",
+		Path: artPath,
+	})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$SIGN_API_TOKEN")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$SIGN_API_TOKEN")
+}
+
 func testSign(
 	tb testing.TB,
 	ctx *context.Context,

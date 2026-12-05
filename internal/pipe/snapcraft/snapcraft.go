@@ -20,6 +20,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/ids"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
 	"github.com/goreleaser/goreleaser/v2/internal/semerrgroup"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
@@ -442,11 +443,16 @@ func create(ctx *context.Context, snap config.Snapcraft, arch string, binaries [
 	}
 
 	snapFile := filepath.Join(ctx.Config.Dist, folder+".snap")
-	log.WithField("snap", snapFile).Info("creating")
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, "snapcraft", "pack", primeDir, "--output", snapFile)
+	redactEnv := snapcraftRedactEnv(ctx, cmd)
+	log.WithField("snap", redact.String(snapFile, redactEnv)).Info("creating")
 	if out, err = cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to generate snap package: %w: %s", err, string(out))
+		return fmt.Errorf(
+			"failed to generate snap package: %w: %s",
+			redact.Error(err, redactEnv),
+			redact.String(string(out), redactEnv),
+		)
 	}
 	if !snap.Publish {
 		return nil
@@ -501,7 +507,8 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 		func() error {
 			/* #nosec */
 			cmd := exec.CommandContext(ctx, "snapcraft", "upload", "--release="+strings.Join(releases, ","), snap.Path)
-			log.WithField("args", cmd.Args).Info("pushing snap")
+			redactEnv := snapcraftRedactEnv(ctx, cmd)
+			log.WithField("args", redact.Strings(cmd.Args, redactEnv)).Info("pushing snap")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				if strings.Contains(string(out), reviewWaitMsg) ||
@@ -510,7 +517,12 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 					log.Warn(reviewWaitMsg)
 					return nil
 				}
-				return fmt.Errorf("failed to push %s package: %w: %s", snap.Path, err, string(out))
+				return fmt.Errorf(
+					"failed to push %s package: %w: %s",
+					redact.String(snap.Path, redactEnv),
+					redact.Error(err, redactEnv),
+					redact.String(string(out), redactEnv),
+				)
 			}
 			return nil
 		},
@@ -522,6 +534,17 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 	ctx.Artifacts.Add(snap)
 	summary.Appendf("Pushed snap `%s` to the Snap Store", snap.Name)
 	return nil
+}
+
+func snapcraftRedactEnv(ctx *context.Context, cmd *exec.Cmd) []string {
+	env := slices.Concat(cmd.Environ(), ctx.Env.Strings())
+	if v := os.Getenv("SNAPCRAFT_STORE_CREDENTIALS"); v != "" {
+		env = append(env, "SNAPCRAFT_STORE_CREDENTIALS_SECRET="+v)
+	}
+	if v := ctx.Env["SNAPCRAFT_STORE_CREDENTIALS"]; v != "" {
+		env = append(env, "SNAPCRAFT_STORE_CREDENTIALS_SECRET="+v)
+	}
+	return env
 }
 
 func processChannelsTemplates(ctx *context.Context, snap config.Snapcraft) ([]string, error) {

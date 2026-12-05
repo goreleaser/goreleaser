@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
 	goversion "github.com/caarlos0/go-version"
+	"github.com/caarlos0/log"
+	"github.com/charmbracelet/fang"
+	"github.com/goreleaser/goreleaser/v2/internal/gerrors"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -126,4 +130,24 @@ func TestShouldDisableLogs(t *testing.T) {
 			require.Equal(t, tC.expect, shouldDisableLogs(tC.args))
 		})
 	}
+}
+
+func TestErrorHandlerRedactsSecrets(t *testing.T) {
+	const secret = "cli-secret-token-123456"
+	t.Setenv("CLI_API_TOKEN", secret)
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	t.Cleanup(func() { log.Log = previous })
+
+	err := gerrors.Wrap(
+		errors.New("raw error "+secret),
+		gerrors.WithMessage("failed with "+secret),
+		gerrors.WithDetails("arg", secret),
+		gerrors.WithOutput("output "+secret),
+	)
+	errorHandler(&logs, fang.Styles{}, err)
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$CLI_API_TOKEN")
 }

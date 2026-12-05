@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/logext"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -207,7 +209,11 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 			cmd.Dir = dir
 			cmd.Env = append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
 			if out, err := cmd.CombinedOutput(); err != nil {
-				return newDetailedErrProxy(err, string(out))
+				redactEnv := slices.Concat(os.Environ(), cmd.Env)
+				return newDetailedErrProxy(
+					redact.Error(err, redactEnv),
+					redact.String(string(out), redactEnv),
+				)
 			}
 			return nil
 		},

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
@@ -183,13 +184,25 @@ func resolveBaseImageDigest(ctx stdctx.Context, ref string) (string, error) {
 		"inspect", ref,
 		"--format", "{{.Manifest.Digest}}",
 	)
+	redactEnv := cmd.Environ()
+	if gctx, ok := ctx.(*context.Context); ok && gctx != nil {
+		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
+	}
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("docker buildx imagetools inspect %s: %w", ref, err)
+		return "", fmt.Errorf(
+			"docker buildx imagetools inspect %s: %w",
+			redact.String(ref, redactEnv),
+			redact.Error(err, redactEnv),
+		)
 	}
 	digest := strings.TrimSpace(string(out))
 	if !strings.HasPrefix(digest, "sha256:") {
-		return "", fmt.Errorf("unexpected digest output for %s: %q", ref, digest)
+		return "", fmt.Errorf(
+			"unexpected digest output for %s: %q",
+			redact.String(ref, redactEnv),
+			redact.String(digest, redactEnv),
+		)
 	}
 	return digest, nil
 }

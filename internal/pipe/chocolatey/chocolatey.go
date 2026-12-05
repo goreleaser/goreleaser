@@ -364,13 +364,9 @@ func (stdCmd) Exec(ctx *context.Context, name string, args ...string) ([]byte, e
 	if i := slices.Index(args, "--api-key"); i >= 0 && i+1 < len(args) {
 		env = append(env, "CHOCOLATEY_API_KEY="+args[i+1])
 	}
-	redactedArgs := make([]string, len(args))
-	for i, arg := range args {
-		redactedArgs[i] = redact.String(arg, env)
-	}
-	log.WithField("cmd", name).
-		WithField("args", redactedArgs).
+	log.WithField("cmd", redact.String(name, env)).
+		WithField("args", redact.Strings(args, env)).
 		Debug("running")
 	out, err := command.CombinedOutput()
-	return []byte(redact.String(string(out), env)), err
+	return []byte(redact.String(string(out), env)), redact.Error(err, env)
 }

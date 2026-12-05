@@ -193,13 +193,15 @@ func create(ctx *context.Context, cfg config.Makeself, plat string, binaries []*
 		return err
 	}
 
-	log := log.WithField("package", filename).WithField("dir", dir)
-	log.Info("creating makeself package")
-
 	arg := makeArg(name, filename, compression, "./"+filepath.Base(script), extraArgs)
 	cmd := exec.CommandContext(ctx, "makeself", arg...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), ctx.Env.Strings()...)
+
+	log := log.WithField("package", redact.String(filename, cmd.Env)).
+		WithField("dir", redact.String(dir, cmd.Env))
+	log.Info("creating makeself package")
+
 	var b bytes.Buffer
 	w := gio.Safe(&b)
 	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
@@ -211,10 +213,10 @@ func create(ctx *context.Context, cfg config.Makeself, plat string, binaries []*
 	stdoutErr := stdout.Close()
 	if runErr != nil {
 		return gerrors.Wrap(
-			runErr,
+			redact.Error(runErr, cmd.Env),
 			gerrors.WithMessage("could not create makeself package"),
 			gerrors.WithDetails(
-				"args", strings.Join(cmd.Args, " "),
+				"args", strings.Join(redact.Strings(cmd.Args, cmd.Env), " "),
 				"id", cfg.ID,
 			),
 			gerrors.WithOutput(b.String()),

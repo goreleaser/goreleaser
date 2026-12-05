@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/caarlos0/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,4 +82,21 @@ func TestCheckPathLiteralExecutable(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestCheckPathRedactsSecrets(t *testing.T) {
+	const secret = "hc-secret-value-987654"
+	t.Setenv("HEALTHCHECK_TOKEN", secret)
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	t.Cleanup(func() { log.Log = previous })
+
+	err := checkPath(t.Context(), map[string]bool{}, "missing-tool-"+secret)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$HEALTHCHECK_TOKEN")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$HEALTHCHECK_TOKEN")
 }

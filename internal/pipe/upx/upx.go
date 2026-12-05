@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
 	"github.com/docker/go-units"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/semerrgroup"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -80,17 +82,24 @@ func compressOne(ctx *context.Context, upx config.UPX, bin *artifact.Artifact) e
 		args = append(args, "--brute")
 	}
 	args = append(args, bin.Path)
-	out, err := exec.CommandContext(ctx, upx.Binary, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, upx.Binary, args...)
+	redactEnv := slices.Concat(cmd.Environ(), ctx.Env.Strings())
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		for _, ke := range knownExceptions {
 			if strings.Contains(string(out), ke) {
-				log.WithField("binary", bin.Path).
+				log.WithField("binary", redact.String(bin.Path, redactEnv)).
 					WithField("exception", ke).
 					Warn("could not pack")
 				return nil
 			}
 		}
-		return fmt.Errorf("could not pack %s: %w: %s", bin.Path, err, string(out))
+		return fmt.Errorf(
+			"could not pack %s: %w: %s",
+			redact.String(bin.Path, redactEnv),
+			redact.Error(err, redactEnv),
+			redact.String(string(out), redactEnv),
+		)
 	}
 
 	sizeAfter := sizeOf(bin.Path)
