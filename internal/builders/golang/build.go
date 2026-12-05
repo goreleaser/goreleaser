@@ -2,6 +2,7 @@ package golang
 
 import (
 	"cmp"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -325,7 +326,9 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		return err
 	}
 
+	cmdBuildmode := effectiveBuildmode(cmd, env)
 	for _, a := range allbinaries {
+		a.GoBuild = classifyGoBuildOutput(a.Path, cmdBuildmode)
 		if err := base.ChTimes(build, tpl.WithArtifact(a), a); err != nil {
 			return err
 		}
@@ -489,6 +492,118 @@ func artifactType(t Target, buildmode string) artifact.Type {
 		}
 	}
 	return artifact.Binary
+}
+
+func effectiveBuildmode(cmd, env []string) string {
+	var goflags string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "GOFLAGS="); ok {
+			goflags = v
+		}
+	}
+	var mode string
+	if tokens, ok := splitGoFlags(goflags); ok {
+		mode = parseBuildmodeFlag(tokens)
+	}
+	if cmdMode := parseBuildmodeFlag(cmd[2:]); cmdMode != "" {
+		mode = cmdMode
+	}
+	return mode
+}
+
+// splitGoFlags tokenizes GOFLAGS using Go's cmd/internal/quoted.Split rules:
+// quotes are recognized only at the start of a field and start the next field
+// immediately after the closing quote.
+func splitGoFlags(s string) ([]string, bool) {
+	isSpace := func(c byte) bool {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+	}
+	var args []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && isSpace(s[i]) {
+			i++
+		}
+		if i == len(s) {
+			break
+		}
+		if s[i] == '\'' || s[i] == '"' {
+			quote := s[i]
+			i++
+			start := i
+			for i < len(s) && s[i] != quote {
+				i++
+			}
+			if i == len(s) {
+				return nil, false
+			}
+			args = append(args, s[start:i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(s) && !isSpace(s[i]) {
+			i++
+		}
+		args = append(args, s[start:i])
+	}
+	return args, true
+}
+
+func parseBuildmodeFlag(args []string) string {
+	var mode string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-o" {
+			break
+		}
+		if v, ok := strings.CutPrefix(arg, "-buildmode="); ok {
+			mode = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(arg, "--buildmode="); ok {
+			mode = v
+			continue
+		}
+		if (arg == "-buildmode" || arg == "--buildmode") && i+1 < len(args) {
+			i++
+			mode = args[i]
+		}
+	}
+	return mode
+}
+
+func classifyGoBuildOutput(path, cmdBuildmode string) *artifact.GoBuildOutput {
+	if info, err := buildinfo.ReadFile(path); err == nil {
+		for _, s := range info.Settings {
+			if s.Key == "-buildmode" && s.Value != "" {
+				kind := artifact.GoOutputLibrary
+				if isExecutableBuildmode(s.Value) {
+					kind = artifact.GoOutputExecutable
+				}
+				return &artifact.GoBuildOutput{
+					OutputKind: kind,
+					Buildmode:  s.Value,
+				}
+			}
+		}
+	}
+	if cmdBuildmode != "" && cmdBuildmode != "default" && !isExecutableBuildmode(cmdBuildmode) {
+		return &artifact.GoBuildOutput{
+			OutputKind: artifact.GoOutputLibrary,
+			Buildmode:  cmdBuildmode,
+		}
+	}
+	return nil
+}
+
+func isExecutableBuildmode(mode string) bool {
+	switch mode {
+	case "exe", "pie":
+		return true
+	default:
+		return false
+	}
 }
 
 func getHeaderArtifactForLibrary(build config.Build, t Target, fullPathWithoutExt string) *artifact.Artifact {
