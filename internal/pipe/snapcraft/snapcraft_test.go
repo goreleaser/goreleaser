@@ -1109,3 +1109,40 @@ exit 0
 	require.Contains(t, logs.String(), "[$SNAP_API_TOKEN]")
 	require.NotContains(t, logs.String(), "503")
 }
+
+func TestSnapcraftPushDoesNotRetryNetworkPhraseWithout5xx(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+
+	dir := t.TempDir()
+	attemptsFile := filepath.Join(dir, "attempts")
+	script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+echo "tls handshake timeout" >&2
+exit 1
+`, attemptsFile)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snapcraft"), []byte(script), 0o755))
+	t.Setenv("PATH", dir)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Retry: config.Retry{
+			Attempts: 3,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+	})
+
+	snap := &artifact.Artifact{
+		Name: "foo.snap",
+		Path: filepath.Join(dir, "foo.snap"),
+		Type: artifact.PublishableSnapcraft,
+		Extra: map[string]any{
+			releasesExtra: []string{"stable"},
+		},
+	}
+
+	err := push(ctx, snap)
+	require.ErrorContains(t, err, "tls handshake timeout")
+	attempts, readErr := os.ReadFile(attemptsFile)
+	require.NoError(t, readErr)
+	require.Equal(t, "x\n", string(attempts))
+}

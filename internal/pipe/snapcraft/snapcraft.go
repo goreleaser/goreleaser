@@ -484,9 +484,17 @@ const (
 	needsReviewMsg = `(NEEDS REVIEW)`
 )
 
+type snapPushError struct {
+	err       error
+	retriable bool
+}
+
+func (e snapPushError) Error() string { return e.err.Error() }
+func (e snapPushError) Unwrap() error { return e.err }
+
 func isRetriableSnapPush(err error) bool {
-	if retryx.IsRetriable(err) {
-		return true
+	if e, ok := errors.AsType[snapPushError](err); ok {
+		return e.retriable
 	}
 	return hasRetriableSnapStatus(err.Error())
 }
@@ -531,10 +539,10 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 					redact.Error(err, redactEnv),
 					redact.String(rawOut, redactEnv),
 				)
-				if hasRetriableSnapStatus(rawOut) || hasRetriableSnapStatus(err.Error()) {
-					return retryx.Retriable(pushErr)
+				return snapPushError{
+					err:       pushErr,
+					retriable: hasRetriableSnapStatus(rawOut) || hasRetriableSnapStatus(err.Error()),
 				}
-				return pushErr
 			}
 			return nil
 		},

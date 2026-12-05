@@ -138,8 +138,9 @@ const goModTpl = `module {{ .BuildID }}`
 
 // ErrProxy happens when something goes wrong while proxying the current go module.
 type ErrProxy struct {
-	err     error
-	details string
+	err       error
+	details   string
+	retriable bool
 }
 
 func newErrProxy(err error) error {
@@ -211,14 +212,11 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				rawOut := string(out)
 				redactEnv := slices.Concat(os.Environ(), cmd.Env)
-				proxyErr := newDetailedErrProxy(
-					redact.Error(err, redactEnv),
-					redact.String(rawOut, redactEnv),
-				)
-				if strings.Contains(rawOut, "404 Not Found") {
-					return retryx.Retriable(proxyErr)
+				return ErrProxy{
+					err:       redact.Error(err, redactEnv),
+					details:   redact.String(rawOut, redactEnv),
+					retriable: strings.Contains(rawOut, "404 Not Found"),
 				}
-				return proxyErr
 			}
 			return nil
 		},
@@ -255,9 +253,6 @@ func copyGoSum(src, dst string) error {
 }
 
 func isProxyRetriable(err error) bool {
-	if retryx.IsRetriable(err) {
-		return true
-	}
 	var e ErrProxy
-	return errors.As(err, &e) && strings.Contains(e.details, "404 Not Found")
+	return errors.As(err, &e) && (e.retriable || strings.Contains(e.details, "404 Not Found"))
 }

@@ -631,3 +631,46 @@ exit 0
 	require.Contains(t, logs.String(), "$PROXY_TOKEN Not Found")
 	require.NotContains(t, logs.String(), "404")
 }
+
+func TestGoModProxyDoesNotRetryNetworkPhraseWithout404(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh fake go binary")
+
+	dir := testlib.Mktmp(t)
+	dist := filepath.Join(dir, "dist")
+	attemptsFile := filepath.Join(dir, "attempts")
+	bin := filepath.Join(t.TempDir(), "go.bin")
+	script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+echo "tls handshake timeout" >&2
+exit 1
+`, attemptsFile)
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Retry: config.Retry{
+			Attempts: 3,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+		GoMod: config.GoMod{
+			Proxy:    true,
+			GoBinary: bin,
+		},
+		Builds: []config.Build{
+			{
+				ID:     "foo",
+				Goos:   []string{runtime.GOOS},
+				Goarch: []string{runtime.GOARCH},
+			},
+		},
+	}, testctx.WithCurrentTag("v1.0.0"), withTestModulePath)
+
+	fakeGoMod(t, ctx.ModulePath)
+
+	err := ProxyPipe{}.Run(ctx)
+	require.ErrorContains(t, err, "tls handshake timeout")
+	attempts, readErr := os.ReadFile(attemptsFile)
+	require.NoError(t, readErr)
+	require.Equal(t, "x\n", string(attempts))
+}
