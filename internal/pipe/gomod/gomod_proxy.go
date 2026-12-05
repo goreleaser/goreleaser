@@ -149,8 +149,9 @@ func newErrProxy(err error) error {
 
 func newDetailedErrProxy(err error, details string) error {
 	return ErrProxy{
-		err:     err,
-		details: details,
+		err:       err,
+		details:   details,
+		retriable: strings.Contains(details, "404 Not Found"),
 	}
 }
 
@@ -254,5 +255,5 @@ func copyGoSum(src, dst string) error {
 
 func isProxyRetriable(err error) bool {
 	var e ErrProxy
-	return errors.As(err, &e) && (e.retriable || strings.Contains(e.details, "404 Not Found"))
+	return errors.As(err, &e) && e.retriable
 }
