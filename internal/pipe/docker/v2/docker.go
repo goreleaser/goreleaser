@@ -906,16 +906,12 @@ func isFileNotFoundError(out string) bool {
 }
 
 // checkBuildxDriver checks if the buildx driver is docker-container and warns if not.
-func checkBuildxDriver(ctx stdctx.Context) {
+func checkBuildxDriver(ctx *context.Context) {
 	driver := getBuildxDriver(ctx)
 	if isDriverValid(driver) {
 		return
 	}
-	redactEnv := os.Environ()
-	if gctx, ok := ctx.(*context.Context); ok && gctx != nil {
-		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
-	}
-	safeDriver := redact.String(driver, redactEnv)
+	safeDriver := redact.String(driver, slices.Concat(ctx.Env.Strings(), os.Environ()))
 	details := logext.Warning("docker buildx is using the ") +
 		logext.Keyword(safeDriver) +
 		logext.Warning(" driver, which isn't tested and may cause issues. ") +
