@@ -290,29 +290,30 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 			redactedCmdArgs := redact.Strings(cmd.Args, cmd.Env)
 			log.WithField("arg", redactedCmdArgs[1:]).
 				Debug("running docker build")
-			var b, raw bytes.Buffer
+			var b bytes.Buffer
 			w := gio.Safe(&b)
-			rawW := gio.Safe(&raw)
+			stdoutMatch := newBuildOutputMatcher()
+			stderrMatch := newBuildOutputMatcher()
 			stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
 			stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-			cmd.Stderr = io.MultiWriter(stderr, rawW)
-			cmd.Stdout = io.MultiWriter(stdout, rawW)
+			cmd.Stderr = io.MultiWriter(stderr, stderrMatch)
+			cmd.Stdout = io.MultiWriter(stdout, stdoutMatch)
 			runErr := cmd.Run()
 			stderrErr := stderr.Close()
 			stdoutErr := stdout.Close()
 			if runErr != nil {
 				redactedErr := redact.Error(runErr, cmd.Env)
-				rawOut := raw.String()
-				retriable := isRetriableBuildOutput(rawOut) || isRetriableBuildOutput(runErr.Error())
+				retriable := stdoutMatch.matched[0] || stderrMatch.matched[0] || isRetriableBuildOutput(runErr.Error())
+				fileNotFound := stdoutMatch.matched[1] || stderrMatch.matched[1]
 				var wrapped error
-				if isFileNotFoundError(rawOut) {
+				if fileNotFound {
 					wrapped = gerrors.Wrap(
 						redactedErr,
 						gerrors.WithMessage("could not build docker image"),
 						gerrors.WithOutput(b.String()),
 						gerrors.WithDetails(
 							"id", d.ID,
-							"details", fileNotFoundDetails(wd),
+							"details", redact.String(fileNotFoundDetails(wd), cmd.Env),
 						),
 					)
 				} else {
@@ -848,6 +849,47 @@ func tplMapFlags(tpl *tmpl.Template, flag string, m map[string]string) ([]string
 		result = append(result, flag, k+"="+v)
 	}
 	return result, nil
+}
+
+const maxMarkerOverlap = 128
+
+// streamMatcher evaluates substring predicates incrementally across Write calls
+// while retaining at most maxMarkerOverlap trailing bytes.
+type streamMatcher struct {
+	tail    []byte
+	checks  []func(string) bool
+	matched []bool
+}
+
+func newBuildOutputMatcher() *streamMatcher {
+	return &streamMatcher{
+		checks:  []func(string) bool{isRetriableBuildOutput, isFileNotFoundError},
+		matched: make([]bool, 2),
+	}
+}
+
+func (m *streamMatcher) Write(p []byte) (int, error) {
+	if len(p) == 0 || !slices.Contains(m.matched, false) {
+		return len(p), nil
+	}
+	window := make([]byte, len(m.tail)+len(p))
+	copy(window, m.tail)
+	copy(window[len(m.tail):], p)
+	s := string(window)
+	for i, check := range m.checks {
+		if !m.matched[i] && check(s) {
+			m.matched[i] = true
+		}
+	}
+	if !slices.Contains(m.matched, false) {
+		m.tail = nil
+		return len(p), nil
+	}
+	if len(window) > maxMarkerOverlap {
+		window = window[len(window)-maxMarkerOverlap:]
+	}
+	m.tail = append(m.tail[:0], window...)
+	return len(p), nil
 }
 
 type buildError struct {

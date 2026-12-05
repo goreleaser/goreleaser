@@ -1913,3 +1913,26 @@ func TestRunCommandRetriesMaskedErrors(t *testing.T) {
 		require.NotContains(t, err.Error(), "verification failed")
 	})
 }
+
+func TestOutputMatcherSplitWrites(t *testing.T) {
+	m := newOutputMatcher()
+	_, err := m.Write([]byte(strings.Repeat("x", 512)))
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(m.tail), maxMarkerOverlap)
+
+	_, err = m.Write([]byte("received unexpected HTTP status: 503 "))
+	require.NoError(t, err)
+	require.False(t, m.matched[0])
+	require.False(t, m.matched[1])
+
+	_, err = m.Write([]byte("Service Unavailable\nmanifest verification "))
+	require.NoError(t, err)
+	require.True(t, m.matched[0])
+	require.True(t, m.matched[1])
+	require.False(t, m.matched[2])
+
+	_, err = m.Write([]byte("failed for digest sha256:abc\n"))
+	require.NoError(t, err)
+	require.True(t, m.matched[2])
+	require.Empty(t, m.tail)
+}
