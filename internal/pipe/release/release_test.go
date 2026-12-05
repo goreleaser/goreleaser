@@ -1624,10 +1624,28 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 		})
 	})
 
-	t.Run("active non-GitHub release fails before CreateRelease", func(t *testing.T) {
+	t.Run("active unsupported forge fails before CreateRelease", func(t *testing.T) {
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Release: config.Release{
 				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+				Gitea:  config.Repo{Owner: "acme", Name: "tool"},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GiteaTokenType)
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "Gitea releases are not supported")
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("active self-managed GitLab release fails before CreateRelease", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			GitLabURLs: config.GitLabURLs{
+				API:      "https://gitlab.example.com/api/v4",
+				Download: "https://gitlab.example.com",
+			},
+			Release: config.Release{
 				GitLab: config.Repo{Owner: "acme", Name: "tool"},
 			},
 			Packslips: []config.Packslip{{}},
@@ -1635,7 +1653,7 @@ func TestDoPublishPackslipGuards(t *testing.T) {
 
 		cl := &client.Mock{}
 		err := doPublish(ctx, cl)
-		require.ErrorContains(t, err, "only GitHub.com releases are supported")
+		require.ErrorContains(t, err, "self-managed GitLab is not supported")
 		require.False(t, cl.CreatedRelease)
 	})
 }
@@ -1864,4 +1882,90 @@ func TestDoPublishPackslipLayer4PreOIDCAndIsolation(t *testing.T) {
 			"packslip.foo.sigstore.json",
 		}, cl.UploadedFileNames)
 	})
+}
+
+func TestRunReleaseDisable(t *testing.T) {
+	t.Run("disabled release with url_template skips cleanly without evaluating template or writing bundle", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePackslipArchive(t, dist, "foo_linux_amd64.tar.gz", "foo", []byte("foo-bytes"))
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				Disable: "true",
+				GitHub:  config.Repo{Owner: "acme", Name: "tools"},
+			},
+			Packslips: []config.Packslip{{
+				IDs:         []string{"foo"},
+				Project:     "github.com/acme/tools/foo",
+				URLTemplate: "https://dl.example.com/{{ .DoesNotExist }}",
+			}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
+		ctx.Artifacts.Add(a)
+
+		skip, err := Pipe{}.Skip(ctx)
+		require.NoError(t, err)
+		require.True(t, skip)
+		require.NoFileExists(t, filepath.Join(dist, "packslip.foo.sigstore.json"))
+	})
+
+	t.Run("templated release.disable skips cleanly", func(t *testing.T) {
+		for tpl, disabled := range map[string]bool{
+			`{{ eq .Version "1.0.0" }}`: true,
+			"{{ .IsSnapshot }}":         false,
+		} {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Release: config.Release{
+					Disable: tpl,
+					GitHub:  config.Repo{Owner: "acme", Name: "tools"},
+				},
+				Packslips: []config.Packslip{{
+					IDs:         []string{"foo"},
+					Project:     "github.com/acme/tools/foo",
+					URLTemplate: "https://dl.example.com/{{ .ArtifactName }}",
+				}},
+			}, testctx.GitHubTokenType, testctx.WithVersion("1.0.0"))
+			skip, err := Pipe{}.Skip(ctx)
+			require.NoError(t, err, tpl)
+			require.Equal(t, disabled, skip, tpl)
+		}
+	})
+}
+
+func TestRunSkipUpload(t *testing.T) {
+	for name, skipTpl := range map[string]string{
+		"literal true":   "true",
+		"templated true": `{{ eq .Version "1.0.0" }}`,
+	} {
+		t.Run(name+" with url_template skips packslip and publishes release without uploads", func(t *testing.T) {
+			dist := t.TempDir()
+			a := makePackslipArchive(t, dist, "foo_linux_amd64.tar.gz", "foo", []byte("foo-bytes"))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				Release: config.Release{
+					SkipUpload: skipTpl,
+					GitHub:     config.Repo{Owner: "acme", Name: "tools"},
+					ExtraFiles: []config.ExtraFile{{Glob: filepath.Join(t.TempDir(), "missing.txt")}},
+				},
+				Packslips: []config.Packslip{{
+					IDs:         []string{"foo"},
+					Project:     "github.com/acme/tools/foo",
+					URLTemplate: "https://dl.example.com/{{ .MalformedTemplateVar }}",
+				}},
+			}, testctx.GitHubTokenType, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
+			ctx.Artifacts.Add(a)
+
+			cl := &client.Mock{}
+			packslipCalled := false
+			err := doPublishWithPackslip(ctx, cl, func(*context.Context, []packslip.ActiveEntry, []*artifact.Artifact) ([]*artifact.Artifact, error) {
+				packslipCalled = true
+				return nil, errors.New("unexpected packslip call")
+			})
+			testlib.AssertSkipped(t, err)
+			require.False(t, packslipCalled)
+			require.True(t, cl.CreatedRelease)
+			require.True(t, cl.ReleasePublished)
+			require.Empty(t, cl.UploadedFileNames)
+			require.NoFileExists(t, filepath.Join(dist, "packslip.foo.sigstore.json"))
+		})
+	}
 }

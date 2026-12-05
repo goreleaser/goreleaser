@@ -234,10 +234,24 @@ packslips:
 			},
 		}, project.Packslips)
 	})
+	t.Run("url_template", func(t *testing.T) {
+		project, err := LoadReader(strings.NewReader(`
+version: 2
+packslips:
+  - project: github.com/acme/tools/foo
+    url_template: "https://downloads.example.org/{{ urlPathEscape .ProjectName }}/{{ urlPathEscape .Tag }}/{{ urlPathEscape .ArtifactName }}"
+`))
+		require.NoError(t, err)
+		require.Equal(t, []Packslip{
+			{
+				Project:     "github.com/acme/tools/foo",
+				URLTemplate: "https://downloads.example.org/{{ urlPathEscape .ProjectName }}/{{ urlPathEscape .Tag }}/{{ urlPathEscape .ArtifactName }}",
+			},
+		}, project.Packslips)
+	})
 	t.Run("rejects unknown fields", func(t *testing.T) {
 		for name, raw := range map[string]string{
 			"name_template": "version: 2\npackslips:\n  - name_template: packslip.sigstore.json\n",
-			"url_template":  "version: 2\npackslips:\n  - url_template: https://example.com/{{ .ArtifactName }}\n",
 			"extra_files":   "version: 2\npackslips:\n  - extra_files: [{glob: foo}]\n",
 		} {
 			t.Run(name, func(t *testing.T) {

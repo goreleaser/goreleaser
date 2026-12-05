@@ -191,17 +191,25 @@ func TestPublishGitHubComScope(t *testing.T) {
 		},
 	}
 
-	t.Run("rejects gitlab even when release.github is populated", func(t *testing.T) {
+	t.Run("rejects gitlab without release.gitlab even when release.github is populated", func(t *testing.T) {
 		ctx := testGitHubContext(t, dist, testctx.GitLabTokenType)
 		_, err := pub.publish(ctx, []*artifact.Artifact{archive})
-		require.ErrorContains(t, err, "only GitHub.com releases are supported")
+		require.ErrorContains(t, err, "release.gitlab owner and name must be set")
 		require.Zero(t, tokenCalls)
 	})
 
 	t.Run("rejects gitea", func(t *testing.T) {
 		ctx := testGitHubContext(t, dist, testctx.GiteaTokenType)
 		_, err := pub.publish(ctx, []*artifact.Artifact{archive})
-		require.ErrorContains(t, err, "only GitHub.com releases are supported")
+		require.ErrorContains(t, err, "Gitea releases are not supported")
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("rejects unknown forge", func(t *testing.T) {
+		ctx := testGitHubContext(t, dist)
+		ctx.TokenType = context.TokenType("bitbucket")
+		_, err := pub.publish(ctx, []*artifact.Artifact{archive})
+		require.ErrorContains(t, err, "unsupported release forge")
 		require.Zero(t, tokenCalls)
 	})
 
@@ -1497,5 +1505,396 @@ func TestPublishMultiEntryAuthAndPartialFailure(t *testing.T) {
 		raced, readErr := os.ReadFile(barPath)
 		require.NoError(t, readErr)
 		require.Equal(t, "raced-second", string(raced))
+	})
+}
+
+func testGitLabContext(t *testing.T, dist string, opts ...testctx.Opt) *context.Context {
+	t.Helper()
+	baseOpts := []testctx.Opt{
+		testctx.GitLabTokenType,
+		testctx.WithVersion("1.2.3"),
+		testctx.WithCurrentTag("v1.2.3"),
+		testctx.WithCommit("0123456789abcdef0123456789abcdef01234567"),
+	}
+	baseOpts = append(baseOpts, opts...)
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "tool",
+		Dist:        dist,
+		Release: config.Release{
+			GitLab: config.Repo{Owner: "Acme/SubGroup", Name: "Tool"},
+		},
+		Packslips: []config.Packslip{{}},
+	}, baseOpts...)
+	ctx.Git.URL = "git@gitlab.com:Acme/SubGroup/Tool.git"
+	return ctx
+}
+
+func TestPublishURLTemplate(t *testing.T) {
+	t.Run("renders HTTPS mirror URL per artifact and preserves escapes and query", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchive(t, dist, "tool_1.2.3_linux_amd64.tar.gz", []byte("archive-bytes"))
+		a.Goos = "linux"
+		ctx := testGitHubContext(t, dist, testctx.WithCurrentTag("v1.2.3/sub"))
+		ctx.Config.ProjectName = "my-tool"
+		ctx.Config.Packslips = []config.Packslip{{
+			URLTemplate: "https://downloads.example.org/{{ urlPathEscape .ProjectName }}/{{ urlPathEscape .Tag }}/{{ urlPathEscape .ArtifactName }}?channel=stable&os={{ .Os }}",
+		}}
+
+		token := fakeToken(t, map[string]any{
+			"iss":              "https://token.actions.githubusercontent.com",
+			"repository":       "acme/tool",
+			"job_workflow_ref": "acme/tool/.github/workflows/release.yml@refs/tags/v1.2.3/sub",
+		})
+		var signed upstream.Statement
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return token, nil },
+			signKeyless: func(_ stdctx.Context, s upstream.Statement, _ string) ([]byte, error) {
+				signed = s
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{a})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Len(t, signed.Predicate.Artifacts, 1)
+		require.Equal(t, "tool_1.2.3_linux_amd64.tar.gz", signed.Predicate.Artifacts[0].Name)
+		require.Equal(
+			t,
+			"https://downloads.example.org/my-tool/v1.2.3%2Fsub/tool_1.2.3_linux_amd64.tar.gz?channel=stable&os=linux",
+			signed.Predicate.Artifacts[0].URL,
+		)
+	})
+
+	t.Run("rejects invalid url_template before OIDC without leaking query secrets", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchive(t, dist, "tool_linux_amd64.tar.gz", []byte("bytes"))
+		const secret = "TOP_SECRET_QUERY_TOKEN"
+
+		cases := map[string]struct {
+			tpl    string
+			errMsg string
+		}{
+			"http":            {tpl: "http://downloads.example.org/{{ .ArtifactName }}?t=" + secret, errMsg: "must use https"},
+			"relative":        {tpl: "/downloads/{{ .ArtifactName }}", errMsg: "must use https"},
+			"opaque":          {tpl: "https:opaque/{{ .ArtifactName }}", errMsg: "must use https"},
+			"no host":         {tpl: "https:///{{ .ArtifactName }}", errMsg: "must have a host"},
+			"userinfo":        {tpl: "https://user:" + secret + "@downloads.example.org/{{ .ArtifactName }}", errMsg: "userinfo"},
+			"fragment":        {tpl: "https://downloads.example.org/{{ .ArtifactName }}#frag", errMsg: "fragment"},
+			"bare fragment":   {tpl: "https://downloads.example.org/{{ .ArtifactName }}#", errMsg: "fragment"},
+			"space":           {tpl: "https://downloads.example.org/my file/{{ .ArtifactName }}", errMsg: "invalid download URL"},
+			"backslash":       {tpl: `https://downloads.example.org\{{ .ArtifactName }}`, errMsg: "invalid download URL"},
+			"bad path escape": {tpl: "https://downloads.example.org/%ZZ/{{ .ArtifactName }}", errMsg: "percent-encoding"},
+			"bad query escape": {
+				tpl:    "https://downloads.example.org/{{ .ArtifactName }}?token=" + secret + "&x=%2G",
+				errMsg: "percent-encoding",
+			},
+			"rendered empty":     {tpl: `{{ if false }}https://example.com/a{{ end }}`, errMsg: "must not be empty"},
+			"unknown template":   {tpl: "https://downloads.example.org/{{ .UnknownField }}?token=" + secret, errMsg: "failed to render template"},
+			"invalid syntax":     {tpl: "https://downloads.example.org/{{ .ArtifactName?token=" + secret, errMsg: "failed to render template"},
+			"failing expression": {tpl: `https://downloads.example.org/{{ .ArtifactName }}?token={{ eq "` + secret + `" 1 }}`, errMsg: "failed to render template"},
+		}
+
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				tokenCalls := 0
+				pub := publisher{
+					ambientIDToken: func(stdctx.Context) (string, error) {
+						tokenCalls++
+						return "", errors.New("unexpected token call")
+					},
+					now:      time.Now,
+					openFile: defaultPublisher().openFile,
+				}
+				ctx := testGitHubContext(t, dist)
+				ctx.Config.Packslips = []config.Packslip{{URLTemplate: tc.tpl}}
+				_, err := pub.publish(ctx, []*artifact.Artifact{a})
+				require.ErrorContains(t, err, "packslips[0].url_template")
+				require.ErrorContains(t, err, a.Name)
+				require.ErrorContains(t, err, tc.errMsg)
+				require.NotContains(t, err.Error(), secret)
+				require.Zero(t, tokenCalls)
+			})
+		}
+	})
+
+	t.Run("rejects duplicate rendered URLs before OIDC and redacts query", func(t *testing.T) {
+		dist := t.TempDir()
+		a1 := makeArchiveArtifact(t, dist, "tool_linux_amd64.tar.gz", "tar.gz", "tool", "linux", artifact.GoTarget{GOARCH: "amd64"}, []byte("a"))
+		a2 := makeArchiveArtifact(t, dist, "tool_linux_arm64.tar.gz", "tar.gz", "tool", "linux", artifact.GoTarget{GOARCH: "arm64"}, []byte("b"))
+
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return "", errors.New("unexpected token call")
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Packslips = []config.Packslip{{
+			URLTemplate: "https://downloads.example.org/same.tar.gz?token=SECRET_DUP",
+		}}
+		_, err := pub.publish(ctx, []*artifact.Artifact{a1, a2})
+		require.ErrorContains(t, err, "duplicate download URL")
+		require.NotContains(t, err.Error(), "SECRET_DUP")
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("url_template does not bypass GitHub asset name validation", func(t *testing.T) {
+		dist := t.TempDir()
+		bad := makePublishArchive(t, dist, "tool with spaces.tar.gz", []byte("bytes"))
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return "", errors.New("unexpected token call")
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Packslips = []config.Packslip{{
+			URLTemplate: "https://downloads.example.org/clean.tar.gz",
+		}}
+		_, err := pub.publish(ctx, []*artifact.Artifact{bad})
+		require.ErrorContains(t, err, "GitHub may rewrite")
+		require.Zero(t, tokenCalls)
+	})
+}
+
+func TestPublishGitLabCom(t *testing.T) {
+	t.Run("signs subgroup release with slash tag and default alias URL", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchive(t, dist, "tool_1.2.3_linux_amd64.tar.gz", []byte("gitlab-archive"))
+		ctx := testGitLabContext(t, dist, testctx.WithCurrentTag("v1.2.3/sub"))
+		ctx.Config.GitLabURLs.API = "https://gitlab.com/api/v4"
+
+		token := fakeToken(t, map[string]any{
+			"iss":               "https://gitlab.com",
+			"project_path":      "Acme/SubGroup/Tool",
+			"ci_config_ref_uri": "gitlab.com/Acme/SubGroup/Tool//.gitlab-ci.yml@refs/tags/v1.2.3/sub",
+		})
+		var signed upstream.Statement
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return token, nil },
+			signKeyless: func(_ stdctx.Context, s upstream.Statement, _ string) ([]byte, error) {
+				signed = s
+				return []byte(`{"gitlab":"bundle"}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{a})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, "packslip.sigstore.json", got[0].Name)
+		require.Equal(t, "gitlab.com/acme/subgroup/tool", signed.Predicate.Project)
+		require.Equal(t, "https://gitlab.com", signed.Predicate.Identity.Issuer)
+		require.Equal(t, "https://gitlab.com/Acme/SubGroup/Tool//.gitlab-ci.yml@refs/tags/v1.2.3/sub", signed.Predicate.Identity.KeyID)
+		require.Len(t, signed.Predicate.Artifacts, 1)
+		require.Equal(
+			t,
+			"https://gitlab.com/Acme/SubGroup/Tool/-/releases/v1.2.3%2Fsub/downloads/tool_1.2.3_linux_amd64.tar.gz",
+			signed.Predicate.Artifacts[0].URL,
+		)
+	})
+
+	t.Run("explicit case-insensitive project and url_template succeed", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchive(t, dist, "a", []byte("short-name"))
+		ctx := testGitLabContext(t, dist)
+		ctx.Config.Packslips = []config.Packslip{{
+			Project:     "GITLAB.COM/acme/subgroup/tool",
+			URLTemplate: "https://mirror.example.org/{{ urlPathEscape .Tag }}/{{ urlPathEscape .ArtifactName }}",
+		}}
+		token := fakeToken(t, map[string]any{
+			"iss":               "https://gitlab.com",
+			"project_path":      "acme/subgroup/tool",
+			"ci_config_ref_uri": "gitlab.com/acme/subgroup/tool//.gitlab-ci.yml@refs/tags/v1.2.3",
+		})
+		var signed upstream.Statement
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return token, nil },
+			signKeyless: func(_ stdctx.Context, s upstream.Statement, _ string) ([]byte, error) {
+				signed = s
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{a})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, "gitlab.com/acme/subgroup/tool", signed.Predicate.Project)
+		require.Equal(t, "https://mirror.example.org/v1.2.3/a", signed.Predicate.Artifacts[0].URL)
+	})
+
+	t.Run("rejects self-managed GitLab, numeric ID, and invalid project before OIDC", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchive(t, dist, "tool_linux_amd64.tar.gz", []byte("bytes"))
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return "", errors.New("unexpected token call")
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		for name, mutate := range map[string]struct {
+			fn     func(*context.Context)
+			errMsg string
+		}{
+			"self-managed api": {
+				fn:     func(ctx *context.Context) { ctx.Config.GitLabURLs.API = "https://gitlab.example.com/api/v4" },
+				errMsg: "self-managed GitLab is not supported",
+			},
+			"self-managed download": {
+				fn:     func(ctx *context.Context) { ctx.Config.GitLabURLs.Download = "https://gitlab.example.com" },
+				errMsg: "self-managed GitLab is not supported",
+			},
+			"http download": {
+				fn:     func(ctx *context.Context) { ctx.Config.GitLabURLs.Download = "http://gitlab.com" },
+				errMsg: "must target https://gitlab.com",
+			},
+			"numeric project id": {
+				fn:     func(ctx *context.Context) { ctx.Config.Release.GitLab = config.Repo{Name: "123456"} },
+				errMsg: "numeric ID",
+			},
+			"monorepo subpath not supported": {
+				fn: func(ctx *context.Context) {
+					ctx.Config.Packslips = []config.Packslip{{Project: "gitlab.com/acme/subgroup/tool/sub"}}
+				},
+				errMsg: "monorepo subpaths are not supported on GitLab.com",
+			},
+			"wrong project": {
+				fn: func(ctx *context.Context) {
+					ctx.Config.Packslips = []config.Packslip{{Project: "gitlab.com/other/tool"}}
+				},
+				errMsg: "must match GitLab.com release repository",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				ctx := testGitLabContext(t, dist)
+				mutate.fn(ctx)
+				_, err := pub.publish(ctx, []*artifact.Artifact{a})
+				require.ErrorContains(t, err, mutate.errMsg)
+				require.Zero(t, tokenCalls)
+			})
+		}
+	})
+
+	t.Run("validates GitLab direct release link names even with url_template", func(t *testing.T) {
+		dist := t.TempDir()
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return "", errors.New("unexpected token call")
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		for _, badName := range []string{
+			"tool 1.tar.gz",
+			"tool+1.tar.gz",
+			"tool%201.tar.gz",
+			"tool#1.tar.gz",
+			"tool?1.tar.gz",
+			".leading.tar.gz",
+			"trailing.",
+			"trailing-",
+			"trailing_",
+			"a..b.tar.gz",
+			strings.Repeat("a", 128),
+		} {
+			t.Run(badName, func(t *testing.T) {
+				ctx := testGitLabContext(t, dist)
+				ctx.Config.Packslips = []config.Packslip{{
+					URLTemplate: "https://mirror.example.org/clean.tar.gz",
+				}}
+				extra := &artifact.Artifact{
+					Type: artifact.UploadableFile,
+					Name: badName,
+				}
+				valid := makePublishArchive(t, dist, "good.tar.gz", []byte("ok"))
+				_, err := pub.publish(ctx, []*artifact.Artifact{valid, extra})
+				require.ErrorContains(t, err, badName)
+				require.ErrorContains(t, err, "rename the asset")
+				require.Zero(t, tokenCalls)
+			})
+		}
+
+		// Max length 127 ("/" + 127 == 128) is valid.
+		require.NoError(t, validateGitLabAssetName(strings.Repeat("a", 127)))
+		require.NoError(t, validateGitLabAssetName("a"))
+	})
+
+	t.Run("rejects invalid GitLab OIDC token claims before signing", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchive(t, dist, "tool_linux_amd64.tar.gz", []byte("bytes"))
+
+		for name, tc := range map[string]struct {
+			claims map[string]any
+			errMsg string
+		}{
+			"wrong issuer": {
+				claims: map[string]any{
+					"iss":              "https://token.actions.githubusercontent.com",
+					"repository":       "acme/tool",
+					"job_workflow_ref": "acme/tool/.github/workflows/release.yml@refs/tags/v1.2.3",
+				},
+				errMsg: "require an OIDC token from https://gitlab.com",
+			},
+			"missing project_path": {
+				claims: map[string]any{
+					"iss":               "https://gitlab.com",
+					"ci_config_ref_uri": "gitlab.com/acme/subgroup/tool//.gitlab-ci.yml@refs/tags/v1.2.3",
+				},
+				errMsg: "no project_path claim",
+			},
+			"mismatched project_path": {
+				claims: map[string]any{
+					"iss":               "https://gitlab.com",
+					"project_path":      "other/project",
+					"ci_config_ref_uri": "gitlab.com/other/project//.gitlab-ci.yml@refs/tags/v1.2.3",
+				},
+				errMsg: "is not the GitLab CI project",
+			},
+			"missing ci_config_ref_uri": {
+				claims: map[string]any{
+					"iss":          "https://gitlab.com",
+					"project_path": "acme/subgroup/tool",
+					"sub":          "project_path:acme/subgroup/tool:ref_type:tag:ref:v1.2.3",
+				},
+				errMsg: "no usable ci_config_ref_uri claim",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				ctx := testGitLabContext(t, dist)
+				tok := fakeToken(t, tc.claims)
+				signCalls := 0
+				pub := publisher{
+					ambientIDToken: func(stdctx.Context) (string, error) { return tok, nil },
+					signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+						signCalls++
+						return nil, errors.New("unexpected sign call")
+					},
+					now:      time.Now,
+					openFile: defaultPublisher().openFile,
+				}
+				_, err := pub.publish(ctx, []*artifact.Artifact{a})
+				require.ErrorContains(t, err, tc.errMsg)
+				require.Zero(t, signCalls)
+			})
+		}
 	})
 }

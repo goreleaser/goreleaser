@@ -671,20 +671,64 @@ func TestPrepareStatementErrors(t *testing.T) {
 		a := valid("tool.tar.gz")
 		for _, badURL := range []string{
 			"",
+			"http://example.com/tool.tar.gz",
 			"ftp://example.com/tool.tar.gz",
 			"file:///tmp/tool.tar.gz",
+			"https:opaque/tool.tar.gz",
+			"relative/tool.tar.gz",
 			"https://user:secret-pass@example.com/tool.tar.gz",
 			"https://secret-token@example.com/tool.tar.gz",
 			"https://user:secret-pass@example.com/%zz",
 			"https://user:secret-pass@example.com/tool.tar.gz\n",
 			"https:///no-host.tar.gz",
+			"https://:443/no-host.tar.gz",
+			"https://example.com/tool.tar.gz#frag",
+			"https://example.com/tool.tar.gz#",
+			"https://example.com/tool name.tar.gz",
+			`https://example.com/tool\name.tar.gz`,
+			"https://example.com/%2G/tool.tar.gz",
+			"https://example.com/tool.tar.gz?token=secret-query&bad=%ZZ",
 		} {
 			_, err := PrepareStatement([]StatementCandidate{{Artifact: a, UploadName: a.Name, DownloadURL: badURL}})
 			require.Error(t, err, "url %q should fail", badURL)
 			require.ErrorContains(t, err, "tool.tar.gz")
 			require.NotContains(t, err.Error(), "secret-pass")
 			require.NotContains(t, err.Error(), "secret-token")
+			require.NotContains(t, err.Error(), "secret-query")
 		}
+	})
+
+	t.Run("preserves exact HTTPS download URL with query and escapes", func(t *testing.T) {
+		a := valid("tool.tar.gz")
+		wantURL := "https://mirror.example.com/v1.0%2Fsub/tool.tar.gz?sig=abc%2B123&v=1"
+		prepared, err := PrepareStatement([]StatementCandidate{{Artifact: a, UploadName: a.Name, DownloadURL: wantURL}})
+		require.NoError(t, err)
+		stmt, err := BuildStatement(StatementMetadata{
+			Project:      "github.com/acme/tools",
+			Version:      "1.2.3",
+			SourceRemote: "https://github.com/acme/tools",
+			SourceCommit: "0123456789abcdef0123456789abcdef01234567",
+			SourceTag:    "v1.2.3",
+		}, prepared, upstream.Identity{
+			Scheme: "sigstore-oidc",
+			KeyID:  "https://github.com/acme/tools/.github/workflows/release.yml@refs/tags/v1.2.3",
+			Issuer: "https://token.actions.githubusercontent.com",
+		})
+		require.NoError(t, err)
+		require.Len(t, stmt.Predicate.Artifacts, 1)
+		require.Equal(t, wantURL, stmt.Predicate.Artifacts[0].URL)
+	})
+
+	t.Run("duplicate download URL redacts query string", func(t *testing.T) {
+		a1 := makeArchiveArtifact(t, dir, "a.tar.gz", "tar.gz", "tool", "linux", artifact.GoTarget{GOARCH: "amd64"}, []byte("a"))
+		a2 := makeArchiveArtifact(t, dir, "b.tar.gz", "tar.gz", "tool", "linux", artifact.GoTarget{GOARCH: "arm64"}, []byte("b"))
+		_, err := PrepareStatement([]StatementCandidate{
+			{Artifact: a1, UploadName: a1.Name, DownloadURL: "https://mirror.example.com/same.tar.gz?token=super-secret"},
+			{Artifact: a2, UploadName: a2.Name, DownloadURL: "https://mirror.example.com/same.tar.gz?token=super-secret"},
+		})
+		require.ErrorContains(t, err, "duplicate download URL")
+		require.ErrorContains(t, err, "https://mirror.example.com/same.tar.gz?<redacted>")
+		require.NotContains(t, err.Error(), "super-secret")
 	})
 
 	t.Run("missing and non-regular local files rejected with asset name", func(t *testing.T) {

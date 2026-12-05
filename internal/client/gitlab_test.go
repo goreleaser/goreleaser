@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -2103,6 +2105,300 @@ func TestGitLabUploadReleaseLinkExists(t *testing.T) {
 			}
 			require.Equal(t, tt.wantCreates, createAttempts.Load())
 			require.Equal(t, tt.wantDeletes, deletes.Load())
+		})
+	}
+}
+
+func TestGitLabReleaseProjectPath(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		projectName string
+		repo        config.Repo
+		want        string
+		wantErr     string
+	}{
+		"owner and name": {
+			repo: config.Repo{Owner: "acme", Name: "tool"},
+			want: "acme/tool",
+		},
+		"subgroup in owner": {
+			repo: config.Repo{Owner: "acme/sub/group", Name: "tool"},
+			want: "acme/sub/group/tool",
+		},
+		"ownerless full path": {
+			repo: config.Repo{Name: "acme/sub/tool"},
+			want: "acme/sub/tool",
+		},
+		"templated name": {
+			projectName: "tool",
+			repo:        config.Repo{Owner: "acme/sub", Name: "{{ .ProjectName }}"},
+			want:        "acme/sub/tool",
+		},
+		"empty": {
+			wantErr: "release.gitlab owner and name must be set",
+		},
+		"numeric project ID rejected": {
+			repo:    config.Repo{Name: "123456"},
+			wantErr: "numeric ID",
+		},
+		"single segment rejected": {
+			repo:    config.Repo{Name: "tool"},
+			wantErr: "full group/project path",
+		},
+		"dot traversal segment rejected": {
+			repo:    config.Repo{Owner: "acme/..", Name: "tool"},
+			wantErr: "invalid path segment",
+		},
+		"empty segment rejected": {
+			repo:    config.Repo{Owner: "acme/", Name: "tool"},
+			wantErr: "invalid path segment",
+		},
+		"backslash rejected": {
+			repo:    config.Repo{Owner: `acme\sub`, Name: "tool"},
+			wantErr: "invalid path segment",
+		},
+		"invalid template": {
+			repo:    config.Repo{Owner: "acme", Name: "{{ .DoesNotExist }}"},
+			wantErr: "map has no entry",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: tc.projectName,
+				Release:     config.Release{GitLab: tc.repo},
+			})
+			got, err := GitLabReleaseProjectPath(ctx)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestGitLabReleaseAssetURL(t *testing.T) {
+	t.Parallel()
+	t.Run("subgroup slash tag and reserved characters escaped once", func(t *testing.T) {
+		t.Parallel()
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Release: config.Release{
+				GitLab: config.Repo{Owner: "Acme/Sub_Group", Name: "Tool"},
+			},
+		}, testctx.WithCurrentTag("v1.2.3/sub+1%2F#2"))
+		got, err := GitLabReleaseAssetURL(ctx, "tool_1.2.3_linux_amd64.tar.gz")
+		require.NoError(t, err)
+		require.Equal(
+			t,
+			"https://gitlab.com/Acme/Sub_Group/Tool/-/releases/v1.2.3%2Fsub+1%252F%232/downloads/tool_1.2.3_linux_amd64.tar.gz",
+			got,
+		)
+	})
+
+	t.Run("preserves download base path prefix without double escaping", func(t *testing.T) {
+		t.Parallel()
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			GitLabURLs: config.GitLabURLs{Download: "https://gitlab.example.com/sub/prefix/"},
+			Release: config.Release{
+				GitLab: config.Repo{Owner: "acme/team", Name: "tool"},
+			},
+		}, testctx.WithCurrentTag("v1.0.0/rc"))
+		got, err := GitLabReleaseAssetURL(ctx, "tool.tar.gz")
+		require.NoError(t, err)
+		require.Equal(
+			t,
+			"https://gitlab.example.com/sub/prefix/acme/team/tool/-/releases/v1.0.0%2Frc/downloads/tool.tar.gz",
+			got,
+		)
+	})
+
+	t.Run("rejects invalid download base or inputs", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string]struct {
+			download string
+			tag      string
+			asset    string
+			errMsg   string
+		}{
+			"http base":        {download: "http://gitlab.com", tag: "v1.0.0", asset: "a.tar.gz", errMsg: "must use https"},
+			"userinfo":         {download: "https://user:pass@gitlab.com", tag: "v1.0.0", asset: "a.tar.gz", errMsg: "userinfo"},
+			"query":            {download: "https://gitlab.com?x=1", tag: "v1.0.0", asset: "a.tar.gz", errMsg: "query"},
+			"fragment":         {download: "https://gitlab.com#frag", tag: "v1.0.0", asset: "a.tar.gz", errMsg: "fragment"},
+			"no host":          {download: "https:///gitlab", tag: "v1.0.0", asset: "a.tar.gz", errMsg: "must have a host"},
+			"bad escape":       {download: "https://gitlab.com/%ZZ", tag: "v1.0.0", asset: "a.tar.gz", errMsg: "percent-encoding"},
+			"empty tag":        {download: "https://gitlab.com", tag: "", asset: "a.tar.gz", errMsg: "tag must not be empty"},
+			"slash asset name": {download: "https://gitlab.com", tag: "v1.0.0", asset: "dir/a.tar.gz", errMsg: "single file name"},
+			"dotdot asset":     {download: "https://gitlab.com", tag: "v1.0.0", asset: "..", errMsg: "single file name"},
+		}
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					GitLabURLs: config.GitLabURLs{Download: tc.download},
+					Release:    config.Release{GitLab: config.Repo{Owner: "acme", Name: "tool"}},
+				}, testctx.WithCurrentTag(tc.tag))
+				_, err := GitLabReleaseAssetURL(ctx, tc.asset)
+				require.ErrorContains(t, err, tc.errMsg)
+			})
+		}
+	})
+}
+
+func TestGitLabUploadDirectAssetLink(t *testing.T) {
+	t.Parallel()
+	const payload = "release-archive-bytes"
+	const tag = "v1.2.3/sub"
+	const uploadName = "tool_1.2.3_linux_amd64.tar.gz"
+
+	for _, mode := range []struct {
+		name               string
+		usePackageRegistry bool
+		useJobToken        bool
+		serverVersion      string
+	}{
+		{name: "generic package v17+", usePackageRegistry: true, serverVersion: "17.5.0"},
+		{name: "generic package v16", usePackageRegistry: true, serverVersion: "16.11.0"},
+		{name: "markdown upload v17+", usePackageRegistry: false, serverVersion: "17.5.0"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			// Local basename intentionally differs from artifact.Name to verify Markdown upload
+			// uses local basename while the release direct link uses artifact.Name.
+			localPath := filepath.Join(dir, "local-different-name.tgz")
+			require.NoError(t, os.WriteFile(localPath, []byte(payload), 0o644))
+
+			var (
+				storedTargetURL string
+				storedBytes     []byte
+				gotDirectPath   string
+				gotLegacyPath   string
+				gotLinkName     string
+			)
+
+			var srv *httptest.Server
+			srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer r.Body.Close()
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/api/v4/version"):
+					fmt.Fprintf(w, `{"version":%q}`, mode.serverVersion)
+				case r.Method == http.MethodPut && strings.Contains(r.URL.RawPath, "/packages/generic/"):
+					b, err := io.ReadAll(r.Body)
+					if !assert.NoError(t, err) {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					storedBytes = b
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprint(w, `{"message":"201 Created"}`)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/uploads"):
+					mr, err := r.MultipartReader()
+					if !assert.NoError(t, err) {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					part, err := mr.NextPart()
+					if !assert.NoError(t, err) {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					assert.Equal(t, "local-different-name.tgz", part.FileName())
+					b, err := io.ReadAll(part)
+					if !assert.NoError(t, err) {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					storedBytes = b
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprint(w, `{"alt":"local-different-name.tgz","url":"/uploads/deadbeef/local-different-name.tgz","full_path":"/-/project/99/uploads/deadbeef/local-different-name.tgz"}`)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/assets/links"):
+					assert.Contains(t, r.URL.EscapedPath(), "/projects/acme%2Fsub%2Ftool/releases/v1%2E2%2E3%2Fsub/assets/links")
+					var body struct {
+						Name            string `json:"name"`
+						URL             string `json:"url"`
+						DirectAssetPath string `json:"direct_asset_path"`
+						FilePath        string `json:"filepath"`
+					}
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+						http.Error(w, "bad json", http.StatusBadRequest)
+						return
+					}
+					gotLinkName = body.Name
+					storedTargetURL = body.URL
+					gotDirectPath = body.DirectAssetPath
+					gotLegacyPath = body.FilePath
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprintf(w, `{"id":1,"name":%q,"url":%q,"direct_asset_url":"%s/acme/sub/tool/-/releases/v1.2.3%%2Fsub/downloads/%s"}`, body.Name, body.URL, srv.URL, uploadName)
+				case r.Method == http.MethodGet && r.URL.EscapedPath() == "/acme/sub/tool/-/releases/v1.2.3%2Fsub/downloads/"+uploadName:
+					http.Redirect(w, r, storedTargetURL, http.StatusFound)
+				case r.Method == http.MethodGet && storedTargetURL != "" && (srv.URL+r.URL.RequestURI() == storedTargetURL || srv.URL+r.URL.Path == storedTargetURL):
+					_, _ = w.Write(storedBytes)
+				default:
+					http.Error(w, "unexpected "+r.Method+" "+r.URL.EscapedPath(), http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "tool",
+				GitLabURLs: config.GitLabURLs{
+					API:                srv.URL,
+					Download:           srv.URL,
+					UsePackageRegistry: mode.usePackageRegistry,
+					SkipTLSVerify:      true,
+				},
+				Release: config.Release{
+					GitLab: config.Repo{Owner: "acme/sub", Name: "tool"},
+				},
+			}, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag(tag))
+
+			cl, err := newGitLab(ctx, "test-token", gitlab.WithHTTPClient(srv.Client()))
+			require.NoError(t, err)
+
+			err = cl.Upload(ctx, tag, &artifact.Artifact{
+				Type: artifact.UploadableArchive,
+				Name: uploadName,
+				Path: localPath,
+			})
+			require.NoError(t, err)
+
+			require.Equal(t, uploadName, gotLinkName)
+			if strings.HasPrefix(mode.serverVersion, "17.") {
+				require.Equal(t, "/"+uploadName, gotDirectPath)
+				require.Empty(t, gotLegacyPath)
+			} else {
+				require.Equal(t, "/"+uploadName, gotLegacyPath)
+				require.Empty(t, gotDirectPath)
+			}
+
+			signedURL, err := GitLabReleaseAssetURL(ctx, uploadName)
+			require.NoError(t, err)
+			require.Equal(t, srv.URL+"/acme/sub/tool/-/releases/v1.2.3%2Fsub/downloads/"+uploadName, signedURL)
+
+			// Verify the derived alias redirects to the uploaded target and serves exact bytes.
+			var redirectHost string
+			httpClient := srv.Client()
+			httpClient.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+				redirectHost = req.URL.Host
+				return nil
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, signedURL, nil)
+			require.NoError(t, err)
+			resp, err := httpClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			gotBytes, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, payload, string(gotBytes))
+
+			parsedSrv, err := url.Parse(srv.URL)
+			require.NoError(t, err)
+			require.Equal(t, parsedSrv.Host, redirectHost)
 		})
 	}
 }
