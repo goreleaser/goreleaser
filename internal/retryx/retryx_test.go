@@ -74,7 +74,7 @@ func TestIsNetworkErrorNotNetwork(t *testing.T) {
 
 func TestDoSuccess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		err := Do(t.Context(), retryConfig(3), func() error {
+		err := Do(testctx.Wrap(t.Context()), retryConfig(3), func() error {
 			return nil
 		}, nil)
 		require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestDoSuccess(t *testing.T) {
 func TestDoRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		err := Do(t.Context(), retryConfig(3), func() error {
+		err := Do(testctx.Wrap(t.Context()), retryConfig(3), func() error {
 			if calls.Add(1) < 3 {
 				return errors.New("transient")
 			}
@@ -98,7 +98,7 @@ func TestDoRetries(t *testing.T) {
 func TestDoExhausted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		err := Do(t.Context(), retryConfig(3), func() error {
+		err := Do(testctx.Wrap(t.Context()), retryConfig(3), func() error {
 			calls.Add(1)
 			return errors.New("always fails")
 		}, nil)
@@ -113,7 +113,7 @@ func TestDoRetryIf(t *testing.T) {
 		fatal := errors.New("fatal")
 
 		var calls atomic.Int32
-		err := Do(t.Context(), retryConfig(5), func() error {
+		err := Do(testctx.Wrap(t.Context()), retryConfig(5), func() error {
 			if calls.Add(1) == 1 {
 				return retryable
 			}
@@ -128,7 +128,7 @@ func TestDoRetryIf(t *testing.T) {
 
 func TestDoWithDataSuccess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		val, err := DoWithData(t.Context(), retryConfig(3), func() (string, error) {
+		val, err := DoWithData(testctx.Wrap(t.Context()), retryConfig(3), func() (string, error) {
 			return "hello", nil
 		}, nil)
 		require.NoError(t, err)
@@ -139,7 +139,7 @@ func TestDoWithDataSuccess(t *testing.T) {
 func TestDoWithDataRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		val, err := DoWithData(t.Context(), retryConfig(3), func() (int, error) {
+		val, err := DoWithData(testctx.Wrap(t.Context()), retryConfig(3), func() (int, error) {
 			if calls.Add(1) < 3 {
 				return 0, errors.New("transient")
 			}
@@ -153,7 +153,7 @@ func TestDoWithDataRetries(t *testing.T) {
 
 func TestDoWithDataExhausted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		val, err := DoWithData(t.Context(), retryConfig(2), func() (string, error) {
+		val, err := DoWithData(testctx.Wrap(t.Context()), retryConfig(2), func() (string, error) {
 			return "", errors.New("always fails")
 		}, nil)
 		require.ErrorContains(t, err, "always fails")
@@ -167,7 +167,7 @@ func TestDoWithDataRetryIf(t *testing.T) {
 		fatal := errors.New("fatal")
 
 		var calls atomic.Int32
-		val, err := DoWithData(t.Context(), retryConfig(5), func() (string, error) {
+		val, err := DoWithData(testctx.Wrap(t.Context()), retryConfig(5), func() (string, error) {
 			if calls.Add(1) == 1 {
 				return "", retryable
 			}
@@ -266,7 +266,7 @@ func TestDoHonorsRetryAfter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		start := time.Now()
-		err := Do(t.Context(), retryConfig(2), func() error {
+		err := Do(testctx.Wrap(t.Context()), retryConfig(2), func() error {
 			if calls.Add(1) == 1 {
 				return HTTPError{
 					Err:        errors.New("secondary rate limit"),
@@ -307,7 +307,7 @@ func TestUnrecoverable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		err := Unrecoverable(errors.New("permanent"))
 		var calls atomic.Int32
-		result := Do(t.Context(), retryConfig(5), func() error {
+		result := Do(testctx.Wrap(t.Context()), retryConfig(5), func() error {
 			calls.Add(1)
 			return err
 		}, nil)
@@ -320,7 +320,7 @@ func TestDoRespectsContextCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var calls atomic.Int32
-		err := Do(ctx, retryConfig(10), func() error {
+		err := Do(testctx.Wrap(ctx), retryConfig(10), func() error {
 			if calls.Add(1) == 2 {
 				cancel()
 			}

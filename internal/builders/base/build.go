@@ -3,7 +3,6 @@ package base
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -16,7 +15,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
-	gcontext "github.com/goreleaser/goreleaser/v2/pkg/context"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 type options struct {
@@ -109,7 +108,7 @@ func TemplateEnv(input []string, tpl *tmpl.Template) ([]string, error) {
 
 // Exec executes the given command with the given env in the given dir,
 // handling output and errors.
-func Exec(ctx context.Context, command []string, env []string, dir string) error {
+func Exec(ctx *context.Context, command []string, env []string, dir string) error {
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Env = env
@@ -117,10 +116,7 @@ func Exec(ctx context.Context, command []string, env []string, dir string) error
 
 	// redact against the environment the child actually gets (a nil cmd.Env
 	// inherits the current process environment) plus any render-context env.
-	redactEnv := cmd.Environ()
-	if gctx, ok := ctx.(*gcontext.Context); ok && gctx != nil {
-		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
-	}
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
 
 	log.WithField("cmd", redact.String(command[0], redactEnv)).Debug("executing")
 

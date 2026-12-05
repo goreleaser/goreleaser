@@ -1,7 +1,6 @@
 package docker
 
 import (
-	stdctx "context"
 	"errors"
 	"fmt"
 	"maps"
@@ -177,17 +176,14 @@ func substituteArgs(s string, args map[string]string) string {
 
 // resolveBaseImageDigest queries `docker buildx imagetools inspect` for
 // the manifest digest of the given image reference.
-func resolveBaseImageDigest(ctx stdctx.Context, ref string) (string, error) {
+func resolveBaseImageDigest(ctx *context.Context, ref string) (string, error) {
 	cmd := exec.CommandContext(
 		ctx,
 		"docker", "buildx", "imagetools",
 		"inspect", ref,
 		"--format", "{{.Manifest.Digest}}",
 	)
-	redactEnv := cmd.Environ()
-	if gctx, ok := ctx.(*context.Context); ok && gctx != nil {
-		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
-	}
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf(

@@ -3,7 +3,6 @@ package git
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,11 +12,11 @@ import (
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/redact"
-	gcontext "github.com/goreleaser/goreleaser/v2/pkg/context"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // IsRepo returns true if current folder is a git repository.
-func IsRepo(ctx context.Context) bool {
+func IsRepo(ctx *context.Context) bool {
 	out, err := Run(ctx, "rev-parse", "--is-inside-work-tree")
 	if err != nil {
 		log.WithError(err).Warn("git repository check failed")
@@ -26,7 +25,7 @@ func IsRepo(ctx context.Context) bool {
 	return strings.TrimSpace(out) == "true"
 }
 
-func RunWithEnv(ctx context.Context, env []string, args ...string) (string, error) {
+func RunWithEnv(ctx *context.Context, env []string, args ...string) (string, error) {
 	extraArgs := []string{
 		"-c", "log.showSignature=false",
 		"-c", "column.ui=never",
@@ -44,10 +43,7 @@ func RunWithEnv(ctx context.Context, env []string, args ...string) (string, erro
 
 	err := cmd.Run()
 
-	redactEnv := slices.Concat(os.Environ(), cmd.Environ())
-	if gctx, ok := ctx.(*gcontext.Context); ok && gctx != nil {
-		redactEnv = slices.Concat(gctx.Env.Strings(), redactEnv)
-	}
+	redactEnv := slices.Concat(ctx.Env.Strings(), os.Environ(), cmd.Environ())
 
 	logArgs := make([]string, len(args))
 	for i, arg := range args {
@@ -75,7 +71,7 @@ func RedactURLCredentials(s string) string {
 }
 
 // Run runs a git command and returns its output or errors.
-func Run(ctx context.Context, args ...string) (string, error) {
+func Run(ctx *context.Context, args ...string) (string, error) {
 	return RunWithEnv(ctx, []string{}, args...)
 }
 

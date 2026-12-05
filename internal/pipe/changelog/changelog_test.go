@@ -1495,7 +1495,7 @@ func ensureCommitHashLen(tb testing.TB, log string, l int) {
 func withFirstCommit(tb testing.TB) testctx.Opt {
 	tb.Helper()
 	return func(ctx *context.Context) {
-		s, err := git.Clean(git.Run(tb.Context(), "rev-list", "--max-parents=0", "HEAD"))
+		s, err := git.Clean(git.Run(ctx, "rev-list", "--max-parents=0", "HEAD"))
 		require.NoError(tb, err)
 		ctx.Git.FirstCommit = s
 	}
@@ -1504,7 +1504,7 @@ func withFirstCommit(tb testing.TB) testctx.Opt {
 func gitCommitWithAuthor(tb testing.TB, name, email, msg string) {
 	tb.Helper()
 	out, err := git.Run(
-		tb.Context(),
+		testctx.Wrap(tb.Context()),
 		"-c", "user.name="+name,
 		"-c", "user.email="+email,
 		"-c", "commit.gpgSign=false",

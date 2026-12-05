@@ -516,7 +516,7 @@ func TestRunPipeMultipleConfigurations(t *testing.T) {
 	require.True(t, pipe.IsSkip(runAll(ctx, client)), "should partially skip")
 	require.NoError(t, Pipe{}.Publish(ctx))
 
-	files, err := git.Run(t.Context(), "-C", url, "ls-tree", "-r", "--name-only", "master")
+	files, err := git.Run(ctx, "-C", url, "ls-tree", "-r", "--name-only", "master")
 	require.NoError(t, err)
 	require.Subset(t, strings.Split(strings.TrimSpace(files), "\n"), []string{
 		"foo/.SRCINFO", "foo/PKGBUILD", "bar/.SRCINFO", "bar/PKGBUILD",
@@ -825,7 +825,7 @@ func TestSkip(t *testing.T) {
 func requireEqualRepoFilesMap(tb testing.TB, repoDir, url string, files map[string]string) {
 	tb.Helper()
 	dir := tb.TempDir()
-	_, err := git.Run(tb.Context(), "-C", dir, "clone", url, "repo")
+	_, err := git.Run(testctx.Wrap(tb.Context()), "-C", dir, "clone", url, "repo")
 	require.NoError(tb, err)
 
 	for reponame, distpath := range files {
