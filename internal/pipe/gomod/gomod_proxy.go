@@ -209,11 +209,16 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 			cmd.Dir = dir
 			cmd.Env = append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
 			if out, err := cmd.CombinedOutput(); err != nil {
+				rawOut := string(out)
 				redactEnv := slices.Concat(os.Environ(), cmd.Env)
-				return newDetailedErrProxy(
+				proxyErr := newDetailedErrProxy(
 					redact.Error(err, redactEnv),
-					redact.String(string(out), redactEnv),
+					redact.String(rawOut, redactEnv),
 				)
+				if strings.Contains(rawOut, "404 Not Found") {
+					return retryx.Retriable(proxyErr)
+				}
+				return proxyErr
 			}
 			return nil
 		},
@@ -250,6 +255,9 @@ func copyGoSum(src, dst string) error {
 }
 
 func isProxyRetriable(err error) bool {
+	if retryx.IsRetriable(err) {
+		return true
+	}
 	var e ErrProxy
 	return errors.As(err, &e) && strings.Contains(e.details, "404 Not Found")
 }

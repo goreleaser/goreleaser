@@ -1,13 +1,15 @@
 package snapcraft
 
 import (
+	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
@@ -739,7 +741,7 @@ func TestSnapcraftRedactEnv(t *testing.T) {
 	const cred = "macaroon-export-value-123456"
 	t.Setenv("SNAPCRAFT_STORE_CREDENTIALS", cred)
 	ctx := testctx.Wrap(t.Context())
-	env := snapcraftRedactEnv(ctx, exec.CommandContext(t.Context(), "snapcraft"))
+	env := snapcraftRedactEnv(ctx)
 	require.Contains(t, env, "SNAPCRAFT_STORE_CREDENTIALS_SECRET="+cred)
 }
 
@@ -1061,4 +1063,49 @@ func requireEqualFileContents(tb testing.TB, a, b string) {
 	eq, err := gio.EqualFileContents(a, b)
 	require.NoError(tb, err)
 	require.True(tb, eq, "%s != %s", a, b)
+}
+
+func TestSnapcraftPushRetriesMasked503(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "attempted")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ ! -f %q ]; then
+	: > %q
+	echo "Store error [503] temporary outage" >&2
+	exit 1
+fi
+exit 0
+`, marker, marker)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snapcraft"), []byte(script), 0o755))
+	t.Setenv("PATH", dir)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Retry: config.Retry{
+			Attempts: 2,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+	}, testctx.WithEnv(map[string]string{
+		"SNAP_API_TOKEN": "503",
+	}))
+
+	snap := &artifact.Artifact{
+		Name: "foo.snap",
+		Path: filepath.Join(dir, "foo.snap"),
+		Type: artifact.PublishableSnapcraft,
+		Extra: map[string]any{
+			releasesExtra: []string{"stable"},
+		},
+	}
+
+	var logs bytes.Buffer
+	log.Log = log.New(&logs)
+	t.Cleanup(func() { log.Log = log.New(os.Stderr) })
+
+	require.NoError(t, push(ctx, snap))
+	require.FileExists(t, marker)
+	require.Contains(t, logs.String(), "[$SNAP_API_TOKEN]")
+	require.NotContains(t, logs.String(), "503")
 }
