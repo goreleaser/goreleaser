@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -347,7 +348,7 @@ func skip(ctx *context.Context, archive config.Archive, binaries []*artifact.Art
 				// as "bin/foo"; publishers install this file by this name.
 				artifact.ExtraBinary: rawBasename,
 			},
-			ArchiveOutput: buildRawArchiveOutput(binary, rawBasename),
+			ArchiveOutput: buildRawArchiveOutput(binary, commandBasename(binary.Name)),
 		}
 		if rep, ok := binary.Extra[artifact.ExtraReplaces]; ok {
 			art.Extra[artifact.ExtraReplaces] = rep
@@ -429,74 +430,77 @@ func isExecutableArtifact(a *artifact.Artifact) bool {
 	return true
 }
 
-func goTargetFromArtifact(a *artifact.Artifact) artifact.GoTarget {
-	return artifact.GoTarget{
-		GOARCH:    a.Goarch,
-		GOARM:     a.Goarm,
-		GOAMD64:   a.Goamd64,
-		GO386:     a.Go386,
-		GOARM64:   a.Goarm64,
-		GOMIPS:    a.Gomips,
-		GOPPC64:   a.Goppc64,
-		GORISCV64: a.Goriscv64,
-		FloatABI:  artifact.ExtraOr(*a, "Abi", ""),
-	}
+func commandBasename(name string) string {
+	return path.Base(strings.ReplaceAll(name, `\`, "/"))
 }
 
-func unsupportedExecutableReason(a *artifact.Artifact) string {
-	if a.Type == artifact.UniversalBinary {
-		return "universal binary is not supported"
-	}
-	if a.Type != artifact.Binary {
-		return fmt.Sprintf("artifact type %s is not supported", a.Type)
-	}
-	builder := artifact.ExtraOr(*a, artifact.ExtraBuilder, "")
-	if builder != "go" {
-		if builder == "" {
-			return "executable was not built by the Go builder"
-		}
-		return fmt.Sprintf("builder %q is not supported", builder)
-	}
-	if a.GoBuild == nil {
-		return "Go builder output kind was not recorded"
-	}
-	if a.GoBuild.OutputKind != artifact.GoOutputExecutable {
-		return fmt.Sprintf("Go buildmode %q does not produce an executable", a.GoBuild.Buildmode)
-	}
+func archiveMemberFromExecutable(a *artifact.Artifact, entryName, rawBasename string) (artifact.ArchiveMember, string) {
 	info, err := os.Lstat(a.Path)
 	if err != nil {
-		return fmt.Sprintf("executable source %q cannot be inspected: %v", a.Path, err)
+		return artifact.ArchiveMember{}, fmt.Sprintf("executable source %q cannot be inspected: %v", a.Path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Sprintf("executable source %q is not a regular file", a.Path)
+		return artifact.ArchiveMember{}, fmt.Sprintf("executable source %q is not a regular file", a.Path)
 	}
-	return ""
+
+	switch a.Type {
+	case artifact.UniversalBinary:
+		if a.UniversalOutput == nil || len(a.UniversalOutput.Slices) == 0 {
+			return artifact.ArchiveMember{}, fmt.Sprintf("universal binary %q has no recorded slice metadata", a.Name)
+		}
+		return artifact.ArchiveMember{
+			EntryName:       entryName,
+			RawBasename:     rawBasename,
+			GOOS:            a.Goos,
+			Target:          artifact.GoTargetFrom(a),
+			UniversalSlices: slices.Clone(a.UniversalOutput.Slices),
+		}, ""
+	case artifact.Binary:
+		builder := artifact.ExtraOr(*a, artifact.ExtraBuilder, "")
+		if builder != "go" {
+			if builder == "" {
+				return artifact.ArchiveMember{}, "executable was not built by the Go builder"
+			}
+			return artifact.ArchiveMember{}, fmt.Sprintf("builder %q is not supported", builder)
+		}
+		if a.GoBuild == nil {
+			return artifact.ArchiveMember{}, "Go builder output kind was not recorded"
+		}
+		if a.GoBuild.OutputKind != artifact.GoOutputExecutable {
+			return artifact.ArchiveMember{}, fmt.Sprintf("Go buildmode %q does not produce an executable", a.GoBuild.Buildmode)
+		}
+		return artifact.ArchiveMember{
+			EntryName:   entryName,
+			RawBasename: rawBasename,
+			GOOS:        a.Goos,
+			Target:      artifact.GoTargetFrom(a),
+		}, ""
+	default:
+		return artifact.ArchiveMember{}, fmt.Sprintf("artifact type %s is not supported", a.Type)
+	}
 }
 
 func buildArchiveOutput(members, execs []*artifact.Artifact, execEntryNames []string) *artifact.ArchiveOutput {
 	if len(execs) == 0 {
 		return nil
 	}
-	if len(execs) > 1 {
-		return &artifact.ArchiveOutput{
-			UnsupportedReason: fmt.Sprintf("archive contains %d executables; only a single Go binary is supported", len(execs)),
-		}
-	}
-	if len(members) > 1 {
+	if len(members) != len(execs) {
 		return &artifact.ArchiveOutput{
 			UnsupportedReason: "archive mixes executable and non-executable build artifacts",
 		}
 	}
-	exec := execs[0]
-	if reason := unsupportedExecutableReason(exec); reason != "" {
-		return &artifact.ArchiveOutput{
-			UnsupportedReason: reason,
+	outMembers := make([]artifact.ArchiveMember, 0, len(execs))
+	for i, exec := range execs {
+		member, reason := archiveMemberFromExecutable(exec, execEntryNames[i], commandBasename(exec.Name))
+		if reason != "" {
+			return &artifact.ArchiveOutput{
+				UnsupportedReason: reason,
+			}
 		}
+		outMembers = append(outMembers, member)
 	}
 	return &artifact.ArchiveOutput{
-		EntryName: execEntryNames[0],
-		GOOS:      exec.Goos,
-		Target:    goTargetFromArtifact(exec),
+		Members: outMembers,
 	}
 }
 
@@ -504,14 +508,13 @@ func buildRawArchiveOutput(binary *artifact.Artifact, rawBasename string) *artif
 	if !isExecutableArtifact(binary) {
 		return nil
 	}
-	if reason := unsupportedExecutableReason(binary); reason != "" {
+	member, reason := archiveMemberFromExecutable(binary, "", rawBasename)
+	if reason != "" {
 		return &artifact.ArchiveOutput{
 			UnsupportedReason: reason,
 		}
 	}
 	return &artifact.ArchiveOutput{
-		RawBasename: rawBasename,
-		GOOS:        binary.Goos,
-		Target:      goTargetFromArtifact(binary),
+		Members: []artifact.ArchiveMember{member},
 	}
 }
