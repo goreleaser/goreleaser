@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -1062,6 +1063,82 @@ func TestPublishInvalidJSON(t *testing.T) {
 	err := pipe.Publish(ctx)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "could not send request")
+}
+
+func TestPublishMissingOfficialMeta(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "omitted _meta",
+			status: http.StatusCreated,
+			body:   `{}`,
+		},
+		{
+			name:   "null _meta",
+			status: http.StatusOK,
+			body:   `{"_meta": null}`,
+		},
+		{
+			name:   "empty _meta",
+			status: http.StatusCreated,
+			body:   `{"_meta": {}}`,
+		},
+		{
+			name:   "null official",
+			status: http.StatusOK,
+			body:   `{"_meta": {"io.modelcontextprotocol.registry/official": null}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			summaryFile := filepath.Join(t.TempDir(), "summary.md")
+			t.Setenv("GITHUB_STEP_SUMMARY", summaryFile)
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Retry: config.Retry{
+					Attempts: 3,
+					Delay:    time.Millisecond,
+					MaxDelay: 10 * time.Millisecond,
+				},
+				MCP: config.MCP{
+					MCPDetails: config.MCPDetails{
+						Name:  "test-server",
+						Title: "Test Server",
+						Auth: config.MCPAuth{
+							Type: "none",
+						},
+					},
+				},
+			})
+			ctx.Version = "1.0.0"
+
+			pipe := &Pipe{registry: srv.URL}
+			pipe.authProviderFn = func(_, _, _ string) (auth.Provider, error) {
+				return &mockAuthProvider{token: "test-token"}, nil
+			}
+			require.NoError(t, pipe.Default(ctx))
+
+			err := pipe.Publish(ctx)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "test-server")
+			require.Contains(t, err.Error(), "missing official registry metadata")
+			require.Equal(t, 1, calls)
+			require.NoFileExists(t, summaryFile)
+		})
+	}
 }
 
 type mockAuthProvider struct {

@@ -192,6 +192,10 @@ func (p Pipe) Publish(ctx *context.Context) error {
 			return fmt.Errorf("could not parse response: %w", err)
 		}
 
+		if serverResponse.Meta.Official == nil {
+			return retryx.Unrecoverable(fmt.Errorf("unexpected response for %q: missing official registry metadata", server.Name))
+		}
+
 		log.
 			WithField("name", server.Name).
 			WithField("status", serverResponse.Meta.Official.Status).
