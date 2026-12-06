@@ -165,6 +165,7 @@ var keySuffixes = []string{
 	"_PASSPHRASE",
 	"_TOKEN",
 	"_CREDENTIALS",
+	"_WEBHOOK",
 }
 
 var valuePrefixes = []string{

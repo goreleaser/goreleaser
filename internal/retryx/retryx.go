@@ -75,12 +75,17 @@ func IsRetriable(err error) bool {
 // DoWithData retries the given retryableFunc with the given configuration,
 // following retryIf, and returns the data from retryableFunc.
 func DoWithData[T any](ctx *context.Context, c config.Retry, retryableFunc func() (T, error), retryIf func(error) bool) (T, error) {
-	return retry.DoWithData(retryableFunc, opts(ctx, c, retryIf)...)
+	v, err := retry.DoWithData(retryableFunc, opts(ctx, c, retryIf)...)
+	return v, redact.Error(err, envForRedact(ctx))
 }
 
 // Do retries the given retryableFunc with the given configuration, following retryIf.
 func Do(ctx *context.Context, c config.Retry, retryableFunc func() error, retryIf func(error) bool) error {
-	return retry.Do(retryableFunc, opts(ctx, c, retryIf)...)
+	return redact.Error(retry.Do(retryableFunc, opts(ctx, c, retryIf)...), envForRedact(ctx))
+}
+
+func envForRedact(ctx *context.Context) []string {
+	return slices.Concat(ctx.Env.Strings(), os.Environ())
 }
 
 func opts(ctx *context.Context, c config.Retry, retryIf func(error) bool) []retry.Option {
@@ -92,8 +97,7 @@ func opts(ctx *context.Context, c config.Retry, retryIf func(error) bool) []retr
 		retry.MaxDelay(c.MaxDelay),
 		retry.LastErrorOnly(true),
 		retry.OnRetry(func(n uint, err error) {
-			redactEnv := slices.Concat(ctx.Env.Strings(), os.Environ())
-			log.WithError(redact.Error(err, redactEnv)).WithField("try", n+1).Warn("retrying")
+			log.WithError(redact.Error(err, envForRedact(ctx))).WithField("try", n+1).Warn("retrying")
 		}),
 	}
 	if retryIf != nil {

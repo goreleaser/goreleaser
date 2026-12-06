@@ -47,6 +47,12 @@ func TestRedact(t *testing.T) {
 			want: "pass=$DB_PASSWORD",
 		},
 		{
+			name: "key suffix WEBHOOK",
+			env:  []string{"SLACK_WEBHOOK=https://hooks.slack.com/services/T000/B000/secret"},
+			in:   `Post "https://hooks.slack.com/services/T000/B000/secret": connection reset`,
+			want: `Post "$SLACK_WEBHOOK": connection reset`,
+		},
+		{
 			name: "global nfpm passphrase",
 			env:  []string{"NFPM_PASSPHRASE=synthetic-signing-passphrase"},
 			in:   "signing with synthetic-signing-passphrase",

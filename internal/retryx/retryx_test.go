@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -328,5 +330,122 @@ func TestDoRespectsContextCancellation(t *testing.T) {
 		}, nil)
 		require.Error(t, err)
 		require.LessOrEqual(t, calls.Load(), int32(3))
+	})
+}
+
+func TestDoRedactsSecretErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		envKey string
+		envVal string
+		rawURL string
+		want   string
+	}{
+		"telegram bot token": {
+			envKey: "TELEGRAM_TOKEN",
+			envVal: "123456:secret-tg-token",
+			rawURL: "https://api.telegram.org/bot123456:secret-tg-token/sendMessage",
+			want:   "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage",
+		},
+		"discord webhook token": {
+			envKey: "DISCORD_WEBHOOK_TOKEN",
+			envVal: "secret-discord-token",
+			rawURL: "https://discord.com/api/webhooks/111/secret-discord-token",
+			want:   "https://discord.com/api/webhooks/111/$DISCORD_WEBHOOK_TOKEN",
+		},
+		"slack webhook": {
+			envKey: "SLACK_WEBHOOK",
+			envVal: "https://hooks.slack.com/services/T000/B000/secret-slack-token",
+			rawURL: "https://hooks.slack.com/services/T000/B000/secret-slack-token",
+			want:   "$SLACK_WEBHOOK",
+		},
+		"mattermost webhook": {
+			envKey: "MATTERMOST_WEBHOOK",
+			envVal: "https://chat.example.com/hooks/secret-mm-key",
+			rawURL: "https://chat.example.com/hooks/secret-mm-key",
+			want:   "$MATTERMOST_WEBHOOK",
+		},
+		"teams webhook": {
+			envKey: "TEAMS_WEBHOOK",
+			envVal: "https://outlook.office.com/webhook/secret-teams-token",
+			rawURL: "https://outlook.office.com/webhook/secret-teams-token",
+			want:   "$TEAMS_WEBHOOK",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				prev := log.Log
+				log.Log = log.New(gio.Safe(&logs))
+				t.Cleanup(func() { log.Log = prev })
+
+				ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+					tc.envKey: tc.envVal,
+				}))
+
+				var calls atomic.Int32
+				err := Do(ctx, retryConfig(2), func() error {
+					calls.Add(1)
+					ue := &url.Error{
+						Op:  "Post",
+						URL: tc.rawURL,
+						Err: errors.New("read: connection reset by peer"),
+					}
+					return HTTP(fmt.Errorf("failed to post webhook: %w", ue), nil)
+				}, IsRetriable)
+
+				require.Error(t, err)
+				require.Equal(t, int32(2), calls.Load())
+				require.True(t, IsRetriable(err))
+				require.True(t, IsNetworkError(err))
+				require.Contains(t, err.Error(), tc.want)
+				require.Contains(t, err.Error(), "connection reset by peer")
+				require.NotContains(t, err.Error(), tc.envVal)
+				require.Contains(t, logs.String(), "retrying")
+				require.Contains(t, logs.String(), tc.want)
+				require.NotContains(t, logs.String(), tc.envVal)
+			})
+		})
+	}
+}
+
+func TestDoWithDataRedactsSecretErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const secret = "secret-data-token"
+		ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+			"API_TOKEN": secret,
+		}))
+		_, err := DoWithData(ctx, retryConfig(2), func() (string, error) {
+			return "", HTTP(&url.Error{
+				Op:  "Get",
+				URL: "https://api.example.com/v1/resource?api_key=" + secret,
+				Err: io.ErrUnexpectedEOF,
+			}, nil)
+		}, IsRetriable)
+		require.Error(t, err)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Contains(t, err.Error(), "$API_TOKEN")
+		require.NotContains(t, err.Error(), secret)
+	})
+}
+
+func TestDoRedactsUnrecoverableSecretError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const webhook = "https://hooks.slack.com/services/T/B/secret-unrecoverable-token"
+		ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+			"SLACK_WEBHOOK": webhook,
+		}))
+		var calls atomic.Int32
+		err := Do(ctx, retryConfig(5), func() error {
+			calls.Add(1)
+			return Unrecoverable(&url.Error{
+				Op:  "Post",
+				URL: webhook,
+				Err: errors.New("connection reset by peer"),
+			})
+		}, nil)
+		require.Error(t, err)
+		require.Equal(t, int32(1), calls.Load())
+		require.Contains(t, err.Error(), "$SLACK_WEBHOOK")
+		require.NotContains(t, err.Error(), webhook)
 	})
 }
