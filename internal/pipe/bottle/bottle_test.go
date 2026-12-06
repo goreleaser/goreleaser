@@ -1,0 +1,555 @@
+package bottle
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/client"
+	"github.com/goreleaser/goreleaser/v2/internal/golden"
+	"github.com/goreleaser/goreleaser/v2/internal/testctx"
+	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
+	"github.com/stretchr/testify/require"
+)
+
+func TestTagsFor(t *testing.T) {
+	for in, want := range map[string][]string{
+		"darwin/arm64":  {"arm64_monterey"},
+		"darwin/amd64":  {"monterey"},
+		"darwin/all":    {"arm64_monterey", "monterey"},
+		"linux/arm64":   {"arm64_linux"},
+		"linux/amd64":   {"x86_64_linux"},
+		"linux/arm":     nil,
+		"windows/amd64": nil,
+	} {
+		goos, goarch, _ := cut(in)
+		require.Equal(t, want, tagsFor(goos, goarch, "monterey"), in)
+	}
+}
+
+func cut(s string) (string, string, bool) {
+	for i := range s {
+		if s[i] == '/' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
+func TestFormulaClass(t *testing.T) {
+	// Same expectations as Homebrew's Formulary.class_s.
+	for in, want := range map[string]string{
+		"foo":               "Foo",
+		"foo-bar":           "FooBar",
+		"foo_bar.baz":       "FooBarBaz",
+		"foo@1":             "FooAT1",
+		"foo@bar":           "Foo@bar",
+		"c++":               "Cxx",
+		"Some-Thing":        "SomeThing",
+		"foo_bar@v6.0.0-rc": "FooBar@v600Rc",
+	} {
+		require.Equal(t, want, formulaClass(in), in)
+	}
+}
+
+func TestExplicitVersion(t *testing.T) {
+	// The version is left out exactly when Homebrew's Version.detect reads
+	// it from the URL; every case was checked against Homebrew 7.0.19.
+	for url, want := range map[string]string{
+		"https://x/v1.2.3/foo-1.2.3.tar.gz":     "",
+		"https://x/v1.2.3/foo_1.2.3.tgz":        "",
+		"https://x/v1.2.3/foo-v1.2.3.zip":       "",
+		"https://x/v1.2.3/foo-cli-1.2.3.tar.xz": "",
+		// Homebrew reads the release directory, /v1.2.3/.
+		"https://x/v1.2.3/foo.tar.gz":                        "",
+		"https://x/v1.2.3/1.2.3.tar.gz":                      "",
+		"https://x/foo.tar.gz":                               "1.2.3",
+		"https://x/v1.2.3/foo-1.2.3-SNAPSHOT-abc1234.tar.gz": "1.2.3",
+		"https://x/v1.2.3/foo-1.2.3.tar":                     "",
+		"https://x/v1.2.3/foo-11.2.3.tar.gz":                 "1.2.3",
+		"https://x/v1.2.3/k9s-1.2.3.tar.gz":                  "",
+		// Homebrew reads a date in the name before the release version.
+		"https://x/v1.2.3/foo-2024-01-02-1.2.3.tar.gz": "1.2.3",
+		// ...and two dash-joined numbers ("2-1").
+		"https://x/v1.2.3/foo-2-1.2.3.tar.gz": "1.2.3",
+		// ...and a GitHub release tag in the path.
+		"https://github.com/o/foo/releases/download/v1.2.3/foo-1.2.3.tar.gz": "",
+		"https://github.com/o/foo/releases/download/v2.0.0/foo-1.2.3.tar.gz": "1.2.3",
+		// Homebrew 7.0 reads 1.2.3 from the release path, but Homebrew 4.6
+		// has no release path parser and reads 0.9.0 from the file name.
+		"https://github.com/o/foo/releases/download/v1.2.3/foo-0.9.0.tar.gz": "1.2.3",
+	} {
+		require.Equal(t, want, explicitVersion(url, "1.2.3"), url)
+	}
+	// a prerelease always states its version.
+	require.Equal(t, "1.2.3-rc.1", explicitVersion("https://x/foo-1.2.3-rc.1.tar.gz", "1.2.3-rc.1"))
+}
+
+func TestStripLinkerStrip(t *testing.T) {
+	for in, want := range map[string]string{
+		`-s -w -X 'main.label=alpha -w beta'`: `-X 'main.label=alpha -w beta'`,
+		`-s -X "main.label=alpha -s -w" -w`:   `-X "main.label=alpha -s -w"`,
+		`-X main.a=1 '-w'`:                    `-X main.a=1 '-w'`,
+		`-s -X 'main.label=unterminated -w`:   `-s -X 'main.label=unterminated -w`,
+		"-s -w -X main.version=1.2.3":         "-X main.version=1.2.3",
+		"-X main.version=1.2.3 -s -w":         "-X main.version=1.2.3",
+		"-w":                                  "",
+		"-X main.a=1 -X main.b=2":             "-X main.a=1 -X main.b=2",
+		"-extldflags -s -X main.a=1":          "-extldflags -s -X main.a=1",
+		"-s -w -extldflags -w":                "-extldflags -w",
+	} {
+		require.Equal(t, want, stripLinkerStrip(in), in)
+	}
+}
+
+func TestFormulaOutputOnlyWhenNotFormulaName(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Name = "foo-cli"
+	ctx := setup(t, cfg, true)
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args(ldflags:, output: bin/"foo"), "./cmd/foo"`)
+}
+
+func TestRubyQuote(t *testing.T) {
+	require.Equal(t, `"a \"b\" \\ \#{x}\n"`, rubyQuote("a \"b\" \\ #{x}\n"))
+}
+
+// setup builds a context with binaries for every bottle platform plus a
+// windows one that must be ignored, and a source archive.
+func setup(t *testing.T, cfg config.HomebrewBottle, withSource bool) *context.Context {
+	t.Helper()
+	dist := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Dist:        dist,
+		Builds: []config.Build{{
+			ID:   "foo",
+			Main: "./cmd/foo",
+			BuildDetails: config.BuildDetails{
+				Ldflags: []string{"-s -w -X main.version={{ .Version }}"},
+				Env:     []string{"CGO_ENABLED=0"},
+			},
+		}},
+		HomebrewBottles: []config.HomebrewBottle{cfg},
+	}, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+
+	for _, p := range []struct{ goos, goarch string }{
+		{"darwin", "arm64"},
+		{"darwin", "amd64"},
+		{"linux", "arm64"},
+		{"linux", "amd64"},
+		{"windows", "amd64"},
+	} {
+		path := filepath.Join(dist, p.goos+"_"+p.goarch, "foo")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(p.goos+p.goarch), 0o755))
+		art := &artifact.Artifact{
+			Type:   artifact.Binary,
+			Name:   "foo",
+			Path:   path,
+			Goos:   p.goos,
+			Goarch: p.goarch,
+			Extra: map[string]any{
+				artifact.ExtraID:     "foo",
+				artifact.ExtraBinary: "foo",
+			},
+		}
+		if p.goarch == "amd64" {
+			art.Goamd64 = "v1"
+		}
+		ctx.Artifacts.Add(art)
+	}
+	if withSource {
+		path := filepath.Join(dist, "foo-1.2.3.tar.gz")
+		require.NoError(t, os.WriteFile(path, []byte("source"), 0o644))
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.UploadableSourceArchive,
+			Name: "foo-1.2.3.tar.gz",
+			Path: path,
+		})
+	}
+	require.NoError(t, Archive{}.Default(ctx))
+	return ctx
+}
+
+func baseConfig() config.HomebrewBottle {
+	return config.HomebrewBottle{
+		Repository:  config.RepoRef{Owner: "blairham", Name: "homebrew-tap"},
+		Description: `Run "foo" fast`,
+		Homepage:    "https://example.com",
+		License:     "MIT",
+		Test:        `system "#{bin}/foo", "--version"`,
+	}
+}
+
+func TestArchiveAndFormula(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	require.NoError(t, Archive{}.Run(ctx))
+
+	bottles := ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottle)).List()
+	names := make([]string, 0, len(bottles))
+	for _, b := range bottles {
+		names = append(names, b.Name)
+	}
+	require.ElementsMatch(t, []string{
+		"foo-1.2.3.arm64_monterey.bottle.tar.gz",
+		"foo-1.2.3.monterey.bottle.tar.gz",
+		"foo-1.2.3.arm64_linux.bottle.tar.gz",
+		"foo-1.2.3.x86_64_linux.bottle.tar.gz",
+	}, names)
+
+	for _, b := range bottles {
+		if b.Name != "foo-1.2.3.arm64_linux.bottle.tar.gz" {
+			continue
+		}
+		require.Equal(t, map[string]string{
+			"foo/":              "",
+			"foo/1.2.3/":        "",
+			"foo/1.2.3/bin/":    "",
+			"foo/1.2.3/bin/foo": "linuxarm64",
+		}, untar(t, b.Path))
+	}
+
+	require.NoError(t, doRun(ctx, ctx.Config.HomebrewBottles[0], client.NewMock()))
+	formulas := ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottleFormula)).List()
+	require.Len(t, formulas, 1)
+	content, err := os.ReadFile(formulas[0].Path)
+	require.NoError(t, err)
+	// checksums are of fixture bytes, so they are stable.
+	golden.RequireEqualRb(t, content)
+}
+
+func TestFormulaCustomInstall(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Install = `system "make", "install", "PREFIX=#{prefix}"`
+	cfg.ExtraInstall = `generate_completions_from_executable(bin/"foo", "completion")`
+	ctx := setup(t, cfg, true)
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `  def install
+    system "make", "install", "PREFIX=#{prefix}"
+    generate_completions_from_executable(bin/"foo", "completion")
+  end`)
+	require.NotContains(t, out, `depends_on "go"`)
+}
+
+func TestFormulaDefaultInstallNotReproducible(t *testing.T) {
+	for name, tt := range map[string]struct {
+		edit func(*config.Build)
+		want string
+	}{
+		"tags":      {func(b *config.Build) { b.Tags = []string{"netgo"} }, "sets tags"},
+		"flags":     {func(b *config.Build) { b.Flags = []string{"-trimpath", "-mod=vendor"} }, "sets flags"},
+		"gcflags":   {func(b *config.Build) { b.Gcflags = []string{"-N"} }, "sets gcflags"},
+		"asmflags":  {func(b *config.Build) { b.Asmflags = []string{"-D=X"} }, "sets asmflags"},
+		"buildmode": {func(b *config.Build) { b.Buildmode = "pie" }, "sets buildmode"},
+		"env":       {func(b *config.Build) { b.Env = append(b.Env, "GOFLAGS=-trimpath") }, "sets env GOFLAGS"},
+		"overrides": {func(b *config.Build) {
+			b.BuildDetailsOverrides = []config.BuildDetailsOverride{{Goos: "linux"}}
+		}, "sets overrides"},
+		"tool":    {func(b *config.Build) { b.Tool = "go1.22" }, "sets tool"},
+		"command": {func(b *config.Build) { b.Command = "test" }, "sets command"},
+		"several": {func(b *config.Build) {
+			b.Tags = []string{"netgo"}
+			b.Gcflags = []string{"-N"}
+		}, "sets gcflags, tags"},
+		"per-target ldflags": {func(b *config.Build) {
+			b.Ldflags = []string{"-X main.os={{ .Os }}-{{ .Arch }}"}
+		}, "renders different ldflags per target"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			tt.edit(&ctx.Config.Builds[0])
+			require.NoError(t, Archive{}.Run(ctx))
+			_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			require.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, "set install")
+
+			// a custom install is the way out.
+			cfg := ctx.Config.HomebrewBottles[0]
+			cfg.Install = `system "make", "install"`
+			_, err = buildFormula(ctx, cfg, client.NewMock())
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestFormulaDefaultInstallAllowedFlags(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Flags = []string{"-trimpath", "-v", "-x"}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args(`)
+}
+
+func TestFormulaRequiresSource(t *testing.T) {
+	ctx := setup(t, baseConfig(), false)
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorIs(t, err, ErrNoSourceArchive)
+}
+
+func TestBottleExtraFiles(t *testing.T) {
+	cfg := baseConfig()
+	src := filepath.Join(t.TempDir(), "_foo")
+	require.NoError(t, os.WriteFile(src, []byte("#compdef foo"), 0o644))
+	cfg.IDs = []string{"foo"}
+	cfg.Bottles.Files = []config.HomebrewBottleFile{{Src: src, Dst: "share/zsh/site-functions/_foo"}}
+	ctx := setup(t, cfg, true)
+	require.NoError(t, Archive{}.Run(ctx))
+	b := ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottle)).List()[0]
+	files := untar(t, b.Path)
+	require.Equal(t, "#compdef foo", files["foo/1.2.3/share/zsh/site-functions/_foo"])
+	require.Contains(t, files, "foo/1.2.3/share/zsh/")
+}
+
+func TestNoBinaries(t *testing.T) {
+	cfg := baseConfig()
+	cfg.IDs = []string{"nope"}
+	ctx := setup(t, cfg, true)
+	require.ErrorIs(t, Archive{}.Run(ctx), ErrNoBinaries)
+}
+
+func TestSkip(t *testing.T) {
+	require.True(t, Archive{}.Skip(testctx.Wrap(t.Context())))
+	require.True(t, Formula{}.Skip(testctx.Wrap(t.Context())))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{HomebrewBottles: []config.HomebrewBottle{{}}})
+	require.False(t, Archive{}.Skip(ctx))
+	require.False(t, Formula{}.Skip(ctx))
+}
+
+func untar(t *testing.T, path string) map[string]string {
+	t.Helper()
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	require.NoError(t, err)
+	tr := tar.NewReader(gr)
+	out := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return out
+		}
+		require.NoError(t, err)
+		b, err := io.ReadAll(tr)
+		require.NoError(t, err)
+		if h.Typeflag == tar.TypeReg {
+			want := int64(0o644)
+			if filepath.Base(filepath.Dir(h.Name)) == "bin" {
+				want = 0o755
+			}
+			require.Equal(t, want, h.Mode, h.Name)
+		}
+		out[h.Name] = string(b)
+	}
+}
+
+func TestBottleArm64BaselineOnly(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	// the same build also targets ARM64 with LSE, which the generic
+	// arm64 tags cannot carry: Homebrew pours them on CPUs without it.
+	for _, goos := range []string{"darwin", "linux"} {
+		path := filepath.Join(ctx.Config.Dist, goos+"_arm64_v8.0_lse", "foo")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(goos+"lse"), 0o755))
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    "foo",
+			Path:    path,
+			Goos:    goos,
+			Goarch:  "arm64",
+			Goarm64: "v8.0,lse",
+			Extra: map[string]any{
+				artifact.ExtraID:     "foo",
+				artifact.ExtraBinary: "foo",
+			},
+		})
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+
+	got := map[string]string{}
+	for _, b := range ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottle)).List() {
+		got[b.Name] = untar(t, b.Path)["foo/1.2.3/bin/foo"]
+	}
+	require.Equal(t, "darwinarm64", got["foo-1.2.3.arm64_monterey.bottle.tar.gz"])
+	require.Equal(t, "linuxarm64", got["foo-1.2.3.arm64_linux.bottle.tar.gz"])
+}
+
+func TestBottleRejectsDuplicateKegPaths(t *testing.T) {
+	dir := t.TempDir()
+	var bins []*artifact.Artifact
+	for _, name := range []string{"a", "b"} {
+		path := filepath.Join(dir, name, "foo")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o755))
+		bins = append(bins, &artifact.Artifact{Name: "foo", Path: path})
+	}
+	dst := filepath.Join(dir, "foo.bottle.tar.gz")
+	err := writeBottle(dst, "foo", "1.2.3", time.Time{}, bins, nil)
+	require.ErrorContains(t, err, "would both be installed at foo/1.2.3/bin/foo")
+	require.NoFileExists(t, dst)
+}
+
+// writeModule writes a module with one command and one library, the case
+// where "./..." builds a single binary from a pattern matching two packages.
+func writeModule(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":          "module example.com/foo\n\ngo 1.22\n",
+		"cmd/foo/main.go": "package main\n\nfunc main() {}\n",
+		"lib/lib.go":      "package lib\n\nfunc Lib() {}\n",
+	} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+	return dir
+}
+
+func TestFormulaEllipsisMain(t *testing.T) {
+	t.Chdir(writeModule(t))
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Main = "./..."
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args(ldflags:), "./cmd/foo"`)
+	require.NotContains(t, out, `"./..."`)
+}
+
+func TestFormulaEllipsisMainNoMatch(t *testing.T) {
+	dir := writeModule(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "bar"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "bar", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
+	t.Chdir(dir)
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Main = "./cmd/bar/..."
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorContains(t, err, `"./cmd/bar/..." matches no main package named "foo"`)
+	require.ErrorContains(t, err, "set install")
+}
+
+func TestLdflagsLines(t *testing.T) {
+	short := "-X main.version=1.2.3"
+	require.Equal(t, []string{`ldflags = "-X main.version=1.2.3"`}, ldflagsLines(short))
+
+	long := "-X github.com/blairham/k4a/internal/version.Version=0.3.1-next" +
+		" -X github.com/blairham/k4a/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237" +
+		" -X 'main.label=alpha -w beta' -extldflags=-static"
+	lines := ldflagsLines(long)
+	require.Equal(t, []string{
+		"ldflags = [",
+		`  "-X github.com/blairham/k4a/internal/version.Version=0.3.1-next",`,
+		`  "-X github.com/blairham/k4a/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237",`,
+		`  "-X 'main.label=alpha -w beta'",`,
+		`  "-extldflags=-static",`,
+		"]",
+	}, lines)
+	// std_go_args joins the array with spaces: go build gets the same flags.
+	var elems []string
+	for _, l := range lines[1 : len(lines)-1] {
+		elems = append(elems, strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(l), `"`), `",`))
+	}
+	require.Equal(t, long, strings.Join(elems, " "))
+}
+
+func TestFormulaLongLdflagsFitsAuditLineLength(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Ldflags = []string{
+		"-s -w",
+		"-X github.com/example/foo/internal/version.Version={{ .Version }}",
+		"-X github.com/example/foo/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237",
+		"-X github.com/example/foo/internal/version.Date=2026-12-04T01:35:58Z",
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, "    ldflags = [\n")
+	// Homebrew's .rubocop.yml exempts these from Layout/LineLength.
+	exempt := []string{` url "`, ` homepage "`, "    sha256 cellar: "}
+	for line := range strings.SplitSeq(out, "\n") {
+		if slices.ContainsFunc(exempt, func(p string) bool { return strings.Contains(line, p) }) {
+			continue
+		}
+		require.LessOrEqual(t, len(line), formulaMaxLine, line)
+	}
+}
+
+// A package-scoped ldflags value has to reach go build as its own -ldflags,
+// after the -ldflags=-s -w that std_go_args adds: put behind -s -w, the
+// value no longer starts with its pattern, and go build hands the pattern to
+// the linker as an argument.
+func TestFormulaScopedLdflagsBuildFromSource(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Ldflags = []string{"example.com/foo/cmd/foo=-X main.version={{ .Version }}"}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args, "-ldflags=#{ldflags}", "./cmd/foo"`)
+	m := regexp.MustCompile(`ldflags = "(.*)"`).FindStringSubmatch(out)
+	require.NotNil(t, m, out)
+	scoped := m[1]
+	require.Equal(t, "example.com/foo/cmd/foo=-X main.version="+ctx.Version, scoped)
+
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "foo"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/foo\n\ngo 1.22\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "foo", "main.go"), []byte(
+		"package main\n\nvar version = \"dev\"\n\nfunc main() { println(version) }\n"), 0o644))
+	goBuild := func(ldflags ...string) (string, error) {
+		bin := filepath.Join(t.TempDir(), "foo")
+		args := []string{"build", "-trimpath", "-o=" + bin}
+		for _, l := range ldflags {
+			args = append(args, "-ldflags="+l)
+		}
+		cmd := exec.Command("go", append(args, "./cmd/foo")...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
+		if b, err := cmd.CombinedOutput(); err != nil {
+			return string(b), err
+		}
+		b, err := exec.Command(bin).CombinedOutput()
+		return strings.TrimSpace(string(b)), err
+	}
+
+	// What std_go_args(ldflags:) would run: the pattern ends up at the linker.
+	got, err := goBuild("-s -w " + scoped)
+	require.Error(t, err)
+	require.Contains(t, got, "usage: link")
+
+	// What the formula runs.
+	got, err = goBuild("-s -w", scoped)
+	require.NoError(t, err, got)
+	require.Equal(t, ctx.Version, got)
+}
+
+func TestFormulaLongScopedLdflagsJoinsTheArray(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Ldflags = []string{
+		"example.com/foo/cmd/foo=-X example.com/foo/internal/version.Version={{ .Version }}",
+		"-X example.com/foo/internal/version.Commit=037d3913fa46ac90187d0f5d6e6c6a0aff0ca237",
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, "    ldflags = [\n      \"example.com/foo/cmd/foo=-X example.com/foo/internal/version.Version=")
+	require.Contains(t, out, `system "go", "build", *std_go_args, "-ldflags=#{ldflags.join(" ")}", "./cmd/foo"`)
+}
