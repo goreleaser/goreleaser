@@ -894,6 +894,64 @@ func TestRunPipeTemplatedDescriptionWithQuotes(t *testing.T) {
 	require.Contains(t, string(bts), `provides=('fo'\''o' 'bar')`)
 }
 
+func TestRunPipeDescriptionIsTemplatedOnce(t *testing.T) {
+	for _, description := range []string{
+		`It's {{ "{{ .Env.SECRET }}" }} and {{ "{{ .Tag }}" }}`,
+		`{{ .Env.DESCRIPTION }}`,
+		`{{ .TagSubject }}`,
+	} {
+		t.Run(description, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					AURSources: []config.AURSource{{
+						Description: description,
+					}},
+					Env: []string{
+						`DESCRIPTION=It's {{ .Env.SECRET }} and {{ .Tag }}`,
+						`SECRET=do-not-expand`,
+					},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+				testctx.WithSemver(1, 2, 1, ""),
+			)
+			ctx.Git.TagSubject = `It's {{ .Env.SECRET }} and {{ .Tag }}`
+
+			path := filepath.Join(folder, "foo.tar.gz")
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name: "foo.tar.gz",
+				Path: path,
+				Type: artifact.UploadableSourceArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "tar.gz",
+				},
+			})
+			f, err := os.Create(path)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			pkgbuild, err := os.ReadFile(filepath.Join(folder, "aur", "foo.pkgbuild"))
+			require.NoError(t, err)
+			require.NotContains(t, string(pkgbuild), "do-not-expand")
+			require.Contains(t, string(pkgbuild), "pkgdesc='It'\\''s {{ .Env.SECRET }} and {{ .Tag }}'\n")
+
+			srcinfo, err := os.ReadFile(filepath.Join(folder, "aur", "foo.srcinfo"))
+			require.NoError(t, err)
+			require.NotContains(t, string(srcinfo), "do-not-expand")
+			require.Contains(t, string(srcinfo), "\tpkgdesc = It's {{ .Env.SECRET }} and {{ .Tag }}\n")
+		})
+	}
+}
+
 func TestRunPipeMetadataQuotingIsLossless(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(
