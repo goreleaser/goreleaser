@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,7 +233,7 @@ func cloneRepo(ctx *context.Context, parent, url, name string, env []string) err
 				return fmt.Errorf("failed to remove partial clone directory %q: %w", dir, err)
 			}
 			log.WithField("url", redact.String(git.RedactURLCredentials(url), ctx.Env.Strings())).
-				WithField("dir", dir).
+				WithField("dir", redact.String(dir, ctx.Env.Strings())).
 				Info("cloning")
 			return runGitCmd(ctx, parent, env, "clone", url, name)
 		},
@@ -270,8 +271,9 @@ func runGitCmdWith(ctx *context.Context, cwd string, env []string, globals []str
 	args := append([]string{"-C", cwd}, globals...)
 	args = append(args, cmd...)
 	if _, err := git.Clean(git.RunWithEnv(ctx, env, args...)); err != nil {
-		command := git.RedactURLCredentials(strings.Join(cmd, " "))
-		return fmt.Errorf("%q failed: %w", redact.String(command, ctx.Env.Strings()), err)
+		redactEnv := slices.Concat(ctx.Env.Strings(), env)
+		command := redact.String(git.RedactURLCredentials(strings.Join(cmd, " ")), redactEnv)
+		return fmt.Errorf("%q failed: %w", command, redact.Error(err, redactEnv))
 	}
 	return nil
 }

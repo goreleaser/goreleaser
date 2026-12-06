@@ -3,17 +3,20 @@ package git
 
 import (
 	"bytes"
-	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // IsRepo returns true if current folder is a git repository.
-func IsRepo(ctx context.Context) bool {
+func IsRepo(ctx *context.Context) bool {
 	out, err := Run(ctx, "rev-parse", "--is-inside-work-tree")
 	if err != nil {
 		log.WithError(err).Warn("git repository check failed")
@@ -22,7 +25,7 @@ func IsRepo(ctx context.Context) bool {
 	return strings.TrimSpace(out) == "true"
 }
 
-func RunWithEnv(ctx context.Context, env []string, args ...string) (string, error) {
+func RunWithEnv(ctx *context.Context, env []string, args ...string) (string, error) {
 	extraArgs := []string{
 		"-c", "log.showSignature=false",
 		"-c", "column.ui=never",
@@ -40,13 +43,16 @@ func RunWithEnv(ctx context.Context, env []string, args ...string) (string, erro
 
 	err := cmd.Run()
 
+	redactEnv := slices.Concat(ctx.Env.Strings(), os.Environ(), cmd.Environ())
+
 	logArgs := make([]string, len(args))
 	for i, arg := range args {
-		logArgs[i] = RedactURLCredentials(arg)
+		logArgs[i] = redact.String(RedactURLCredentials(arg), redactEnv)
 	}
-	stderrText := RedactURLCredentials(stderr.String())
+	stdoutText := redact.String(RedactURLCredentials(stdout.String()), redactEnv)
+	stderrText := redact.String(RedactURLCredentials(stderr.String()), redactEnv)
 	log.WithField("args", logArgs).
-		WithField("stdout", strings.TrimSpace(RedactURLCredentials(stdout.String()))).
+		WithField("stdout", strings.TrimSpace(stdoutText)).
 		WithField("stderr", strings.TrimSpace(stderrText)).
 		Debug("git command result")
 
@@ -65,7 +71,7 @@ func RedactURLCredentials(s string) string {
 }
 
 // Run runs a git command and returns its output or errors.
-func Run(ctx context.Context, args ...string) (string, error) {
+func Run(ctx *context.Context, args ...string) (string, error) {
 	return RunWithEnv(ctx, []string{}, args...)
 }
 

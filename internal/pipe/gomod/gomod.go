@@ -3,10 +3,13 @@ package gomod
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
@@ -65,7 +68,12 @@ func (Pipe) Run(ctx *context.Context) error {
 		return pipe.Skip("not a go module")
 	}
 	if err != nil {
-		return fmt.Errorf("failed to get module path: %w: %s", err, errResult)
+		redactEnv := slices.Concat(os.Environ(), cmd.Env)
+		return fmt.Errorf(
+			"failed to get module path: %w: %s",
+			redact.Error(err, redactEnv),
+			redact.String(errResult, redactEnv),
+		)
 	}
 
 	// Splits and use the first line in case a `go.work` file exists with multiple modules.

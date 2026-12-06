@@ -139,9 +139,9 @@ func TestAnnotatedTagsWithColumnUI(t *testing.T) {
 	testlib.GitRemoteAdd(t, "git@github.com:foo/bar.git")
 	testlib.GitCommit(t, "commit1")
 	testlib.GitAnnotatedTag(t, "v0.0.1", "first version\n\nlalalla\nlalal\nlah")
-	_, err := git.Run(t.Context(), "config", "column.ui", "always")
-	require.NoError(t, err)
 	ctx := testctx.Wrap(t.Context())
+	_, err := git.Run(ctx, "config", "column.ui", "always")
+	require.NoError(t, err)
 	require.NoError(t, Pipe{}.Run(ctx))
 	require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
 	require.Equal(t, "first version", ctx.Git.TagSubject)
@@ -156,13 +156,13 @@ func TestTagSortOrderWithColumnUI(t *testing.T) {
 	testlib.GitCommit(t, "commit1")
 	testlib.GitTag(t, "v0.0.2")
 	testlib.GitTag(t, "v0.0.1")
-	_, err := git.Run(t.Context(), "config", "column.ui", "always")
-	require.NoError(t, err)
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Git: config.Git{
 			TagSort: "-version:refname",
 		},
 	})
+	_, err := git.Run(ctx, "config", "column.ui", "always")
+	require.NoError(t, err)
 	require.NoError(t, Pipe{}.Run(ctx))
 	require.Equal(t, "v0.0.2", ctx.Git.CurrentTag)
 }

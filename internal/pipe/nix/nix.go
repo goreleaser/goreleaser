@@ -24,6 +24,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
 	"github.com/goreleaser/goreleaser/v2/internal/experimental"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/summary"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
@@ -204,16 +205,18 @@ func (p Pipe) doRun(ctx *context.Context, nix config.Nix, cl client.ReleaseURLTe
 func format(ctx *context.Context, fmt, path string) bool {
 	switch fmt {
 	case "alejandra", "nixfmt":
-		out, err := exec.CommandContext(ctx, fmt, path).CombinedOutput()
+		cmd := exec.CommandContext(ctx, fmt, path)
+		redactEnv := slices.Concat(cmd.Environ(), ctx.Env.Strings())
+		out, err := cmd.CombinedOutput()
 		if err != nil {
-			log.WithField("output", string(out)).
+			log.WithField("output", redact.String(string(out), redactEnv)).
 				WithField("formatter", fmt).
-				WithField("path", path).
+				WithField("path", redact.String(path, redactEnv)).
 				Warn("could not format")
 			return false
 		}
 		log.WithField("formatter", fmt).
-			WithField("path", path).
+			WithField("path", redact.String(path, redactEnv)).
 			Info("formatted")
 		return true
 	default:

@@ -2,7 +2,6 @@ package node
 
 import (
 	"archive/tar"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +9,15 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/nodedist"
 	"github.com/goreleaser/goreleaser/v2/internal/packagejson"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/klauspost/compress/gzip"
 )
 
@@ -28,7 +30,7 @@ const minNodeSEAVersion = "25.5.0"
 // ensureNode resolves the node version required by the project in
 // dir, downloads the host binary for target into destDir, and returns
 // its path. destDir belongs to the caller, who must remove it.
-func ensureNode(ctx context.Context, dir, target, destDir string) (string, error) {
+func ensureNode(ctx *context.Context, dir, target, destDir string) (string, error) {
 	version, err := resolveVersion(dir)
 	if err != nil {
 		return "", fmt.Errorf("node: resolve node version: %w", err)
@@ -107,23 +109,32 @@ func validateNodeSEAVersion(v *semver.Version) error {
 	return nil
 }
 
-func checkHostNodeVersion(ctx context.Context, tool string, env []string) error {
+func checkHostNodeVersion(ctx *context.Context, tool string, env []string) error {
 	cmd := exec.CommandContext(ctx, tool, "--version") //nolint:gosec
 	cmd.Env = env
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("node: check host node version: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf(
+			"node: check host node version: %w: %s",
+			redact.Error(err, redactEnv),
+			redact.String(strings.TrimSpace(string(out)), redactEnv),
+		)
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) == 0 {
-		return fmt.Errorf("node: check host node version: empty output from %s", tool)
+		return fmt.Errorf("node: check host node version: empty output from %s", redact.String(tool, redactEnv))
 	}
 	v, err := semver.NewVersion(strings.TrimPrefix(fields[0], "v"))
 	if err != nil {
-		return fmt.Errorf("node: parse host node version %q: %w", strings.TrimSpace(string(out)), err)
+		return fmt.Errorf(
+			"node: parse host node version %q: %w",
+			redact.String(strings.TrimSpace(string(out)), redactEnv),
+			redact.Error(err, redactEnv),
+		)
 	}
 	if err := validateNodeSEAVersion(v); err != nil {
-		return fmt.Errorf("node: host node %s does not support SEA: %w", tool, err)
+		return fmt.Errorf("node: host node %s does not support SEA: %w", redact.String(tool, redactEnv), err)
 	}
 	return nil
 }
@@ -133,7 +144,7 @@ func checkHostNodeVersion(ctx context.Context, tool string, env []string) error 
 // are extracted; bare windows .exe archives are used as-is. The
 // binary is written into destDir, which belongs to the caller. The
 // downloaded archive is always removed before returning.
-func downloadHostBinary(ctx context.Context, version, target, destDir string) (string, error) {
+func downloadHostBinary(ctx *context.Context, version, target, destDir string) (string, error) {
 	log.WithField("version", version).
 		WithField("target", target).
 		Info("downloading")

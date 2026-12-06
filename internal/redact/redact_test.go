@@ -2,8 +2,10 @@ package redact
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -300,6 +302,84 @@ func TestRedactString(t *testing.T) {
 		env := []string{"API_KEY=key123key123"}
 		got := String("nothing secret here", env)
 		require.Equal(t, "nothing secret here", got)
+	})
+
+	t.Run("redacts credentials suffix", func(t *testing.T) {
+		t.Parallel()
+		env := []string{"SNAPCRAFT_STORE_CREDENTIALS=macaroon-export-value-123456"}
+		got := String("using macaroon-export-value-123456", env)
+		require.Equal(t, "using $SNAPCRAFT_STORE_CREDENTIALS", got)
+	})
+}
+
+func TestRedactAny(t *testing.T) {
+	t.Parallel()
+
+	env := []string{"API_KEY=key123key123"}
+	require.Equal(t, "tok=$API_KEY", Any("tok=key123key123", env))
+	require.Equal(t, []string{"$API_KEY", "ok"}, Any([]string{"key123key123", "ok"}, env))
+	errVal, ok := Any(errors.New("boom key123key123"), env).(error)
+	require.True(t, ok)
+	require.Equal(t, "boom $API_KEY", errVal.Error())
+	require.Equal(t, 42, Any(42, env))
+}
+
+func TestRedactStrings(t *testing.T) {
+	t.Parallel()
+
+	env := []string{"API_KEY=key123key123", "DB_TOKEN=tok456tok456"}
+
+	t.Run("nil slice", func(t *testing.T) {
+		t.Parallel()
+		require.Nil(t, Strings(nil, env))
+	})
+
+	t.Run("redacts elements without mutating input", func(t *testing.T) {
+		t.Parallel()
+		in := []string{"--key=key123key123", "--token=tok456tok456", "plain"}
+		got := Strings(in, env)
+		require.Equal(t, []string{"--key=$API_KEY", "--token=$DB_TOKEN", "plain"}, got)
+		require.Equal(t, []string{"--key=key123key123", "--token=tok456tok456", "plain"}, in)
+	})
+}
+
+func TestRedactError(t *testing.T) {
+	t.Parallel()
+
+	env := []string{"API_KEY=key123key123"}
+
+	t.Run("nil error", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, Error(nil, env))
+	})
+
+	t.Run("unchanged error returns original", func(t *testing.T) {
+		t.Parallel()
+		orig := errors.New("plain error")
+		got := Error(orig, env)
+		require.Same(t, orig, got)
+	})
+
+	t.Run("redacts message and preserves unwrap", func(t *testing.T) {
+		t.Parallel()
+		sentinel := errors.New("boom")
+		orig := fmt.Errorf("failed with key123key123: %w", sentinel)
+		got := Error(orig, env)
+		require.Equal(t, "failed with $API_KEY: boom", got.Error())
+		require.ErrorIs(t, got, sentinel)
+	})
+
+	t.Run("bare exec.ExitError is unchanged", func(t *testing.T) {
+		t.Parallel()
+		exitErr := exec.CommandContext(t.Context(), "sh", "-c", "exit 1").Run()
+		require.Error(t, exitErr)
+		got := Error(exitErr, []string{"TEST_A_SECRET=x"})
+		require.Equal(t, "exit status 1", got.Error())
+
+		wrapped := fmt.Errorf("cmd with key123key123: %w", exitErr)
+		gotWrapped := Error(wrapped, env)
+		require.Equal(t, "cmd with $API_KEY: exit status 1", gotWrapped.Error())
+		require.ErrorIs(t, gotWrapped, exitErr)
 	})
 }
 

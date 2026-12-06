@@ -178,8 +178,11 @@ func relativeToDist(dist, f string) (string, error) {
 
 func tmplPath(ctx *context.Context, env map[string]string, a *artifact.Artifact, s string) (string, error) {
 	result, err := tmpl.New(ctx).WithArtifact(a).WithEnv(env).Apply(expand(s, env))
-	if err != nil || result == "" {
-		return "", err
+	if err != nil {
+		return "", redact.Error(err, context.Env(env).Strings())
+	}
+	if result == "" {
+		return "", nil
 	}
 	return relativeToDist(ctx.Config.Dist, result)
 }
@@ -215,7 +218,7 @@ func signone(ctx *context.Context, cfg config.Sign, art *artifact.Artifact) ([]*
 	for _, a := range cfg.Args {
 		arg, err := tmpl.New(ctx).WithEnv(env).Apply(expand(a, env))
 		if err != nil {
-			return nil, fmt.Errorf("sign failed: %s: %w", art.Name, err)
+			return nil, fmt.Errorf("sign failed: %s: %w", art.Name, redact.Error(err, env.Strings()))
 		}
 		args = append(args, arg)
 	}
@@ -224,7 +227,7 @@ func signone(ctx *context.Context, cfg config.Sign, art *artifact.Artifact) ([]*
 	if cfg.Stdin != nil {
 		s, err := tmpl.New(ctx).WithEnv(env).Apply(expand(*cfg.Stdin, env))
 		if err != nil {
-			return nil, err
+			return nil, redact.Error(err, env.Strings())
 		}
 		stdin = strings.NewReader(s)
 	} else if cfg.StdinFile != "" {
@@ -237,17 +240,19 @@ func signone(ctx *context.Context, cfg config.Sign, art *artifact.Artifact) ([]*
 		stdin = f
 	}
 
-	log := log.WithField("cmd", cfg.Cmd).WithField("artifact", art.Name)
+	redactEnv := env.Strings()
+	cmdName := redact.String(cfg.Cmd, redactEnv)
+	log := log.WithField("cmd", cmdName).WithField("artifact", art.Name)
 	if name != "" {
-		log = log.WithField("signature", name)
+		log = log.WithField("signature", redact.String(name, redactEnv))
 	}
 	if cert != "" {
-		log = log.WithField("certificate", cert)
+		log = log.WithField("certificate", redact.String(cert, redactEnv))
 	}
 
 	output, err := tmpl.New(ctx).WithEnv(env).Bool(cfg.Output)
 	if err != nil {
-		return nil, fmt.Errorf("sign failed: %s: %w", art.Name, err)
+		return nil, fmt.Errorf("sign failed: %s: %w", art.Name, redact.Error(err, redactEnv))
 	}
 
 	// The GoASTScanner flags this as a security risk.
@@ -255,7 +260,7 @@ func signone(ctx *context.Context, cfg config.Sign, art *artifact.Artifact) ([]*
 	// tells the scanner to ignore this.
 	// #nosec
 	cmd := exec.CommandContext(ctx, cfg.Cmd, args...)
-	cmd.Env = env.Strings()
+	cmd.Env = redactEnv
 
 	var b bytes.Buffer
 	w := gio.Safe(&b)
@@ -272,10 +277,10 @@ func signone(ctx *context.Context, cfg config.Sign, art *artifact.Artifact) ([]*
 	stdoutErr := stdout.Close()
 	if runErr != nil {
 		return nil, gerrors.Wrap(
-			runErr,
+			redact.Error(runErr, cmd.Env),
 			gerrors.WithMessage("could not sign artifact"),
 			gerrors.WithDetails(
-				"cmd", cfg.Cmd,
+				"cmd", cmdName,
 				"artifact", art.Name,
 			),
 			gerrors.WithOutput(b.String()),
@@ -294,11 +299,11 @@ func signone(ctx *context.Context, cfg config.Sign, art *artifact.Artifact) ([]*
 	env["artifact"] = art.Name
 	name, err = tmpl.New(ctx).WithArtifact(art).WithEnv(env).Apply(expand(cfg.Signature, env))
 	if err != nil {
-		return nil, fmt.Errorf("sign failed: %s: %w", art.Name, err)
+		return nil, fmt.Errorf("sign failed: %s: %w", art.Name, redact.Error(err, env.Strings()))
 	}
 	cert, err = tmpl.New(ctx).WithArtifact(art).WithEnv(env).Apply(expand(cfg.Certificate, env))
 	if err != nil {
-		return nil, fmt.Errorf("sign failed: %s: %w", art.Name, err)
+		return nil, fmt.Errorf("sign failed: %s: %w", art.Name, redact.Error(err, env.Strings()))
 	}
 
 	if cfg.Signature != "" {

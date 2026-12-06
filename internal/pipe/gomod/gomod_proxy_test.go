@@ -1,6 +1,7 @@
 package gomod
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -576,4 +579,146 @@ func fakeGoBinaryExpectingEnv(tb testing.TB) string {
 
 func withTestModulePath(ctx *context.Context) {
 	ctx.ModulePath = "github.com/goreleaser/test-mod"
+}
+
+func TestGoModProxyRetriesMasked404(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh fake go binary")
+
+	dir := testlib.Mktmp(t)
+	dist := filepath.Join(dir, "dist")
+	marker := filepath.Join(dir, "attempted")
+	bin := filepath.Join(t.TempDir(), "go.bin")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ ! -f %q ]; then
+	touch %q
+	echo "reading https://sum.golang.org/lookup/mod@v1.0.0: 404 Not Found" >&2
+	exit 1
+fi
+exit 0
+`, marker, marker)
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Retry: config.Retry{
+			Attempts: 2,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+		GoMod: config.GoMod{
+			Proxy:    true,
+			GoBinary: bin,
+		},
+		Builds: []config.Build{
+			{
+				ID:     "foo",
+				Goos:   []string{runtime.GOOS},
+				Goarch: []string{runtime.GOARCH},
+			},
+		},
+	}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
+		"PROXY_TOKEN": "404",
+	}), withTestModulePath)
+
+	fakeGoMod(t, ctx.ModulePath)
+
+	var logs bytes.Buffer
+	log.Log = log.New(&logs)
+	t.Cleanup(func() { log.Log = log.New(os.Stderr) })
+
+	require.NoError(t, ProxyPipe{}.Run(ctx))
+	require.FileExists(t, marker)
+	require.Contains(t, logs.String(), "$PROXY_TOKEN Not Found")
+	require.NotContains(t, logs.String(), "404")
+}
+
+func TestGoModProxyDoesNotRetryNetworkPhraseWithout404(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh fake go binary")
+
+	dir := testlib.Mktmp(t)
+	dist := filepath.Join(dir, "dist")
+	attemptsFile := filepath.Join(dir, "attempts")
+	bin := filepath.Join(t.TempDir(), "go.bin")
+	script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+echo "tls handshake timeout" >&2
+exit 1
+`, attemptsFile)
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Retry: config.Retry{
+			Attempts: 3,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+		GoMod: config.GoMod{
+			Proxy:    true,
+			GoBinary: bin,
+		},
+		Builds: []config.Build{
+			{
+				ID:     "foo",
+				Goos:   []string{runtime.GOOS},
+				Goarch: []string{runtime.GOARCH},
+			},
+		},
+	}, testctx.WithCurrentTag("v1.0.0"), withTestModulePath)
+
+	fakeGoMod(t, ctx.ModulePath)
+
+	err := ProxyPipe{}.Run(ctx)
+	require.ErrorContains(t, err, "tls handshake timeout")
+	attempts, readErr := os.ReadFile(attemptsFile)
+	require.NoError(t, readErr)
+	require.Equal(t, "x\n", string(attempts))
+}
+
+func TestGoModProxyDoesNotRetryWhenMaskingIntroduces404(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh fake go binary")
+
+	dir := testlib.Mktmp(t)
+	dist := filepath.Join(dir, "dist")
+	attemptsFile := filepath.Join(dir, "attempts")
+	bin := filepath.Join(t.TempDir(), "go.bin")
+	secret := "ghp_synthetic_proxy_secret"
+	script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+echo "%s Not Found" >&2
+exit 1
+`, attemptsFile, secret)
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dist,
+		Retry: config.Retry{
+			Attempts: 3,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+		GoMod: config.GoMod{
+			Proxy:    true,
+			GoBinary: bin,
+		},
+		Builds: []config.Build{
+			{
+				ID:     "foo",
+				Goos:   []string{runtime.GOOS},
+				Goarch: []string{runtime.GOARCH},
+			},
+		},
+	}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
+		"PROXY404": secret,
+	}), withTestModulePath)
+
+	fakeGoMod(t, ctx.ModulePath)
+
+	err := ProxyPipe{}.Run(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "$PROXY404 Not Found")
+	require.NotContains(t, err.Error(), secret)
+	attempts, readErr := os.ReadFile(attemptsFile)
+	require.NoError(t, readErr)
+	require.Equal(t, "x\n", string(attempts))
 }

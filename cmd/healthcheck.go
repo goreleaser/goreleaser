@@ -5,6 +5,7 @@ import (
 	stdctx "context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/goreleaser/go-shellwords"
 	"github.com/goreleaser/goreleaser/v2/internal/middleware/skip"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/defaults"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/goreleaser/goreleaser/v2/pkg/healthcheck"
 	"github.com/spf13/cobra"
@@ -121,24 +123,26 @@ func checkPath(ctx stdctx.Context, checked map[string]bool, tool string) error {
 		return nil
 	}
 	checked[tool] = true
+	redactEnv := os.Environ()
+	safeTool := redact.String(tool, redactEnv)
 	args := []string{tool}
 	if _, err := exec.LookPath(tool); err != nil {
 		// Dependencies can be either literal executable paths or commands.
 		// Parse also returns no arguments for bare shell syntax such as `|`.
 		args, err = shellwords.Parse(tool)
 		if len(args) == 0 {
-			return warn(tool, "is not a valid command", cmp.Or(err, exec.ErrNotFound))
+			return warn(safeTool, "is not a valid command", redact.Error(cmp.Or(err, exec.ErrNotFound), redactEnv))
 		}
 		if _, err := exec.LookPath(args[0]); err != nil {
-			return warn(tool, "not present in path", err)
+			return warn(safeTool, "not present in path", redact.Error(err, redactEnv))
 		}
 	}
 	if len(args) > 1 {
 		if err := exec.CommandContext(ctx, args[0], args[1:]...).Run(); err != nil {
-			return warn(tool, "command failed", err)
+			return warn(safeTool, "command failed", redact.Error(err, redactEnv))
 		}
 	}
 	st := lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
-	log.Infof("%s %s", st.Render("✓"), codeStyle.Render(tool))
+	log.Infof("%s %s", st.Render("✓"), codeStyle.Render(safeTool))
 	return nil
 }

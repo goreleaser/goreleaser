@@ -697,6 +697,42 @@ func TestSBOMCatalogBinaryVariants(t *testing.T) {
 	}
 }
 
+func TestSBOMRedactsStartupError(t *testing.T) {
+	const secret = "sbom-secret-token-123456"
+	dir := t.TempDir()
+	artPath := filepath.Join(dir, "artifact.bin")
+	require.NoError(t, os.WriteFile(artPath, []byte("bin"), 0o644))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dir,
+		Env:  []string{"SBOM_API_TOKEN=" + secret},
+		SBOMs: []config.SBOM{{
+			Artifacts: "binary",
+			Cmd:       "missing-sbom-" + secret,
+			Args:      []string{"--token=" + secret},
+			Documents: []string{"doc-" + secret + ".json"},
+		}},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "artifact.bin",
+		Path: artPath,
+		Type: artifact.Binary,
+	})
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	err := Pipe{}.Run(ctx)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$SBOM_API_TOKEN")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$SBOM_API_TOKEN")
+}
+
 func testSBOMCataloging(
 	tb testing.TB,
 	ctx *context.Context,

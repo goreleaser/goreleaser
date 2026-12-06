@@ -287,7 +287,7 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 			cmd := exec.CommandContext(ctx, "docker", arg...)
 			cmd.Dir = wd
 			cmd.Env = append(cmd.Environ(), ctx.Env.Strings()...)
-			redactedCmdArgs := redactArgs(cmd.Args, cmd.Env)
+			redactedCmdArgs := redact.Strings(cmd.Args, cmd.Env)
 			log.WithField("arg", redactedCmdArgs[1:]).
 				Debug("running docker build")
 			var b bytes.Buffer
@@ -300,19 +300,20 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 			stderrErr := stderr.Close()
 			stdoutErr := stdout.Close()
 			if runErr != nil {
+				redactedErr := redact.Error(runErr, cmd.Env)
 				if isFileNotFoundError(b.String()) {
 					return gerrors.Wrap(
-						runErr,
+						redactedErr,
 						gerrors.WithMessage("could not build docker image"),
 						gerrors.WithOutput(b.String()),
 						gerrors.WithDetails(
 							"id", d.ID,
-							"details", fileNotFoundDetails(wd),
+							"details", redact.String(fileNotFoundDetails(wd), cmd.Env),
 						),
 					)
 				}
 				return gerrors.Wrap(
-					runErr,
+					redactedErr,
 					gerrors.WithMessage("could not build docker image"),
 					gerrors.WithOutput(b.String()),
 					gerrors.WithDetails(
@@ -343,14 +344,6 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 		)
 	}
 	return digest, nil
-}
-
-func redactArgs(args, env []string) []string {
-	redacted := make([]string, len(args))
-	for i, arg := range args {
-		redacted[i] = redact.String(arg, env)
-	}
-	return redacted
 }
 
 // digestFrom returns the digest of the built image.
@@ -399,8 +392,9 @@ func makeArgs(ctx *context.Context, d config.DockerV2, extraArgs []string) (dock
 
 	baseImg, baseErr := getBaseImage(ctx, dockerfile, d.BuildArgs)
 	if baseErr != nil && !errors.Is(baseErr, errNoBaseImage) {
-		log.WithField("dockerfile", d.Dockerfile).
-			WithError(baseErr).
+		redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
+		log.WithField("dockerfile", redact.String(d.Dockerfile, redactEnv)).
+			WithError(redact.Error(baseErr, redactEnv)).
 			Debug("could not resolve base image")
 	}
 
@@ -912,20 +906,21 @@ func isFileNotFoundError(out string) bool {
 }
 
 // checkBuildxDriver checks if the buildx driver is docker-container and warns if not.
-func checkBuildxDriver(ctx stdctx.Context) {
+func checkBuildxDriver(ctx *context.Context) {
 	driver := getBuildxDriver(ctx)
 	if isDriverValid(driver) {
 		return
 	}
+	safeDriver := redact.String(driver, slices.Concat(ctx.Env.Strings(), os.Environ()))
 	details := logext.Warning("docker buildx is using the ") +
-		logext.Keyword(driver) +
+		logext.Keyword(safeDriver) +
 		logext.Warning(" driver, which isn't tested and may cause issues. ") +
 		logext.Warning("Consider switching to the ") +
 		logext.Keyword("docker-container") +
 		logext.Warning(" driver.\nLearn more at ") +
 		logext.URL("https://docs.docker.com/go/attestations/")
 	log.WithField("details", details).
-		WithField("driver", driver).
+		WithField("driver", safeDriver).
 		Warn("invalid docker buildx driver")
 }
 

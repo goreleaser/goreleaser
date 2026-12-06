@@ -1,7 +1,6 @@
 package docker
 
 import (
-	stdctx "context"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
@@ -176,20 +176,29 @@ func substituteArgs(s string, args map[string]string) string {
 
 // resolveBaseImageDigest queries `docker buildx imagetools inspect` for
 // the manifest digest of the given image reference.
-func resolveBaseImageDigest(ctx stdctx.Context, ref string) (string, error) {
+func resolveBaseImageDigest(ctx *context.Context, ref string) (string, error) {
 	cmd := exec.CommandContext(
 		ctx,
 		"docker", "buildx", "imagetools",
 		"inspect", ref,
 		"--format", "{{.Manifest.Digest}}",
 	)
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("docker buildx imagetools inspect %s: %w", ref, err)
+		return "", fmt.Errorf(
+			"docker buildx imagetools inspect %s: %w",
+			redact.String(ref, redactEnv),
+			redact.Error(err, redactEnv),
+		)
 	}
 	digest := strings.TrimSpace(string(out))
 	if !strings.HasPrefix(digest, "sha256:") {
-		return "", fmt.Errorf("unexpected digest output for %s: %q", ref, digest)
+		return "", fmt.Errorf(
+			"unexpected digest output for %s: %q",
+			redact.String(ref, redactEnv),
+			redact.String(digest, redactEnv),
+		)
 	}
 	return digest, nil
 }

@@ -1094,6 +1094,39 @@ func TestIsRetriableBuild(t *testing.T) {
 	})
 }
 
+func TestDoBuildRedactsFileNotFoundDetails(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh")
+
+	binDir := t.TempDir()
+	script := "#!/bin/sh\necho '>>> COPY missing.txt /app' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755))
+
+	wd := t.TempDir()
+	const secret = "top-secret-build-file"
+	require.NoError(t, os.WriteFile(filepath.Join(wd, secret+".txt"), []byte("x"), 0o644))
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+		"CONTEXT_ONLY_SECRET": secret,
+	}))
+	_, err := doBuild(ctx, config.DockerV2{ID: "test"}, wd, []string{"buildx", "build", "."})
+	require.Error(t, err)
+
+	de, ok := errors.AsType[gerrors.ErrDetailed](err)
+	require.True(t, ok)
+
+	var details string
+	for k, v := range de.Details() {
+		if k == "details" {
+			details = fmt.Sprint(v)
+		}
+	}
+	require.NotEmpty(t, details)
+	require.Contains(t, details, "$CONTEXT_ONLY_SECRET.txt")
+	require.NotContains(t, details, secret)
+}
+
 func TestTagSuffix(t *testing.T) {
 	for plat, suffix := range map[string]string{
 		"linux/amd64":   "amd64",

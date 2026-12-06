@@ -1,7 +1,7 @@
 package testlib
 
 import (
-	"context"
+	stdctx "context"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -9,6 +9,8 @@ import (
 
 	"github.com/charmbracelet/keygen"
 	"github.com/goreleaser/goreleaser/v2/internal/git"
+	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/stretchr/testify/require"
 )
 
@@ -97,7 +99,7 @@ func fakeGit(args ...string) (string, error) {
 		"-c", "log.showSignature=false",
 	}
 	allArgs = append(allArgs, args...)
-	return git.Run(context.Background(), allArgs...)
+	return git.Run(context.Wrap(stdctx.Background(), config.Project{}), allArgs...)
 }
 
 // GitCheckoutBranch allows us to change the active branch that we're using.
@@ -112,7 +114,7 @@ func GitMakeBareRepository(tb testing.TB) string {
 	tb.Helper()
 	dir := tb.TempDir()
 	_, err := git.Run(
-		tb.Context(),
+		context.Wrap(tb.Context(), config.Project{}),
 		"-C", dir,
 		"-c", "init.defaultBranch=master",
 		"init",

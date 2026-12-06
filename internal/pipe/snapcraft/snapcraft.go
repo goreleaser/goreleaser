@@ -20,6 +20,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/ids"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
 	"github.com/goreleaser/goreleaser/v2/internal/semerrgroup"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
@@ -442,11 +443,16 @@ func create(ctx *context.Context, snap config.Snapcraft, arch string, binaries [
 	}
 
 	snapFile := filepath.Join(ctx.Config.Dist, folder+".snap")
-	log.WithField("snap", snapFile).Info("creating")
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, "snapcraft", "pack", primeDir, "--output", snapFile)
+	redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
+	log.WithField("snap", redact.String(snapFile, redactEnv)).Info("creating")
 	if out, err = cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to generate snap package: %w: %s", err, string(out))
+		return fmt.Errorf(
+			"failed to generate snap package: %w: %s",
+			redact.Error(err, redactEnv),
+			redact.String(string(out), redactEnv),
+		)
 	}
 	if !snap.Publish {
 		return nil
@@ -478,14 +484,29 @@ const (
 	needsReviewMsg = `(NEEDS REVIEW)`
 )
 
+type snapPushError struct {
+	err       error
+	retriable bool
+}
+
+func (e snapPushError) Error() string { return e.err.Error() }
+func (e snapPushError) Unwrap() error { return e.err }
+
 func isRetriableSnapPush(err error) bool {
+	if e, ok := errors.AsType[snapPushError](err); ok {
+		return e.retriable
+	}
+	return hasRetriableSnapStatus(err.Error())
+}
+
+func hasRetriableSnapStatus(s string) bool {
 	for _, code := range []int{
 		http.StatusInternalServerError,
 		http.StatusBadGateway,
 		http.StatusServiceUnavailable,
 		http.StatusGatewayTimeout,
 	} {
-		if strings.Contains(err.Error(), fmt.Sprintf("[%d]", code)) {
+		if strings.Contains(s, fmt.Sprintf("[%d]", code)) {
 			return true
 		}
 	}
@@ -501,16 +522,27 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 		func() error {
 			/* #nosec */
 			cmd := exec.CommandContext(ctx, "snapcraft", "upload", "--release="+strings.Join(releases, ","), snap.Path)
-			log.WithField("args", cmd.Args).Info("pushing snap")
+			redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
+			log.WithField("args", redact.Strings(cmd.Args, redactEnv)).Info("pushing snap")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				if strings.Contains(string(out), reviewWaitMsg) ||
-					strings.Contains(string(out), humanReviewMsg) ||
-					strings.Contains(string(out), needsReviewMsg) {
+				rawOut := string(out)
+				if strings.Contains(rawOut, reviewWaitMsg) ||
+					strings.Contains(rawOut, humanReviewMsg) ||
+					strings.Contains(rawOut, needsReviewMsg) {
 					log.Warn(reviewWaitMsg)
 					return nil
 				}
-				return fmt.Errorf("failed to push %s package: %w: %s", snap.Path, err, string(out))
+				pushErr := fmt.Errorf(
+					"failed to push %s package: %w: %s",
+					redact.String(snap.Path, redactEnv),
+					redact.Error(err, redactEnv),
+					redact.String(rawOut, redactEnv),
+				)
+				return snapPushError{
+					err:       pushErr,
+					retriable: hasRetriableSnapStatus(rawOut) || hasRetriableSnapStatus(err.Error()),
+				}
 			}
 			return nil
 		},

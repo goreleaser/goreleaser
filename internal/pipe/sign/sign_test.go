@@ -630,6 +630,38 @@ func TestSignArtifacts(t *testing.T) {
 	}
 }
 
+func TestSignRedactsSecrets(t *testing.T) {
+	const secret = "sign-secret-token-123456"
+	dir := t.TempDir()
+	artPath := filepath.Join(dir, "artifact.bin")
+	require.NoError(t, os.WriteFile(artPath, []byte("bin"), 0o644))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: dir,
+		Env:  []string{"SIGN_API_TOKEN=" + secret},
+	})
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	_, err := signone(ctx, config.Sign{
+		Cmd:       "missing-signer-" + secret,
+		Args:      []string{"--token=" + secret},
+		Signature: "${artifact}.sig",
+	}, &artifact.Artifact{
+		Name: "artifact.bin",
+		Path: artPath,
+	})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "$SIGN_API_TOKEN")
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$SIGN_API_TOKEN")
+}
+
 func testSign(
 	tb testing.TB,
 	ctx *context.Context,
@@ -1035,6 +1067,39 @@ func TestTemplateEnvS(t *testing.T) {
 		"BAR=abc123-sign",
 	}, got)
 	require.Equal(t, "ctx", ctx.Env["FOO"])
+}
+
+func TestSignRedactsMultilineStdinTemplateError(t *testing.T) {
+	tmpdir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tmpdir, "checksums.txt"), []byte("foo"), 0o644))
+
+	secret := "line1\nline2"
+	stdin := "${SIGN_PRIVATE_KEY} {{ .Invalid }}"
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: tmpdir,
+		Signs: []config.Sign{
+			{
+				Artifacts: "checksum",
+				Cmd:       "true",
+				Stdin:     &stdin,
+			},
+		},
+	}, testctx.WithEnv(map[string]string{
+		"SIGN_PRIVATE_KEY": secret,
+	}))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "checksums.txt",
+		Path: filepath.Join(tmpdir, "checksums.txt"),
+		Type: artifact.Checksum,
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+
+	err := Pipe{}.Run(ctx)
+	require.Error(t, err)
+	testlib.RequireTemplateError(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.NotContains(t, err.Error(), `line1\nline2`)
+	require.Contains(t, err.Error(), "$SIGN_PRIVATE_KEY")
 }
 
 func setGpg(tb testing.TB, ctx *context.Context, p string) {

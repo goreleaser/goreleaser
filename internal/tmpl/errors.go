@@ -3,6 +3,8 @@ package tmpl
 import (
 	"fmt"
 	"regexp"
+
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 )
 
 var res = []*regexp.Regexp{
@@ -42,4 +44,12 @@ func (e Error) Error() string {
 		e.str,
 		e.details,
 	)
+}
+
+// Redact returns a copy of the error with secrets in its template input and
+// details masked before formatting, preserving the underlying error.
+func (e Error) Redact(env []string) error {
+	e.str = redact.String(e.str, env)
+	e.details = redact.String(e.details, env)
+	return e
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/caarlos0/log"
@@ -110,18 +111,22 @@ func executeCommand(c *command, artifact *artifact.Artifact) error {
 		cmd.Dir = c.Dir
 	}
 
-	log.WithField("args", redactArgs(c.Args, cmd.Env)).
+	redactEnv := slices.Concat(c.Ctx.Env.Strings(), cmd.Env)
+	cmdName := redact.String(c.Args[0], redactEnv)
+
+	log.WithField("args", redact.Strings(c.Args, redactEnv)).
+		WithField("dir", redact.String(c.Dir, redactEnv)).
 		WithField("artifact", artifact.Name).
 		Debug("executing command")
 
 	var b bytes.Buffer
 	w := gio.Safe(&b)
-	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-	stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
+	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), redactEnv)
+	stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), redactEnv)
 	cmd.Stderr = stderr
 	cmd.Stdout = stdout
 
-	log := log.WithField("cmd", c.Args[0]).
+	log := log.WithField("cmd", cmdName).
 		WithField("artifact", artifact.Name)
 
 	log.Info("publishing")
@@ -134,9 +139,9 @@ func executeCommand(c *command, artifact *artifact.Artifact) error {
 	stdoutErr := stdout.Close()
 	if runErr != nil {
 		return gerrors.Wrap(
-			runErr,
+			redact.Error(runErr, redactEnv),
 			gerrors.WithMessage("publishing failed"),
-			gerrors.WithDetails("cmd", cmd.Args[0]),
+			gerrors.WithDetails("cmd", cmdName),
 			gerrors.WithOutput(b.String()),
 		)
 	}
@@ -149,14 +154,6 @@ func executeCommand(c *command, artifact *artifact.Artifact) error {
 
 	log.Debug("command finished successfully")
 	return nil
-}
-
-func redactArgs(args, env []string) []string {
-	redacted := make([]string, len(args))
-	for i, arg := range args {
-		redacted[i] = redact.String(arg, env)
-	}
-	return redacted
 }
 
 func filterArtifacts(ctx *context.Context, publisher config.Publisher) []*artifact.Artifact {

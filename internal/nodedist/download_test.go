@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +23,7 @@ func TestDownload(t *testing.T) {
 	})
 	SetBaseURL(t, server.URL)
 
-	got, err := Download(t.Context(), version, archName)
+	got, err := Download(testctx.Wrap(t.Context()), version, archName)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.Remove(got) })
 	require.FileExists(t, got)
@@ -41,13 +42,13 @@ func TestDownload_BadSHA(t *testing.T) {
 	})
 	SetBaseURL(t, server.URL)
 
-	_, err := Download(t.Context(), version, archName)
+	_, err := Download(testctx.Wrap(t.Context()), version, archName)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "SHA-256 mismatch")
 }
 
 func TestDownload_UnknownVersion(t *testing.T) {
-	_, err := Download(t.Context(), "v0.0.999", "whatever.tar.gz")
+	_, err := Download(testctx.Wrap(t.Context()), "v0.0.999", "whatever.tar.gz")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no embedded entry")
 }
@@ -75,7 +76,7 @@ func TestDownload_RetriesOn5xx(t *testing.T) {
 	defaultRetry = config.Retry{Attempts: 4}
 	t.Cleanup(func() { defaultRetry = prevRetry })
 
-	got, err := Download(t.Context(), version, archName)
+	got, err := Download(testctx.Wrap(t.Context()), version, archName)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.Remove(got) })
 	require.FileExists(t, got)
