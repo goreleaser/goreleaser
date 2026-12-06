@@ -1329,6 +1329,68 @@ func TestRunPipeTemplatedDescriptionWithQuotes(t *testing.T) {
 	require.Contains(t, string(bts), `provides=('fo'\''o' 'bar')`)
 }
 
+func TestRunPipeDescriptionIsTemplatedOnce(t *testing.T) {
+	for _, description := range []string{
+		`It's {{ "{{ .Env.SECRET }}" }} and {{ "{{ .Tag }}" }}`,
+		`{{ .Env.DESCRIPTION }}`,
+		`{{ .TagSubject }}`,
+	} {
+		t.Run(description, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					AURs: []config.AUR{{
+						Description: description,
+					}},
+					Env: []string{
+						`DESCRIPTION=It's {{ .Env.SECRET }} and {{ .Tag }}`,
+						`SECRET=do-not-expand`,
+					},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+				testctx.WithSemver(1, 2, 1, ""),
+			)
+			ctx.Git.TagSubject = `It's {{ .Env.SECRET }} and {{ .Tag }}`
+
+			path := filepath.Join(folder, "foo_linux_amd64")
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Path:    path,
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			f, err := os.Create(path)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			pkgbuild, err := os.ReadFile(filepath.Join(folder, "aur", "foo-bin.pkgbuild"))
+			require.NoError(t, err)
+			require.NotContains(t, string(pkgbuild), "do-not-expand")
+			require.Contains(t, string(pkgbuild), "pkgdesc='It'\\''s {{ .Env.SECRET }} and {{ .Tag }}'\n")
+
+			srcinfo, err := os.ReadFile(filepath.Join(folder, "aur", "foo-bin.srcinfo"))
+			require.NoError(t, err)
+			require.NotContains(t, string(srcinfo), "do-not-expand")
+			require.Contains(t, string(srcinfo), "\tpkgdesc = It's {{ .Env.SECRET }} and {{ .Tag }}\n")
+		})
+	}
+}
+
 func TestRunPipeMetadataQuotingIsLossless(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(
