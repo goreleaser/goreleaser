@@ -18,6 +18,7 @@ import (
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
 	"github.com/goreleaser/goreleaser/v2/internal/builders/golang/gomain"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
@@ -440,16 +441,46 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 	}
 	cmd := fmt.Sprintf(`system "go", "build", %s, %s`, stdArgs, rubyQuote(main))
 
+	cgo, err := cgoEnabled(ctx, id, build, bins)
+	if err != nil {
+		return nil, err
+	}
 	lines := ldflagsDef
-	for _, env := range build.Env {
-		if k, v, ok := strings.Cut(env, "="); ok && k == "CGO_ENABLED" {
-			lines = append(lines, fmt.Sprintf(`ENV["CGO_ENABLED"] = %s`, rubyQuote(v)))
-		}
+	if cgo != "" {
+		lines = append(lines, fmt.Sprintf(`ENV["CGO_ENABLED"] = %s`, rubyQuote(cgo)))
 	}
 	if dir != "" && path.Clean(dir) != "." {
 		return append(lines, fmt.Sprintf("cd %s do", rubyQuote(dir)), "  "+cmd, "end"), nil
 	}
 	return append(lines, cmd), nil
+}
+
+// cgoEnabled returns the CGO_ENABLED value the build set for bins, rendered
+// the way the Go builder renders env (base.TemplateEnv), or "" when it sets
+// none. It must render to the same 0 or 1 on every target: the formula sets
+// it once, and any other value lets go pick CGO for the source build.
+func cgoEnabled(ctx *context.Context, id string, build config.Build, bins []*artifact.Artifact) (string, error) {
+	var cgo string
+	for i, b := range bins {
+		env, err := base.TemplateEnv(build.Env, tmpl.New(ctx).WithArtifact(b))
+		if err != nil {
+			return "", err
+		}
+		var v string
+		for _, e := range env {
+			if k, val, ok := strings.Cut(e, "="); ok && k == "CGO_ENABLED" {
+				v = val // the last one wins, as in the build's environment.
+			}
+		}
+		if v != "" && v != "0" && v != "1" {
+			return "", fmt.Errorf("build %q renders CGO_ENABLED=%q, which is neither 0 nor 1; set install", id, v)
+		}
+		if i > 0 && v != cgo {
+			return "", fmt.Errorf("build %q renders different CGO_ENABLED per target (%q and %q), which a single formula cannot reproduce; set install", id, cgo, v)
+		}
+		cgo = v
+	}
+	return cgo, nil
 }
 
 // isScopedFlag reports whether a go build per-package flag value starts with
