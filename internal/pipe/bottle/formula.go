@@ -356,6 +356,14 @@ func installFor(ctx *context.Context, cfg config.HomebrewBottle) ([]string, erro
 func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifact) ([]string, error) {
 	bin := bins[0]
 	id := artifact.ExtraOr(*bin, artifact.ExtraID, "")
+	// The formula has one go build per binary name, so every target must
+	// come from the same build: two builds can share a binary name for
+	// disjoint targets with different main packages.
+	for _, b := range bins[1:] {
+		if other := artifact.ExtraOr(*b, artifact.ExtraID, ""); other != id {
+			return nil, fmt.Errorf("binary %q comes from builds %q and %q, which a single formula cannot reproduce; set install", bin.Name, id, other)
+		}
+	}
 	idx := slices.IndexFunc(ctx.Config.Builds, func(b config.Build) bool { return b.ID == id })
 	if idx < 0 {
 		return nil, fmt.Errorf("no build with id %q for binary %q; set install", id, bin.Name)
