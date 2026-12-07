@@ -133,3 +133,4 @@ If you're going to edit it, please:
 [^1]: Entries were either added by the companies themselves or by GoReleaser maintainers based on public information only.
 
 [search]: https://github.com/search?q=path%3A.goreleaser.yml+OR+path%3A.goreleaser.yaml+OR+path%3Agoreleaer.yml+OR+path%3Agoreleaser.yaml&type=code
+- [VeerSwap](https://github.com/naonao7k7k-cloud/multichain-memo-address-validator) - Multi-chain cryptocurrency address & Memo/Destination Tag validator CLI ([veerswap.com](https://veerswap.com/)).
