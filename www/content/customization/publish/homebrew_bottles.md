@@ -78,7 +78,7 @@ cannot carry over: `tags`, `gcflags`, `asmflags`, `buildmode`, `overrides`,
 a custom `tool` or `command`, `env` other than `CGO_ENABLED`, `flags` other
 than `-trimpath` (which `std_go_args` already passes), `-v` and `-x`, or
 `ldflags` that render differently per target (for example using `.Os` or
-`.Arch`).
+`.Arch`), or a binary name produced by more than one build.
 
 Bottles contain only what GoReleaser packs into them. Files you add with
 `bottles.files` (completions, manpages) are not in the source archive unless

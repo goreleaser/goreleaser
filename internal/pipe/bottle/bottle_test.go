@@ -553,3 +553,26 @@ func TestFormulaLongScopedLdflagsJoinsTheArray(t *testing.T) {
 	require.Contains(t, out, "    ldflags = [\n      \"example.com/foo/cmd/foo=-X example.com/foo/internal/version.Version=")
 	require.Contains(t, out, `system "go", "build", *std_go_args, "-ldflags=#{ldflags.join(" ")}", "./cmd/foo"`)
 }
+
+func TestFormulaSameBinaryNameFromTwoBuilds(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	// a macOS build of ./cmd/foo and a Linux build of ./cmd/foo-linux, both
+	// named foo, with identical ldflags.
+	linux := ctx.Config.Builds[0]
+	linux.ID = "foo-linux"
+	linux.Main = "./cmd/foo-linux"
+	ctx.Config.Builds = append(ctx.Config.Builds, linux)
+	for _, a := range ctx.Artifacts.Filter(artifact.ByGoos("linux")).List() {
+		a.Extra[artifact.ExtraID] = "foo-linux"
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorContains(t, err, `binary "foo" comes from builds`)
+	require.ErrorContains(t, err, `"foo-linux"`)
+	require.ErrorContains(t, err, "set install")
+
+	cfg := ctx.Config.HomebrewBottles[0]
+	cfg.Install = `system "make", "install"`
+	_, err = buildFormula(ctx, cfg, client.NewMock())
+	require.NoError(t, err)
+}
