@@ -576,3 +576,35 @@ func TestFormulaSameBinaryNameFromTwoBuilds(t *testing.T) {
 	_, err = buildFormula(ctx, cfg, client.NewMock())
 	require.NoError(t, err)
 }
+
+func TestFormulaTemplatedCGO(t *testing.T) {
+	for name, tt := range map[string]struct {
+		env     string
+		mode    string
+		want    string
+		wantErr string
+	}{
+		"resolves to 0": {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "0", want: `ENV["CGO_ENABLED"] = "0"`},
+		"resolves to 1": {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "1", want: `ENV["CGO_ENABLED"] = "1"`},
+		"not 0 or 1":    {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "auto", wantErr: "neither 0 nor 1"},
+		"per target":    {env: `CGO_ENABLED={{ if eq .Os "darwin" }}1{{ else }}0{{ end }}`, wantErr: "different CGO_ENABLED per target"},
+		"last one wins": {env: "CGO_ENABLED=1", want: `ENV["CGO_ENABLED"] = "1"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Env["CGO_MODE"] = tt.mode
+			ctx.Config.Builds[0].Env = []string{"CGO_ENABLED=0", tt.env}
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "set install")
+				return
+			}
+			require.NoError(t, err)
+			require.NotContains(t, out, "{{")
+			require.Equal(t, 1, strings.Count(out, `ENV["CGO_ENABLED"]`))
+			require.Contains(t, out, tt.want)
+		})
+	}
+}

@@ -77,8 +77,9 @@ GoReleaser fails and asks you to set `install` if a build uses anything it
 cannot carry over: `tags`, `gcflags`, `asmflags`, `buildmode`, `overrides`,
 a custom `tool` or `command`, `env` other than `CGO_ENABLED`, `flags` other
 than `-trimpath` (which `std_go_args` already passes), `-v` and `-x`, or
-`ldflags` that render differently per target (for example using `.Os` or
-`.Arch`), or a binary name produced by more than one build.
+`ldflags` or a `CGO_ENABLED` that render differently per target (for example
+using `.Os` or `.Arch`), a `CGO_ENABLED` that renders to anything but `0` or
+`1`, or a binary name produced by more than one build.
 
 Bottles contain only what GoReleaser packs into them. Files you add with
 `bottles.files` (completions, manpages) are not in the source archive unless
