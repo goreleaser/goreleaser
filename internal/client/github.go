@@ -103,6 +103,10 @@ func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
 	}
 	transport.Proxy = http.ProxyFromEnvironment
 	httpClient.Transport.(*oauth2.Transport).Base = transport
+	if token == "" {
+		// An empty bearer header gets 401 where an anonymous request works.
+		httpClient.Transport = transport
+	}
 
 	baseURL, err := tmpl.New(ctx).Apply(ctx.Config.GitHubURLs.API)
 	if err != nil {
@@ -148,6 +152,10 @@ func (c *githubClient) rateLimitChecker(
 		return
 	}
 	rate := which(limits)
+	if rate.Limit > 0 {
+		// anonymous requests get 60 per hour, which never exceeds the target
+		target = min(target, rate.Limit/10)
+	}
 	if rate.Remaining > target {
 		return
 	}

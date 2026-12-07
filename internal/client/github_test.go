@@ -110,6 +110,29 @@ func TestNewGitHubClient(t *testing.T) {
 		require.Equal(t, githubURL+"/api/uploads/", client.client.UploadURL())
 	})
 
+	t.Run("authorization header", func(t *testing.T) {
+		t.Parallel()
+		for token, want := range map[string]string{
+			"":           "",
+			"test-token": "Bearer test-token",
+		} {
+			var got atomic.Value
+			srv := githubTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				got.Store(r.Header.Get("Authorization"))
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprint(w, `{"commits":[]}`)
+			})
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				GitHubURLs: config.GitHubURLs{API: srv.URL + "/api/v3/"},
+			})
+			client, err := newGitHub(ctx, token)
+			require.NoError(t, err)
+			_, _, err = client.client.Repositories.CompareCommits(ctx, "owner", "repo", "v1.0.0", "v1.1.0", nil)
+			require.NoError(t, err)
+			require.Equal(t, want, got.Load(), "token %q", token)
+		}
+	})
+
 	t.Run("template invalid api", func(t *testing.T) {
 		t.Parallel()
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
@@ -1041,6 +1064,35 @@ func TestGitHubCheckRateLimit(t *testing.T) {
 		require.ErrorIs(t, ctx.Err(), stdctx.Canceled)
 		require.Equal(t, now, time.Now(), "cancellation should not wait for the rate limit reset")
 	})
+}
+
+func TestGitHubCheckRateLimitScalesWithLimit(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		limit, remaining int
+		sleeps           bool
+	}{
+		"anonymous with calls left": {limit: 60, remaining: 59},
+		"anonymous almost out":      {limit: 60, remaining: 5, sleeps: true},
+		"token with calls left":     {limit: 5000, remaining: 101},
+		"token almost out":          {limit: 5000, remaining: 100, sleeps: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				client, _ := githubTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprintf(
+						w,
+						`{"resources":{"core":{"limit":%d,"remaining":%d,"reset":%d}}}`,
+						tc.limit, tc.remaining, time.Now().Add(time.Hour).Unix(),
+					)
+				})
+				start := time.Now()
+				client.checkRateLimit(testctx.Wrap(t.Context()))
+				require.Equal(t, tc.sleeps, time.Since(start) > 0)
+			})
+		})
+	}
 }
 
 func TestGitHubCreateRelease(t *testing.T) {
