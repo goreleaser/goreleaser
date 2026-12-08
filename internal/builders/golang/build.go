@@ -321,7 +321,7 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		return err
 	}
 
-	if err := base.Exec(ctx, cmd, env, build.Dir); err != nil {
+	if err := execBuild(ctx, build, cmd, env); err != nil {
 		return err
 	}
 

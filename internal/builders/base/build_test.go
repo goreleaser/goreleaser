@@ -229,6 +229,86 @@ func TestExecRedactsSecrets(t *testing.T) {
 	})
 }
 
+func TestExecWithRetry(t *testing.T) {
+	t.Run("classifies raw output and redacts retry logs", func(t *testing.T) {
+		const secret = "TRANSIENT_SENTINEL"
+		marker := filepath.Join(t.TempDir(), "attempted")
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Retry: config.Retry{
+				Attempts: 2,
+				Delay:    time.Millisecond,
+				MaxDelay: time.Millisecond,
+			},
+		})
+
+		var err error
+		out := captureLogs(t, func() {
+			err = ExecWithRetry(
+				ctx,
+				[]string{"sh", "-c", `if [ ! -f "$MARKER" ]; then touch "$MARKER"; echo "boom $BUILD_SECRET" >&2; exit 1; fi`},
+				[]string{"MARKER=" + marker, "BUILD_SECRET=" + secret},
+				"",
+				func(raw string) bool { return bytes.Contains([]byte(raw), []byte(secret)) },
+			)
+		})
+		require.NoError(t, err)
+		require.FileExists(t, marker)
+		require.Contains(t, out, "$BUILD_SECRET")
+		require.NotContains(t, out, secret)
+	})
+
+	t.Run("does not retry when redaction introduces trigger text", func(t *testing.T) {
+		const secret = "ghp_synthetic_exec_secret"
+		attemptsFile := filepath.Join(t.TempDir(), "attempts")
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Retry: config.Retry{
+				Attempts: 3,
+				Delay:    time.Millisecond,
+				MaxDelay: time.Millisecond,
+			},
+		})
+
+		err := ExecWithRetry(
+			ctx,
+			[]string{"sh", "-c", `echo x >> "$ATTEMPTS"; echo "$RETRY_TRIGGER_TOKEN" >&2; exit 1`},
+			[]string{"ATTEMPTS=" + attemptsFile, "RETRY_TRIGGER_TOKEN=" + secret},
+			"",
+			func(raw string) bool { return bytes.Contains([]byte(raw), []byte("RETRY_TRIGGER_TOKEN")) },
+		)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "$RETRY_TRIGGER_TOKEN")
+		require.NotContains(t, err.Error(), secret)
+
+		attempts, readErr := os.ReadFile(attemptsFile)
+		require.NoError(t, readErr)
+		require.Equal(t, "x\n", string(attempts))
+	})
+
+	t.Run("attempts 1 does not retry", func(t *testing.T) {
+		attemptsFile := filepath.Join(t.TempDir(), "attempts")
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Retry: config.Retry{
+				Attempts: 1,
+				Delay:    time.Millisecond,
+				MaxDelay: time.Millisecond,
+			},
+		})
+
+		err := ExecWithRetry(
+			ctx,
+			[]string{"sh", "-c", `echo x >> "$ATTEMPTS"; echo "transient" >&2; exit 1`},
+			[]string{"ATTEMPTS=" + attemptsFile},
+			"",
+			func(string) bool { return true },
+		)
+		require.Error(t, err)
+
+		attempts, readErr := os.ReadFile(attemptsFile)
+		require.NoError(t, readErr)
+		require.Equal(t, "x\n", string(attempts))
+	})
+}
+
 func captureLogs(tb testing.TB, fn func()) string {
 	tb.Helper()
 	var b bytes.Buffer

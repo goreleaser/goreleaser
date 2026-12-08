@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/redact"
+	"github.com/goreleaser/goreleaser/v2/internal/retryx"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
@@ -109,6 +111,50 @@ func TemplateEnv(input []string, tpl *tmpl.Template) ([]string, error) {
 // Exec executes the given command with the given env in the given dir,
 // handling output and errors.
 func Exec(ctx *context.Context, command []string, env []string, dir string) error {
+	_, err := execCmd(ctx, command, env, dir, nil)
+	return err
+}
+
+// ExecWithRetry executes the given command like Exec, retrying on failures
+// when retryIfOutput returns true for the raw (unredacted) command output.
+func ExecWithRetry(
+	ctx *context.Context,
+	command []string,
+	env []string,
+	dir string,
+	retryIfOutput func(string) bool,
+) error {
+	return retryx.Do(
+		ctx,
+		ctx.Config.Retry,
+		func() error {
+			retriable, err := execCmd(ctx, command, env, dir, retryIfOutput)
+			if err != nil && retriable {
+				return retriableExecError{err: err}
+			}
+			return err
+		},
+		func(err error) bool {
+			_, ok := errors.AsType[retriableExecError](err)
+			return ok
+		},
+	)
+}
+
+type retriableExecError struct {
+	err error
+}
+
+func (e retriableExecError) Error() string { return e.err.Error() }
+func (e retriableExecError) Unwrap() error { return e.err }
+
+func execCmd(
+	ctx *context.Context,
+	command []string,
+	env []string,
+	dir string,
+	classify func(string) bool,
+) (bool, error) {
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Env = env
@@ -124,21 +170,30 @@ func Exec(ctx *context.Context, command []string, env []string, dir string) erro
 	w := gio.Safe(&b)
 	stdout := redact.Writer(w, redactEnv)
 	stderr := redact.Writer(w, redactEnv)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+
+	var raw bytes.Buffer
+	if classify != nil {
+		rawW := gio.Safe(&raw)
+		cmd.Stdout = io.MultiWriter(stdout, rawW)
+		cmd.Stderr = io.MultiWriter(stderr, rawW)
+	} else {
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+	}
 
 	runErr := cmd.Run()
 	stdoutErr := stdout.Close()
 	stderrErr := stderr.Close()
 	if runErr != nil {
-		return fmt.Errorf("%w: %s", redact.Error(runErr, redactEnv), b.String())
+		retriable := ctx.Err() == nil && classify != nil && classify(raw.String())
+		return retriable, fmt.Errorf("%w: %s", redact.Error(runErr, redactEnv), b.String())
 	}
 	if err := errors.Join(stdoutErr, stderrErr); err != nil {
-		return err
+		return false, err
 	}
 	if s := b.String(); s != "" {
 		log.WithField("output", s).
 			Info(redact.String(strings.Join(command, " "), redactEnv))
 	}
-	return nil
+	return false, nil
 }
