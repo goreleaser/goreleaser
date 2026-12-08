@@ -407,6 +407,10 @@ nfpms:
     # `suggests`, `conflicts`, `replaces`, `deb.predepends`, `deb.breaks`,
     # `ipk.predepends`) are evaluated after overrides are merged and `.Format`
     # is set; entries that render to an empty string are skipped.
+    # Only relationships used by the selected format are evaluated: `apk`
+    # evaluates `dependencies`, `provides`, and `replaces`; `msix` ignores
+    # the top-level Linux relationship lists; `deb.predepends` and `deb.breaks`
+    # apply to `deb`/`termux.deb`; and `ipk.predepends` applies to `ipk`.
     # Note: GoReleaser's `.Version` does not use Debian's tilde (`~`) separator
     # for prereleases.
     overrides:

@@ -2282,6 +2282,42 @@ func ipkControlField(tb testing.TB, path, field string) string {
 	return ""
 }
 
+// apkPkgInfo reads the .PKGINFO file from the given .apk package.
+func apkPkgInfo(tb testing.TB, path string) string {
+	tb.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(tb, err)
+
+	br := bytes.NewReader(data)
+	gz, err := gzip.NewReader(br)
+	require.NoError(tb, err)
+	defer gz.Close()
+
+	for {
+		gz.Multistream(false)
+		tr := tar.NewReader(gz)
+		for {
+			th, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(tb, err)
+			if filepath.Base(th.Name) == ".PKGINFO" {
+				bts, err := io.ReadAll(tr)
+				require.NoError(tb, err)
+				return string(bts)
+			}
+		}
+		err := gz.Reset(br)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(tb, err)
+	}
+	tb.Fatalf(".PKGINFO not found in %s", path)
+	return ""
+}
+
 func controlFieldFromTarGz(tb testing.TB, r io.Reader, path, field string) string {
 	tb.Helper()
 	gz, err := gzip.NewReader(r)
@@ -2854,6 +2890,15 @@ func TestRelationshipTemplates(t *testing.T) {
 
 				require.NoError(t, Pipe{}.Default(ctx))
 				require.NoError(t, Pipe{}.Run(ctx))
+
+				if tc.format == "apk" {
+					apks := ctx.Artifacts.Filter(artifact.ByExt("apk")).List()
+					require.Len(t, apks, 1)
+					pkginfo := apkPkgInfo(t, apks[0].Path)
+					require.Contains(t, pkginfo, "depend = dep-apk\n")
+					require.Contains(t, pkginfo, "provides = prov-apk\n")
+					require.Contains(t, pkginfo, "replaces = rep-apk\n")
+				}
 			})
 		}
 
