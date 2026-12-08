@@ -135,8 +135,9 @@ func setup(t *testing.T, cfg config.HomebrewBottle, withSource bool) *context.Co
 		ProjectName: "foo",
 		Dist:        dist,
 		Builds: []config.Build{{
-			ID:   "foo",
-			Main: "./cmd/foo",
+			ID:     "foo",
+			Binary: "foo",
+			Main:   "./cmd/foo",
 			BuildDetails: config.BuildDetails{
 				Ldflags: []string{"-s -w -X main.version={{ .Version }}"},
 				Env:     []string{"CGO_ENABLED=0"},
@@ -161,6 +162,7 @@ func setup(t *testing.T, cfg config.HomebrewBottle, withSource bool) *context.Co
 			Path:   path,
 			Goos:   p.goos,
 			Goarch: p.goarch,
+			Target: p.goos + "_" + p.goarch,
 			Extra: map[string]any{
 				artifact.ExtraID:     "foo",
 				artifact.ExtraBinary: "foo",
@@ -168,6 +170,7 @@ func setup(t *testing.T, cfg config.HomebrewBottle, withSource bool) *context.Co
 		}
 		if p.goarch == "amd64" {
 			art.Goamd64 = "v1"
+			art.Target += "_v1"
 		}
 		ctx.Artifacts.Add(art)
 	}
@@ -375,6 +378,7 @@ func TestBottleArm64BaselineOnly(t *testing.T) {
 			Goos:    goos,
 			Goarch:  "arm64",
 			Goarm64: "v8.0,lse",
+			Target:  goos + "_arm64_v8.0,lse",
 			Extra: map[string]any{
 				artifact.ExtraID:     "foo",
 				artifact.ExtraBinary: "foo",
@@ -624,12 +628,56 @@ func TestFormulaCGOFreshEnv(t *testing.T) {
 	require.Equal(t, "1", ctx.Env["CGO_ENABLED"])
 }
 
+// TestFormulaBuildOptionsInEnv renders build.env with the build options the
+// Go builder supplies (.Name, .Path, .Ext, .Target).
+func TestFormulaBuildOptionsInEnv(t *testing.T) {
+	for name, tt := range map[string]struct {
+		env     []string
+		want    string
+		wantErr string
+	}{
+		".Name":   {env: []string{`CGO_ENABLED={{ if eq .Name "foo" }}0{{ else }}1{{ end }}`}, want: `with_env(CGO_ENABLED: "0") do`},
+		".Ext":    {env: []string{`CGO_ENABLED={{ if eq .Ext "" }}0{{ else }}1{{ end }}`}, want: `with_env(CGO_ENABLED: "0") do`},
+		".Path":   {env: []string{`CGO_ENABLED={{ if eq (base .Path) "foo" }}0{{ else }}1{{ end }}`}, want: `with_env(CGO_ENABLED: "0") do`},
+		".Target": {env: []string{`CGO_ENABLED={{ if contains .Target "linux" }}0{{ else }}1{{ end }}`}, wantErr: "different CGO_ENABLED per target"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Config.Builds[0].Env = tt.env
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "set install")
+				return
+			}
+			require.NoError(t, err)
+			require.NotContains(t, out, "{{")
+			require.Contains(t, out, tt.want)
+		})
+	}
+}
+
+// TestFormulaBinaryWithoutTarget asks for install when a binary carries no
+// build target to render its build options from.
+func TestFormulaBinaryWithoutTarget(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	for _, a := range ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List() {
+		a.Target = ""
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorContains(t, err, "has no build target")
+	require.ErrorContains(t, err, "set install")
+}
+
 // TestFormulaCGOScopedPerBinary checks that one binary's CGO_ENABLED does
 // not carry over to the next binary's go build.
 func TestFormulaCGOScopedPerBinary(t *testing.T) {
 	ctx := setup(t, baseConfig(), true)
 	bar := ctx.Config.Builds[0]
 	bar.ID = "bar"
+	bar.Binary = "bar"
 	bar.Main = "./cmd/bar"
 	bar.Env = nil
 	ctx.Config.Builds = append(ctx.Config.Builds, bar)
@@ -643,6 +691,7 @@ func TestFormulaCGOScopedPerBinary(t *testing.T) {
 			Goos:    a.Goos,
 			Goarch:  a.Goarch,
 			Goamd64: a.Goamd64,
+			Target:  a.Target,
 			Extra: map[string]any{
 				artifact.ExtraID:     "bar",
 				artifact.ExtraBinary: "bar",
