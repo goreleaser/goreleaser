@@ -127,6 +127,7 @@ func TestNewGitHubClient(t *testing.T) {
 			})
 			client, err := newGitHub(ctx, token)
 			require.NoError(t, err)
+			require.Equal(t, token == "", client.anonymous)
 			_, _, err = client.client.Repositories.CompareCommits(ctx, "owner", "repo", "v1.0.0", "v1.1.0", nil)
 			require.NoError(t, err)
 			require.Equal(t, want, got.Load(), "token %q", token)
@@ -1066,16 +1067,18 @@ func TestGitHubCheckRateLimit(t *testing.T) {
 	})
 }
 
-func TestGitHubCheckRateLimitScalesWithLimit(t *testing.T) {
+func TestGitHubCheckRateLimitTarget(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
+		anonymous        bool
 		limit, remaining int
 		sleeps           bool
 	}{
-		"anonymous with calls left": {limit: 60, remaining: 59},
-		"anonymous almost out":      {limit: 60, remaining: 5, sleeps: true},
+		"anonymous with calls left": {anonymous: true, limit: 60, remaining: 59},
+		"anonymous almost out":      {anonymous: true, limit: 60, remaining: 5, sleeps: true},
 		"token with calls left":     {limit: 5000, remaining: 101},
 		"token almost out":          {limit: 5000, remaining: 100, sleeps: true},
+		"token with a low quota":    {limit: 100, remaining: 11, sleeps: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1087,6 +1090,7 @@ func TestGitHubCheckRateLimitScalesWithLimit(t *testing.T) {
 						tc.limit, tc.remaining, time.Now().Add(time.Hour).Unix(),
 					)
 				})
+				client.anonymous = tc.anonymous
 				start := time.Now()
 				client.checkRateLimit(testctx.Wrap(t.Context()))
 				require.Equal(t, tc.sleeps, time.Since(start) > 0)

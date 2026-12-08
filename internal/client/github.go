@@ -39,7 +39,8 @@ var (
 )
 
 type githubClient struct {
-	client *github.Client
+	client    *github.Client
+	anonymous bool
 }
 
 // githubDo wraps a go-github SDK call with retry logic.
@@ -132,7 +133,7 @@ func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
 	if err != nil {
 		return &githubClient{}, err
 	}
-	return &githubClient{client: client}, nil
+	return &githubClient{client: client, anonymous: token == ""}, nil
 }
 
 func (c *githubClient) checkRateLimit(ctx *context.Context) {
@@ -152,7 +153,7 @@ func (c *githubClient) rateLimitChecker(
 		return
 	}
 	rate := which(limits)
-	if rate.Limit > 0 {
+	if c.anonymous && rate.Limit > 0 {
 		// anonymous requests get 60 per hour, which never exceeds the target
 		target = min(target, rate.Limit/10)
 	}
