@@ -2779,50 +2779,74 @@ func TestRelationshipTemplates(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			format string
-			deb    config.NFPMDeb
-			ipk    config.NFPMIPK
+			cfg    config.NFPMOverridables
 		}{
 			{
 				name:   "rpm ignores deb and ipk templates",
 				format: "rpm",
-				deb: config.NFPMDeb{
-					Predepends: []string{"{{ .DoesNotExist }}"},
-					Breaks:     []string{"{{ .DoesNotExist }}"},
-				},
-				ipk: config.NFPMIPK{
-					Predepends: []string{"{{ .DoesNotExist }}"},
+				cfg: config.NFPMOverridables{
+					Deb: config.NFPMDeb{
+						Predepends: []string{"{{ .DoesNotExist }}"},
+						Breaks:     []string{"{{ .DoesNotExist }}"},
+					},
+					IPK: config.NFPMIPK{
+						Predepends: []string{"{{ .DoesNotExist }}"},
+					},
 				},
 			},
 			{
 				name:   "deb ignores ipk templates",
 				format: "deb",
-				ipk: config.NFPMIPK{
-					Predepends: []string{"{{ .DoesNotExist }}"},
+				cfg: config.NFPMOverridables{
+					IPK: config.NFPMIPK{
+						Predepends: []string{"{{ .DoesNotExist }}"},
+					},
 				},
 			},
 			{
 				name:   "ipk ignores deb templates",
 				format: "ipk",
-				deb: config.NFPMDeb{
-					Predepends: []string{"{{ .DoesNotExist }}"},
-					Breaks:     []string{"{{ .DoesNotExist }}"},
+				cfg: config.NFPMOverridables{
+					Deb: config.NFPMDeb{
+						Predepends: []string{"{{ .DoesNotExist }}"},
+						Breaks:     []string{"{{ .DoesNotExist }}"},
+					},
+				},
+			},
+			{
+				name:   "apk ignores recommends, suggests, conflicts, deb, and ipk templates",
+				format: "apk",
+				cfg: config.NFPMOverridables{
+					Dependencies: []string{"dep-{{ .Format }}"},
+					Provides:     []string{"prov-{{ .Format }}"},
+					Replaces:     []string{"rep-{{ .Format }}"},
+					Recommends:   []string{"{{ .DoesNotExist }}"},
+					Suggests:     []string{"{{ .DoesNotExist }}"},
+					Conflicts:    []string{"{{ .DoesNotExist }}"},
+					Deb: config.NFPMDeb{
+						Predepends: []string{"{{ .DoesNotExist }}"},
+						Breaks:     []string{"{{ .DoesNotExist }}"},
+					},
+					IPK: config.NFPMIPK{
+						Predepends: []string{"{{ .DoesNotExist }}"},
+					},
 				},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dist, bin := setupBin(t, "linux", "amd64")
+				overridables := tc.cfg
+				overridables.PackageName = "foo"
 				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 					ProjectName: "mybin",
 					Dist:        dist,
 					NFPMs: []config.NFPM{
 						{
-							ID:          "default",
-							Maintainer:  "me@me",
-							IDs:         []string{"default"},
-							Formats:     []string{tc.format},
-							PackageName: "foo",
-							Deb:         tc.deb,
-							IPK:         tc.ipk,
+							ID:               "default",
+							Maintainer:       "me@me",
+							IDs:              []string{"default"},
+							Formats:          []string{tc.format},
+							NFPMOverridables: overridables,
 						},
 					},
 				}, testctx.WithVersion("1.0.0"))
@@ -2832,6 +2856,78 @@ func TestRelationshipTemplates(t *testing.T) {
 				require.NoError(t, Pipe{}.Run(ctx))
 			})
 		}
+
+		t.Run("msix ignores all linux relationship templates", func(t *testing.T) {
+			dist := t.TempDir()
+			winBin := filepath.Join(dist, "mybin.exe")
+			linuxBin := filepath.Join(dist, "mybin")
+			logoPath := filepath.Join(dist, "logo.png")
+			require.NoError(t, os.WriteFile(winBin, []byte("binary"), 0o755))
+			require.NoError(t, os.WriteFile(linuxBin, []byte("binary"), 0o755))
+			require.NoError(t, os.WriteFile(logoPath, []byte("logo"), 0o644))
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "mybin",
+				Dist:        dist,
+				NFPMs: []config.NFPM{
+					{
+						ID:           "default",
+						Maintainer:   "me@me",
+						IDs:          []string{"default"},
+						Formats:      []string{"deb", "msix"},
+						PackageName:  "foo",
+						Dependencies: []string{"{{ .DoesNotExist }}"},
+						Recommends:   []string{"{{ .DoesNotExist }}"},
+						Suggests:     []string{"{{ .DoesNotExist }}"},
+						Provides:     []string{"{{ .DoesNotExist }}"},
+						Conflicts:    []string{"{{ .DoesNotExist }}"},
+						Replaces:     []string{"{{ .DoesNotExist }}"},
+						Overrides: map[string]config.NFPMOverridables{
+							"deb": {
+								Dependencies: []string{"deb-dep"},
+								Recommends:   []string{"deb-rec"},
+								Suggests:     []string{"deb-sug"},
+								Provides:     []string{"deb-prov"},
+								Conflicts:    []string{"deb-conf"},
+								Replaces:     []string{"deb-rep"},
+							},
+						},
+						MSIX: config.NFPMMSIX{
+							Publisher: "CN=Me",
+							Properties: config.NFPMMSIXProperties{
+								Logo: logoPath,
+							},
+							Applications: []config.NFPMMSIXApplication{
+								{ID: "App", Executable: "mybin.exe"},
+							},
+						},
+					},
+				},
+			}, testctx.WithVersion("1.0.0"))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:   "mybin.exe",
+				Path:   winBin,
+				Goos:   "windows",
+				Goarch: "amd64",
+				Type:   artifact.Binary,
+				Extra:  map[string]any{artifact.ExtraID: "default"},
+			})
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:   "mybin",
+				Path:   linuxBin,
+				Goos:   "linux",
+				Goarch: "amd64",
+				Type:   artifact.Binary,
+				Extra:  map[string]any{artifact.ExtraID: "default"},
+			})
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+			require.Len(t, ctx.Artifacts.Filter(artifact.ByType(artifact.MSIX)).List(), 1)
+			debs := ctx.Artifacts.Filter(artifact.ByExt("deb")).List()
+			require.Len(t, debs, 1)
+			require.Equal(t, "deb-dep", debControlField(t, debs[0].Path, "Depends"))
+		})
 	})
 
 	t.Run("template error names failing field", func(t *testing.T) {

@@ -179,24 +179,36 @@ func applyRelationshipTemplates(t *tmpl.Template, overridden *config.NFPMOverrid
 		name  string
 		slice *[]string
 	}
-	fields := []sliceField{
-		{"dependencies", &overridden.Dependencies},
-		{"recommends", &overridden.Recommends},
-		{"suggests", &overridden.Suggests},
-		{"provides", &overridden.Provides},
-		{"conflicts", &overridden.Conflicts},
-		{"replaces", &overridden.Replaces},
-	}
+	var fields []sliceField
 	switch format {
-	case "deb", termuxFormat:
-		fields = append(fields,
-			sliceField{"deb.predepends", &overridden.Deb.Predepends},
-			sliceField{"deb.breaks", &overridden.Deb.Breaks},
-		)
-	case "ipk":
-		fields = append(fields,
-			sliceField{"ipk.predepends", &overridden.IPK.Predepends},
-		)
+	case msixFormat:
+		return nil
+	case "apk":
+		fields = []sliceField{
+			{"dependencies", &overridden.Dependencies},
+			{"provides", &overridden.Provides},
+			{"replaces", &overridden.Replaces},
+		}
+	default:
+		fields = []sliceField{
+			{"dependencies", &overridden.Dependencies},
+			{"recommends", &overridden.Recommends},
+			{"suggests", &overridden.Suggests},
+			{"provides", &overridden.Provides},
+			{"conflicts", &overridden.Conflicts},
+			{"replaces", &overridden.Replaces},
+		}
+		switch format {
+		case "deb", termuxFormat:
+			fields = append(fields,
+				sliceField{"deb.predepends", &overridden.Deb.Predepends},
+				sliceField{"deb.breaks", &overridden.Deb.Breaks},
+			)
+		case "ipk":
+			fields = append(fields,
+				sliceField{"ipk.predepends", &overridden.IPK.Predepends},
+			)
+		}
 	}
 	for _, f := range fields {
 		if err := t.ApplySlice(f.slice, tmpl.NonEmpty()); err != nil {
