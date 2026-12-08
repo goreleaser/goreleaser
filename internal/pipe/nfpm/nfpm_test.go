@@ -2,6 +2,7 @@ package nfpm
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -2247,28 +2248,64 @@ func debControlField(tb testing.TB, path, field string) string {
 		if strings.TrimRight(hdr.Name, "/ ") != "control.tar.gz" {
 			continue
 		}
-		gz, err := gzip.NewReader(reader)
-		require.NoError(tb, err)
-		defer gz.Close()
-		tr := tar.NewReader(gz)
-		for {
-			th, err := tr.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			require.NoError(tb, err)
-			if filepath.Base(th.Name) != "control" {
-				continue
-			}
-			bts, err := io.ReadAll(tr)
-			require.NoError(tb, err)
-			for line := range strings.Lines(string(bts)) {
-				if v, ok := strings.CutPrefix(line, field+":"); ok {
-					return strings.TrimSpace(v)
-				}
-			}
-			return ""
+		return controlFieldFromTarGz(tb, reader, path, field)
+	}
+	tb.Fatalf("control file not found in %s", path)
+	return ""
+}
+
+// ipkControlField reads the given field from the control file of the
+// given .ipk package. Returns an empty string if the field isn't set.
+func ipkControlField(tb testing.TB, path, field string) string {
+	tb.Helper()
+	f, err := os.Open(path)
+	require.NoError(tb, err)
+	defer f.Close()
+
+	gz, err := gzip.NewReader(f)
+	require.NoError(tb, err)
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
 		}
+		require.NoError(tb, err)
+		if filepath.Base(hdr.Name) != "control.tar.gz" {
+			continue
+		}
+		return controlFieldFromTarGz(tb, tr, path, field)
+	}
+	tb.Fatalf("control.tar.gz not found in %s", path)
+	return ""
+}
+
+func controlFieldFromTarGz(tb testing.TB, r io.Reader, path, field string) string {
+	tb.Helper()
+	gz, err := gzip.NewReader(r)
+	require.NoError(tb, err)
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		th, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(tb, err)
+		if filepath.Base(th.Name) != "control" {
+			continue
+		}
+		bts, err := io.ReadAll(tr)
+		require.NoError(tb, err)
+		for line := range strings.Lines(string(bts)) {
+			if v, ok := strings.CutPrefix(line, field+":"); ok {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
 	}
 	tb.Fatalf("control file not found in %s", path)
 	return ""
@@ -2554,4 +2591,288 @@ func setupMIPSPackageContext(t *testing.T, fileNameTemplate string) (*context.Co
 
 	require.NoError(t, Pipe{}.Default(ctx))
 	return ctx, payloads
+}
+
+func TestRelationshipTemplates(t *testing.T) {
+	setupBin := func(tb testing.TB, goos, goarch string) (string, *artifact.Artifact) {
+		tb.Helper()
+		dist := tb.TempDir()
+		binPath := filepath.Join(dist, "mybin")
+		require.NoError(tb, os.WriteFile(binPath, []byte("binary"), 0o755))
+		return dist, &artifact.Artifact{
+			Name:   "mybin",
+			Path:   binPath,
+			Goos:   goos,
+			Goarch: goarch,
+			Type:   artifact.Binary,
+			Extra:  map[string]any{artifact.ExtraID: "default"},
+		}
+	}
+
+	t.Run("all fields, conditionals, order, and format isolation", func(t *testing.T) {
+		dist, bin := setupBin(t, "linux", "amd64")
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "mybin",
+			Dist:        dist,
+			NFPMs: []config.NFPM{
+				{
+					ID:          "default",
+					Maintainer:  "me@me",
+					IDs:         []string{"default"},
+					Formats:     []string{"deb", "rpm", "ipk"},
+					PackageName: "foo",
+					Dependencies: []string{
+						"literal-first",
+						"dep-{{ .Format }}-{{ .Version }}",
+						"{{ if eq .Major 6 }}v6-only{{ end }}",
+						"{{ if eq .Major 5 }}v5-only{{ end }}",
+						"{{ .Env.EXTRA_DEP }}",
+						"literal-last",
+					},
+					Recommends: []string{
+						"rec-{{ .Format }}",
+						"{{ if eq .Major 5 }}omitted-rec{{ end }}",
+					},
+					Suggests: []string{
+						"sug-{{ .Version }}",
+						"{{ if eq .Major 5 }}omitted-sug{{ end }}",
+					},
+					Provides: []string{
+						"prov-{{ .Format }}",
+						"{{ if eq .Major 6 }}prov-v6{{ end }}",
+					},
+					Conflicts: []string{
+						"conf-{{ .Version }}",
+						"{{ if eq .Major 5 }}omitted-conf{{ end }}",
+					},
+					Replaces: []string{
+						"rep-{{ .Format }}",
+						"{{ if eq .Major 5 }}omitted-rep{{ end }}",
+					},
+					Deb: config.NFPMDeb{
+						Predepends: []string{
+							"deb-predep-{{ .Version }}",
+							"{{ if eq .Major 5 }}omitted-predep{{ end }}",
+						},
+						Breaks: []string{
+							"deb-breaks-{{ .Format }}",
+							"{{ if eq .Major 5 }}omitted-breaks{{ end }}",
+						},
+					},
+					IPK: config.NFPMIPK{
+						Predepends: []string{
+							"ipk-predep-{{ .Version }}",
+							"{{ if eq .Major 5 }}omitted-ipk-predep{{ end }}",
+						},
+					},
+				},
+			},
+		},
+			testctx.WithVersion("6.1.0"),
+			testctx.WithSemver(6, 1, 0, ""),
+			testctx.WithEnv(map[string]string{"EXTRA_DEP": "env-pkg"}),
+		)
+		ctx.Artifacts.Add(bin)
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		debs := ctx.Artifacts.Filter(artifact.ByExt("deb")).List()
+		require.Len(t, debs, 1)
+		require.Equal(t, "literal-first, dep-deb-6.1.0, v6-only, env-pkg, literal-last", debControlField(t, debs[0].Path, "Depends"))
+		require.Equal(t, "rec-deb", debControlField(t, debs[0].Path, "Recommends"))
+		require.Equal(t, "sug-6.1.0", debControlField(t, debs[0].Path, "Suggests"))
+		require.Equal(t, "prov-deb, prov-v6", debControlField(t, debs[0].Path, "Provides"))
+		require.Equal(t, "conf-6.1.0", debControlField(t, debs[0].Path, "Conflicts"))
+		require.Equal(t, "rep-deb", debControlField(t, debs[0].Path, "Replaces"))
+		require.Equal(t, "deb-predep-6.1.0", debControlField(t, debs[0].Path, "Pre-Depends"))
+		require.Equal(t, "deb-breaks-deb", debControlField(t, debs[0].Path, "Breaks"))
+
+		ipks := ctx.Artifacts.Filter(artifact.ByExt("ipk")).List()
+		require.Len(t, ipks, 1)
+		require.Equal(t, "literal-first, dep-ipk-6.1.0, v6-only, env-pkg, literal-last", ipkControlField(t, ipks[0].Path, "Depends"))
+		require.Equal(t, "rec-ipk", ipkControlField(t, ipks[0].Path, "Recommends"))
+		require.Equal(t, "sug-6.1.0", ipkControlField(t, ipks[0].Path, "Suggests"))
+		require.Equal(t, "prov-ipk, prov-v6", ipkControlField(t, ipks[0].Path, "Provides"))
+		require.Equal(t, "conf-6.1.0", ipkControlField(t, ipks[0].Path, "Conflicts"))
+		require.Equal(t, "rep-ipk", ipkControlField(t, ipks[0].Path, "Replaces"))
+		require.Equal(t, "ipk-predep-6.1.0", ipkControlField(t, ipks[0].Path, "Pre-Depends"))
+
+		rpms := ctx.Artifacts.Filter(artifact.ByExt("rpm")).List()
+		require.Len(t, rpms, 1)
+		rpmBytes, err := os.ReadFile(rpms[0].Path)
+		require.NoError(t, err)
+		require.True(t, bytes.Contains(rpmBytes, []byte("dep-rpm-6.1.0\x00")))
+		require.True(t, bytes.Contains(rpmBytes, []byte("prov-rpm\x00")))
+		require.True(t, bytes.Contains(rpmBytes, []byte("v6-only\x00")))
+		require.False(t, bytes.Contains(rpmBytes, []byte("v5-only\x00")))
+		require.False(t, bytes.Contains(rpmBytes, []byte("dep-deb-6.1.0\x00")))
+	})
+
+	t.Run("termux.deb templates deb.predepends and deb.breaks", func(t *testing.T) {
+		dist, bin := setupBin(t, "android", "arm64")
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "mybin",
+			Dist:        dist,
+			NFPMs: []config.NFPM{
+				{
+					ID:           "default",
+					Maintainer:   "me@me",
+					IDs:          []string{"default"},
+					Formats:      []string{"termux.deb"},
+					PackageName:  "foo",
+					Dependencies: []string{"dep-{{ .Format }}"},
+					Deb: config.NFPMDeb{
+						Predepends: []string{"pre-{{ .Format }}"},
+						Breaks:     []string{"brk-{{ .Version }}"},
+					},
+				},
+			},
+		}, testctx.WithVersion("2.0.0"), testctx.WithSemver(2, 0, 0, ""))
+		ctx.Artifacts.Add(bin)
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		pkgs := ctx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List()
+		require.Len(t, pkgs, 1)
+		require.Equal(t, "dep-termux.deb", debControlField(t, pkgs[0].Path, "Depends"))
+		require.Equal(t, "pre-termux.deb", debControlField(t, pkgs[0].Path, "Pre-Depends"))
+		require.Equal(t, "brk-2.0.0", debControlField(t, pkgs[0].Path, "Breaks"))
+	})
+
+	t.Run("overrides templating and all-empty override clears field", func(t *testing.T) {
+		dist, bin := setupBin(t, "linux", "amd64")
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "mybin",
+			Dist:        dist,
+			NFPMs: []config.NFPM{
+				{
+					ID:           "default",
+					Maintainer:   "me@me",
+					IDs:          []string{"default"},
+					Formats:      []string{"deb"},
+					PackageName:  "foo",
+					Dependencies: []string{"base-dep"},
+					Provides:     []string{"base-prov"},
+					Overrides: map[string]config.NFPMOverridables{
+						"deb": {
+							Dependencies: []string{"{{ if eq .Major 6 }}v6-only{{ end }}"},
+							Provides:     []string{"override-prov (= {{ .Version }})"},
+						},
+					},
+				},
+			},
+		}, testctx.WithVersion("5.0.0"), testctx.WithSemver(5, 0, 0, ""))
+		ctx.Artifacts.Add(bin)
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		debs := ctx.Artifacts.Filter(artifact.ByExt("deb")).List()
+		require.Len(t, debs, 1)
+		require.Empty(t, debControlField(t, debs[0].Path, "Depends"))
+		require.Equal(t, "override-prov (= 5.0.0)", debControlField(t, debs[0].Path, "Provides"))
+	})
+
+	t.Run("unused format-specific fields stay inert", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			format string
+			deb    config.NFPMDeb
+			ipk    config.NFPMIPK
+		}{
+			{
+				name:   "rpm ignores deb and ipk templates",
+				format: "rpm",
+				deb: config.NFPMDeb{
+					Predepends: []string{"{{ .DoesNotExist }}"},
+					Breaks:     []string{"{{ .DoesNotExist }}"},
+				},
+				ipk: config.NFPMIPK{
+					Predepends: []string{"{{ .DoesNotExist }}"},
+				},
+			},
+			{
+				name:   "deb ignores ipk templates",
+				format: "deb",
+				ipk: config.NFPMIPK{
+					Predepends: []string{"{{ .DoesNotExist }}"},
+				},
+			},
+			{
+				name:   "ipk ignores deb templates",
+				format: "ipk",
+				deb: config.NFPMDeb{
+					Predepends: []string{"{{ .DoesNotExist }}"},
+					Breaks:     []string{"{{ .DoesNotExist }}"},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dist, bin := setupBin(t, "linux", "amd64")
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					ProjectName: "mybin",
+					Dist:        dist,
+					NFPMs: []config.NFPM{
+						{
+							ID:          "default",
+							Maintainer:  "me@me",
+							IDs:         []string{"default"},
+							Formats:     []string{tc.format},
+							PackageName: "foo",
+							Deb:         tc.deb,
+							IPK:         tc.ipk,
+						},
+					},
+				}, testctx.WithVersion("1.0.0"))
+				ctx.Artifacts.Add(bin)
+
+				require.NoError(t, Pipe{}.Default(ctx))
+				require.NoError(t, Pipe{}.Run(ctx))
+			})
+		}
+	})
+
+	t.Run("template error names failing field", func(t *testing.T) {
+		for _, tc := range []struct {
+			field  string
+			format string
+			cfg    config.NFPMOverridables
+		}{
+			{field: "dependencies", format: "deb", cfg: config.NFPMOverridables{Dependencies: []string{"{{ .Missing }}"}}},
+			{field: "recommends", format: "deb", cfg: config.NFPMOverridables{Recommends: []string{"{{ .Missing }}"}}},
+			{field: "suggests", format: "deb", cfg: config.NFPMOverridables{Suggests: []string{"{{ .Missing }}"}}},
+			{field: "provides", format: "deb", cfg: config.NFPMOverridables{Provides: []string{"{{ .Missing }}"}}},
+			{field: "conflicts", format: "deb", cfg: config.NFPMOverridables{Conflicts: []string{"{{ .Missing }}"}}},
+			{field: "replaces", format: "deb", cfg: config.NFPMOverridables{Replaces: []string{"{{ .Missing }}"}}},
+			{field: "deb.predepends", format: "deb", cfg: config.NFPMOverridables{Deb: config.NFPMDeb{Predepends: []string{"{{ .Missing }}"}}}},
+			{field: "deb.breaks", format: "deb", cfg: config.NFPMOverridables{Deb: config.NFPMDeb{Breaks: []string{"{{ .Missing }}"}}}},
+			{field: "ipk.predepends", format: "ipk", cfg: config.NFPMOverridables{IPK: config.NFPMIPK{Predepends: []string{"{{ .Missing }}"}}}},
+		} {
+			t.Run(tc.field, func(t *testing.T) {
+				dist, bin := setupBin(t, "linux", "amd64")
+				overridables := tc.cfg
+				overridables.PackageName = "foo"
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					ProjectName: "mybin",
+					Dist:        dist,
+					NFPMs: []config.NFPM{
+						{
+							ID:               "default",
+							Maintainer:       "me@me",
+							IDs:              []string{"default"},
+							Formats:          []string{tc.format},
+							NFPMOverridables: overridables,
+						},
+					},
+				}, testctx.WithVersion("1.0.0"))
+				ctx.Artifacts.Add(bin)
+
+				require.NoError(t, Pipe{}.Default(ctx))
+				err := Pipe{}.Run(ctx)
+				require.ErrorContains(t, err, "failed to template "+tc.field)
+			})
+		}
+	})
 }

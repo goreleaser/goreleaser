@@ -174,6 +174,38 @@ func mergeOverrides(fpm config.NFPM, format string) (*config.NFPMOverridables, e
 	return &overridden, nil
 }
 
+func applyRelationshipTemplates(t *tmpl.Template, overridden *config.NFPMOverridables, format string) error {
+	type sliceField struct {
+		name  string
+		slice *[]string
+	}
+	fields := []sliceField{
+		{"dependencies", &overridden.Dependencies},
+		{"recommends", &overridden.Recommends},
+		{"suggests", &overridden.Suggests},
+		{"provides", &overridden.Provides},
+		{"conflicts", &overridden.Conflicts},
+		{"replaces", &overridden.Replaces},
+	}
+	switch format {
+	case "deb", termuxFormat:
+		fields = append(fields,
+			sliceField{"deb.predepends", &overridden.Deb.Predepends},
+			sliceField{"deb.breaks", &overridden.Deb.Breaks},
+		)
+	case "ipk":
+		fields = append(fields,
+			sliceField{"ipk.predepends", &overridden.IPK.Predepends},
+		)
+	}
+	for _, f := range fields {
+		if err := t.ApplySlice(f.slice, tmpl.NonEmpty()); err != nil {
+			return fmt.Errorf("failed to template %s: %w", f.name, err)
+		}
+	}
+	return nil
+}
+
 const (
 	termuxFormat = "termux.deb"
 	msixFormat   = "msix"
@@ -355,6 +387,10 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 	t = t.WithExtraFields(tmpl.Fields{
 		"Format": format,
 	})
+
+	if err := applyRelationshipTemplates(t, overridden, format); err != nil {
+		return err
+	}
 
 	debKeyFile, err := t.Apply(overridden.Deb.Signature.KeyFile)
 	if err != nil {
