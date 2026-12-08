@@ -62,7 +62,9 @@ By default the formula's `install` block rebuilds each bottled binary with
 `go build` and Homebrew's `std_go_args`, reusing the build's `main`, `dir`,
 rendered `ldflags` and `CGO_ENABLED` setting, and `go` is added as a build
 dependency. `CGO_ENABLED` is rendered per target with the same fields the Go
-build has (including `.Name`, `.Path`, `.Ext` and `.Target`), and applies only
+build has (including `.Name`, `.Path`, `.Ext` and `.Target`; for a universal
+binary, once per darwin target of the build, as its slices were built), and
+applies only
 to its own binary's `go build`, inside a `with_env` block. `-s` and `-w` are left out of
 `ldflags`, because `std_go_args` passes them itself (Homebrew 6.0.13 and
 later). Package-scoped `ldflags`

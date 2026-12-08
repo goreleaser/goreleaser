@@ -658,6 +658,59 @@ func TestFormulaBuildOptionsInEnv(t *testing.T) {
 	}
 }
 
+// TestFormulaReplacingUniversalBinary renders CGO_ENABLED for a universal
+// binary that replaced the darwin slices. It records no target, so the
+// formula renders each darwin target of the build, as the slices were built.
+func TestFormulaReplacingUniversalBinary(t *testing.T) {
+	for name, tt := range map[string]struct {
+		env     []string
+		want    string
+		wantErr string
+	}{
+		"literal":  {env: []string{"CGO_ENABLED=0"}, want: `with_env(CGO_ENABLED: "0") do`},
+		"no env":   {},
+		".Name":    {env: []string{`CGO_ENABLED={{ if eq .Name "foo" }}0{{ else }}1{{ end }}`}, want: `with_env(CGO_ENABLED: "0") do`},
+		"per arch": {env: []string{`CGO_ENABLED={{ if eq .Arch "arm64" }}1{{ else }}0{{ end }}`}, wantErr: "different CGO_ENABLED per target"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Config.Builds[0].Env = tt.env
+			ctx.Config.Builds[0].Targets = []string{"darwin_amd64_v1", "darwin_arm64_v8.0", "linux_amd64_v1", "linux_arm64_v8.0", "windows_amd64_v1"}
+			require.NoError(t, ctx.Artifacts.Remove(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))))
+			path := filepath.Join(ctx.Config.Dist, "foo_darwin_all", "foo")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.WriteFile(path, []byte("universal"), 0o755))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Type:   artifact.UniversalBinary,
+				Name:   "foo",
+				Path:   path,
+				Goos:   "darwin",
+				Goarch: "all",
+				Extra: map[string]any{
+					artifact.ExtraID:       "foo",
+					artifact.ExtraBinary:   "foo",
+					artifact.ExtraReplaces: true,
+				},
+			})
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "set install")
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, out, "arm64_monterey:")
+			require.Contains(t, out, "monterey:")
+			if tt.want == "" {
+				require.NotContains(t, out, "with_env(")
+				return
+			}
+			require.Contains(t, out, tt.want)
+		})
+	}
+}
+
 // TestFormulaBinaryWithoutTarget asks for install when a binary carries no
 // build target to render its build options from.
 func TestFormulaBinaryWithoutTarget(t *testing.T) {
