@@ -11,7 +11,9 @@ import (
 
 var (
 	proxyQuotedFetchRe = regexp.MustCompile(`(?:^|: )(?:read|Get) "https?://[^\s"]+/(?:@v/[^\s"]+|@latest|lookup/[^\s"]+|tile/[^\s"]+)": (.+)$`)
+	modQuotedFetchRe   = regexp.MustCompile(`(?:^|: )[^\s":]+@v[^\s":]+: (?:read|Get) "https?://[^\s"]+": (.+)$`)
 	proxyReadingRe     = regexp.MustCompile(`(?:^|: )reading https?://\S+/(?:@v/[^\s:]+|@latest|lookup/[^\s:]+|tile/[^\s:]+): (.+)$`)
+	modReadingRe       = regexp.MustCompile(`(?:^|: )[^\s":]+@v[^\s":]+: reading https?://\S+: (.+)$`)
 	transientStatusRe  = regexp.MustCompile(`^(?:429|500|502|503|504)\b`)
 )
 
@@ -27,15 +29,36 @@ func isProxiedBuild(ctx *context.Context, build config.Build) bool {
 }
 
 func isTransientGoModDownloadOutput(output string) bool {
+	inServerResponse := false
 	for line := range strings.SplitSeq(output, "\n") {
 		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, "\tserver response:") {
+			inServerResponse = true
+			continue
+		}
+		if inServerResponse {
+			if strings.HasPrefix(line, "\t") {
+				continue
+			}
+			inServerResponse = false
+		}
 		if m := proxyQuotedFetchRe.FindStringSubmatch(line); len(m) == 2 {
 			if isTransientProxyTransport(m[1]) {
 				return true
 			}
 		}
+		if m := modQuotedFetchRe.FindStringSubmatch(line); len(m) == 2 {
+			if isTransientProxyTransport(m[1]) {
+				return true
+			}
+		}
 		if m := proxyReadingRe.FindStringSubmatch(line); len(m) == 2 {
-			if transientStatusRe.MatchString(m[1]) || isTransientProxyTransport(m[1]) {
+			if transientStatusRe.MatchString(m[1]) {
+				return true
+			}
+		}
+		if m := modReadingRe.FindStringSubmatch(line); len(m) == 2 {
+			if transientStatusRe.MatchString(m[1]) {
 				return true
 			}
 		}

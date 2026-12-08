@@ -94,6 +94,14 @@ func TestIsTransientGoModDownloadOutput(t *testing.T) {
 				name:   "sumdb lookup 503",
 				output: `verifying example.com/dep@v1.0.0: reading https://sum.golang.org/lookup/example.com/dep@v1.0.0: 503 Service Unavailable`,
 			},
+			{
+				name:   "redirected module zip Get EOF",
+				output: `example.com/dep@v1.0.0: Get "http://127.0.0.1:45678/objects/download.zip": EOF`,
+			},
+			{
+				name:   "redirected module zip 503",
+				output: `example.com/dep@v1.0.0: reading http://127.0.0.1:45678/objects/download.zip: 503 Service Unavailable`,
+			},
 		}
 
 		for _, tc := range cases {
@@ -135,6 +143,18 @@ func TestIsTransientGoModDownloadOutput(t *testing.T) {
 			{
 				name:   "404 not found",
 				output: `go: example.com/dep@v9.9.9: reading https://proxy.golang.org/example.com/dep/@v/v9.9.9.info: 404 Not Found`,
+			},
+			{
+				name:   "404 not found with upstream connection refused text",
+				output: `go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 404 Not Found: upstream connection refused`,
+			},
+			{
+				name:   "404 not found with tab-indented server response quoting upstream 503",
+				output: "go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 404 Not Found\n\tserver response: reading https://upstream.example.com/example.com/dep/@v/v1.0.0.zip: 503 Service Unavailable",
+			},
+			{
+				name:   "404 not found with multi-line tab-indented server response quoting upstream 503",
+				output: "go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 404 Not Found\n\tserver response:\n\treading https://upstream.example.com/example.com/dep/@v/v1.0.0.zip: 503 Service Unavailable",
 			},
 			{
 				name:   "410 gone",
@@ -494,6 +514,14 @@ exit 0
 				msg:  `go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 403 Forbidden`,
 			},
 			{
+				name: "404 with upstream connection refused text",
+				msg:  `go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 404 Not Found: upstream connection refused`,
+			},
+			{
+				name: "404 with server response quoting upstream 503",
+				msg:  "go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 404 Not Found\n\tserver response: reading https://upstream.example.com/example.com/dep/@v/v1.0.0.zip: 503 Service Unavailable",
+			},
+			{
 				name: "malformed go.mod",
 				msg:  `go.mod:3: unknown directive: invalid`,
 			},
@@ -552,7 +580,71 @@ exit 0
 	})
 }
 
-func TestProxiedBuildColdCacheLocalProxyRetriesTruncatedDepZip(t *testing.T) {
+func TestProxiedBuildColdCacheLocalProxy(t *testing.T) {
+	t.Run("retries truncated dep zip", func(t *testing.T) {
+		var depZipHits atomic.Int32
+		runColdCacheLocalProxyBuildTest(t, func(w http.ResponseWriter, r *http.Request, depZip []byte) bool {
+			if r.URL.Path != "/example.com/dep/@v/v1.0.0.zip" {
+				return false
+			}
+			if depZipHits.Add(1) == 1 {
+				// Advertise full length then abruptly close connection to trigger unexpected EOF.
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(depZip)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(depZip[:min(16, len(depZip))])
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return true
+			}
+			_, _ = w.Write(depZip)
+			return true
+		}, func() {
+			require.Equal(t, int32(0), depZipHits.Load())
+		}, func() {
+			require.Equal(t, int32(2), depZipHits.Load())
+		})
+	})
+
+	t.Run("retries redirected dep zip EOF before headers", func(t *testing.T) {
+		var redirectHits atomic.Int32
+		runColdCacheLocalProxyBuildTest(t, func(w http.ResponseWriter, r *http.Request, depZip []byte) bool {
+			switch r.URL.Path {
+			case "/example.com/dep/@v/v1.0.0.zip":
+				http.Redirect(w, r, "/objects/download.zip", http.StatusFound)
+				return true
+			case "/objects/download.zip":
+				if redirectHits.Add(1) == 1 {
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							_ = conn.Close()
+						}
+					}
+					return true
+				}
+				_, _ = w.Write(depZip)
+				return true
+			default:
+				return false
+			}
+		}, func() {
+			require.Equal(t, int32(0), redirectHits.Load())
+		}, func() {
+			require.Equal(t, int32(2), redirectHits.Load())
+		})
+	})
+}
+
+func runColdCacheLocalProxyBuildTest(
+	t *testing.T,
+	depZipHandler func(w http.ResponseWriter, r *http.Request, depZip []byte) bool,
+	afterProxy func(),
+	afterBuild func(),
+) {
+	t.Helper()
+
 	appZip := makeModuleZip(t, "example.com/app@v1.0.0", map[string]string{
 		"go.mod":          "module example.com/app\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n",
 		"cmd/app/main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Msg) }\n",
@@ -571,8 +663,10 @@ func TestProxiedBuildColdCacheLocalProxyRetriesTruncatedDepZip(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var depZipHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if depZipHandler(w, r, depZip) {
+			return
+		}
 		switch r.URL.Path {
 		case "/example.com/app/@v/v1.0.0.info":
 			w.Header().Set("Content-Type", "application/json")
@@ -586,20 +680,6 @@ func TestProxiedBuildColdCacheLocalProxyRetriesTruncatedDepZip(t *testing.T) {
 			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
 		case "/example.com/dep/@v/v1.0.0.mod":
 			_, _ = w.Write([]byte("module example.com/dep\n\ngo 1.22\n"))
-		case "/example.com/dep/@v/v1.0.0.zip":
-			if depZipHits.Add(1) == 1 {
-				// Advertise full length then abruptly close connection to trigger unexpected EOF.
-				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(depZip)))
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(depZip[:min(16, len(depZip))])
-				if hj, ok := w.(http.Hijacker); ok {
-					if conn, _, err := hj.Hijack(); err == nil {
-						_ = conn.Close()
-					}
-				}
-				return
-			}
-			_, _ = w.Write(depZip)
 		default:
 			http.NotFound(w, r)
 		}
@@ -658,9 +738,9 @@ func TestProxiedBuildColdCacheLocalProxyRetriesTruncatedDepZip(t *testing.T) {
 
 	// Step 1: ProxyPipe runs go get, which succeeds without downloading dep's zip.
 	require.NoError(t, gomod.ProxyPipe{}.Run(ctx))
-	require.Equal(t, int32(0), depZipHits.Load())
+	afterProxy()
 
-	// Step 2: Default.Build runs go build; first dep zip download is truncated, retry succeeds.
+	// Step 2: Default.Build runs go build; first dep zip download fails, retry succeeds.
 	outPath := filepath.Join(folder, "dist", "app_"+runtimeTarget, "app")
 	if runtime.GOOS == "windows" {
 		outPath += ".exe"
@@ -674,7 +754,7 @@ func TestProxiedBuildColdCacheLocalProxyRetriesTruncatedDepZip(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.FileExists(t, outPath)
-	require.Equal(t, int32(2), depZipHits.Load())
+	afterBuild()
 }
 
 func makeModuleZip(tb testing.TB, prefix string, files map[string]string) []byte {
