@@ -14,6 +14,7 @@ var (
 	modQuotedFetchRe   = regexp.MustCompile(`(?:^|: )[^\s":]+@v[^\s":]+: (?:read|Get) "https?://[^\s"]+": (.+)$`)
 	proxyReadingRe     = regexp.MustCompile(`(?:^|: )reading https?://\S+/(?:@v/[^\s:]+|@latest|lookup/[^\s:]+|tile/[^\s:]+): (.+)$`)
 	modReadingRe       = regexp.MustCompile(`(?:^|: )[^\s":]+@v[^\s":]+: reading https?://\S+: (.+)$`)
+	httpStatusRe       = regexp.MustCompile(`^[1-5][0-9]{2}\b`)
 	transientStatusRe  = regexp.MustCompile(`^(?:429|500|502|503|504)\b`)
 )
 
@@ -53,17 +54,24 @@ func isTransientGoModDownloadOutput(output string) bool {
 			}
 		}
 		if m := proxyReadingRe.FindStringSubmatch(line); len(m) == 2 {
-			if transientStatusRe.MatchString(m[1]) {
+			if isTransientReadingDetail(m[1]) {
 				return true
 			}
 		}
 		if m := modReadingRe.FindStringSubmatch(line); len(m) == 2 {
-			if transientStatusRe.MatchString(m[1]) {
+			if isTransientReadingDetail(m[1]) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func isTransientReadingDetail(detail string) bool {
+	if httpStatusRe.MatchString(detail) {
+		return transientStatusRe.MatchString(detail)
+	}
+	return isTransientProxyTransport(detail)
 }
 
 func isTransientProxyTransport(detail string) bool {

@@ -95,6 +95,10 @@ func TestIsTransientGoModDownloadOutput(t *testing.T) {
 				output: `verifying example.com/dep@v1.0.0: reading https://sum.golang.org/lookup/example.com/dep@v1.0.0: 503 Service Unavailable`,
 			},
 			{
+				name:   "sumdb lookup unexpected EOF",
+				output: `verifying example.com/dep@v1.0.0: reading http://127.0.0.1:45678/sumdb/sum.golang.org/lookup/example.com/dep@v1.0.0: unexpected EOF`,
+			},
+			{
 				name:   "redirected module zip Get EOF",
 				output: `example.com/dep@v1.0.0: Get "http://127.0.0.1:45678/objects/download.zip": EOF`,
 			},
@@ -609,30 +613,41 @@ func TestProxiedBuildColdCacheLocalProxy(t *testing.T) {
 	})
 
 	t.Run("retries redirected dep zip EOF before headers", func(t *testing.T) {
-		var redirectHits atomic.Int32
-		runColdCacheLocalProxyBuildTest(t, func(w http.ResponseWriter, r *http.Request, depZip []byte) bool {
-			switch r.URL.Path {
-			case "/example.com/dep/@v/v1.0.0.zip":
-				http.Redirect(w, r, "/objects/download.zip", http.StatusFound)
-				return true
-			case "/objects/download.zip":
-				if redirectHits.Add(1) == 1 {
-					if hj, ok := w.(http.Hijacker); ok {
-						if conn, _, err := hj.Hijack(); err == nil {
-							_ = conn.Close()
-						}
+		var depZipHits, objectHits atomic.Int32
+		var depZipBody []byte
+		// Serve the redirect target on a separate server so Go opens a fresh
+		// connection instead of auto-replaying GET on a reused keep-alive socket.
+		objectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/objects/download.zip" {
+				http.NotFound(w, r)
+				return
+			}
+			if objectHits.Add(1) == 1 {
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
 					}
-					return true
 				}
-				_, _ = w.Write(depZip)
-				return true
-			default:
+				return
+			}
+			_, _ = w.Write(depZipBody)
+		}))
+		t.Cleanup(objectSrv.Close)
+
+		runColdCacheLocalProxyBuildTest(t, func(w http.ResponseWriter, r *http.Request, depZip []byte) bool {
+			if r.URL.Path != "/example.com/dep/@v/v1.0.0.zip" {
 				return false
 			}
+			depZipBody = depZip
+			depZipHits.Add(1)
+			http.Redirect(w, r, objectSrv.URL+"/objects/download.zip", http.StatusFound)
+			return true
 		}, func() {
-			require.Equal(t, int32(0), redirectHits.Load())
+			require.Equal(t, int32(0), depZipHits.Load())
+			require.Equal(t, int32(0), objectHits.Load())
 		}, func() {
-			require.Equal(t, int32(2), redirectHits.Load())
+			require.Equal(t, int32(2), depZipHits.Load())
+			require.Equal(t, int32(2), objectHits.Load())
 		})
 	})
 }
