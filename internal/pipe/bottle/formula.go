@@ -19,6 +19,7 @@ import (
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
 	"github.com/goreleaser/goreleaser/v2/internal/builders/golang/gomain"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
@@ -377,6 +378,15 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 		return nil, err
 	}
 
+	envs := make([][]string, len(bins))
+	for i, b := range bins {
+		env, err := targetEnv(ctx, id, build, b)
+		if err != nil {
+			return nil, err
+		}
+		envs[i] = env
+	}
+
 	var ldflags string
 	for i, b := range bins {
 		l, err := tmpl.New(ctx).WithArtifact(b).Apply(strings.Join(build.Ldflags, " "))
@@ -441,7 +451,7 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 	}
 	cmd := fmt.Sprintf(`system "go", "build", %s, %s`, stdArgs, rubyQuote(main))
 
-	cgo, err := cgoEnabled(ctx, id, build, bins)
+	cgo, err := cgoEnabled(id, envs)
 	if err != nil {
 		return nil, err
 	}
@@ -466,21 +476,36 @@ func block(head string, lines []string) []string {
 	return append(out, "end")
 }
 
-// cgoEnabled returns the CGO_ENABLED value the build set for bins, rendered
-// the way the Go builder renders env (base.TemplateEnv), or "" when it sets
-// none. It must render to the same 0 or 1 on every target: the formula sets
-// it once, and any other value lets go pick CGO for the source build.
-func cgoEnabled(ctx *context.Context, id string, build config.Build, bins []*artifact.Artifact) (string, error) {
+// targetEnv renders build.env for b the way the Go builder does: on a fresh
+// copy of ctx.Env (base.TemplateEnv sets each rendered entry on the
+// template's env, and tmpl.New shares ctx.Env, so one target's value would
+// otherwise be read back by the next), with the target's build options
+// (.Name, .Path, .Ext, .Target) and the artifact's fields.
+func targetEnv(ctx *context.Context, id string, build config.Build, b *artifact.Artifact) ([]string, error) {
+	if b.Target == "" {
+		return nil, fmt.Errorf("build %q: binary %q has no build target; set install", id, b.Name)
+	}
+	target, err := golang.Default.Parse(b.Target)
+	if err != nil {
+		return nil, fmt.Errorf("build %q: %w; set install", id, err)
+	}
+	opts, err := base.OptionsForTarget(ctx, build, target, artifact.ExtraOr(*b, artifact.ExtraExt, ""))
+	if err != nil {
+		return nil, err
+	}
+	return base.TemplateEnv(build.Env, tmpl.New(ctx).
+		WithBuildOptions(*opts).
+		WithEnvS(ctx.Env.Strings()).
+		WithArtifact(b))
+}
+
+// cgoEnabled returns the CGO_ENABLED value in the build's rendered env for
+// every target, or "" when it sets none. It must be the same 0 or 1 on every
+// target: the formula sets it once, and any other value lets go pick CGO for
+// the source build.
+func cgoEnabled(id string, envs [][]string) (string, error) {
 	var cgo string
-	for i, b := range bins {
-		// base.TemplateEnv sets each rendered entry on the template's env,
-		// so give it a copy, as the Go builder does: tmpl.New shares
-		// ctx.Env, and one target's value would otherwise be read back by
-		// the next.
-		env, err := base.TemplateEnv(build.Env, tmpl.New(ctx).WithEnvS(ctx.Env.Strings()).WithArtifact(b))
-		if err != nil {
-			return "", err
-		}
+	for i, env := range envs {
 		var v string
 		for _, e := range env {
 			if k, val, ok := strings.Cut(e, "="); ok && k == "CGO_ENABLED" {
