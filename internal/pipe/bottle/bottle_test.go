@@ -667,3 +667,48 @@ func TestFormulaCGOScopedPerBinary(t *testing.T) {
 	require.Equal(t, 1, strings.Count(out, "with_env("))
 	require.NotContains(t, out, `ENV["CGO_ENABLED"]`)
 }
+
+// TestFormulaBuildDir checks the cd block for a build's dir, and that a
+// CGO_ENABLED override wraps it, so the setting covers the build and ends
+// with it.
+func TestFormulaBuildDir(t *testing.T) {
+	for name, tt := range map[string]struct {
+		dir  string
+		env  []string
+		want string
+	}{
+		"dir": {dir: "sub", want: `
+    ldflags = "-X main.version=1.2.3"
+    cd "sub" do
+      system "go", "build", *std_go_args(ldflags:), "./cmd/foo"
+    end
+  end
+`},
+		"dir and cgo": {dir: "sub", env: []string{"CGO_ENABLED=0"}, want: `
+    ldflags = "-X main.version=1.2.3"
+    with_env(CGO_ENABLED: "0") do
+      cd "sub" do
+        system "go", "build", *std_go_args(ldflags:), "./cmd/foo"
+      end
+    end
+  end
+`},
+		"dot dir": {dir: "./", env: []string{"CGO_ENABLED=0"}, want: `
+    ldflags = "-X main.version=1.2.3"
+    with_env(CGO_ENABLED: "0") do
+      system "go", "build", *std_go_args(ldflags:), "./cmd/foo"
+    end
+  end
+`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Config.Builds[0].Dir = tt.dir
+			ctx.Config.Builds[0].Env = tt.env
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			require.NoError(t, err)
+			require.Contains(t, out, tt.want)
+		})
+	}
+}
