@@ -160,10 +160,15 @@ func maxSecretLen(secrets []secret) int {
 
 var keySuffixes = []string{
 	"_KEY",
+	"_APIKEY",
 	"_SECRET",
 	"_PASSWORD",
+	"_PASSWD",
+	"_PASS",
 	"_PASSPHRASE",
 	"_TOKEN",
+	"_PAT",
+	"_CREDENTIAL",
 	"_CREDENTIALS",
 	"_WEBHOOK",
 }
@@ -174,8 +179,15 @@ var valuePrefixes = []string{
 	"ghs_",
 	"gho_",
 	"ghu_",
+	"ghr_",
+	"github_pat_",
 	"dckr_pat_",
 	"glpat-",
+	"gldt-",
+	"npm_",
+	"pypi-",
+	"rubygems_",
+	"AIza",
 	"AIZA",
 	"xox",
 }
