@@ -525,6 +525,9 @@ func targetEnv(ctx *context.Context, build config.Build, b *artifact.Artifact, t
 	}
 	bin := b
 	if b.Type == artifact.UniversalBinary {
+		// The universal binary's Extra is a copy of one slice's, so its
+		// ExtraBinary names that slice. Rebuild Extra as the Go builder sets
+		// it for this target, so .Binary is this slice's own.
 		t := parsed.(golang.Target)
 		bin = &artifact.Artifact{
 			Type:    artifact.Binary,
@@ -535,10 +538,13 @@ func targetEnv(ctx *context.Context, build config.Build, b *artifact.Artifact, t
 			Goamd64: t.Goamd64,
 			Goarm64: t.Goarm64,
 			Target:  t.Target,
-			Extra:   maps.Clone(b.Extra),
+			Extra: map[string]any{
+				artifact.ExtraBinary:  strings.TrimSuffix(filepath.Base(opts.Name), opts.Ext),
+				artifact.ExtraExt:     opts.Ext,
+				artifact.ExtraID:      build.ID,
+				artifact.ExtraBuilder: "go",
+			},
 		}
-		bin.Extra[artifact.ExtraID] = build.ID
-		delete(bin.Extra, artifact.ExtraReplaces)
 	}
 	return base.TemplateEnv(build.Env, tmpl.New(ctx).
 		WithBuildOptions(*opts).

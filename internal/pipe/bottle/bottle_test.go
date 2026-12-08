@@ -711,6 +711,39 @@ func TestFormulaReplacingUniversalBinary(t *testing.T) {
 	}
 }
 
+// TestFormulaUniversalBinarySliceBinary renders each rebuilt darwin slice
+// with its own .Binary. The universal binary copies Extra from one slice, so
+// reading its ExtraBinary gave every slice the same name, while the Go
+// builder renders build.env with each slice's own.
+func TestFormulaUniversalBinarySliceBinary(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].Binary = "foo-{{ .Arch }}"
+	ctx.Config.Builds[0].Env = []string{`CGO_ENABLED={{ if eq .Binary "foo-arm64" }}1{{ else }}0{{ end }}`}
+	ctx.Config.Builds[0].Targets = []string{"darwin_amd64_v1", "darwin_arm64_v8.0", "linux_amd64_v1", "linux_arm64_v8.0"}
+	require.NoError(t, ctx.Artifacts.Remove(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))))
+	path := filepath.Join(ctx.Config.Dist, "foo_darwin_all", "foo")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("universal"), 0o755))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Type:   artifact.UniversalBinary,
+		Name:   "foo",
+		Path:   path,
+		Goos:   "darwin",
+		Goarch: "all",
+		Extra: map[string]any{
+			artifact.ExtraID:       "foo",
+			artifact.ExtraBinary:   "foo-amd64", // copied from the amd64 slice
+			artifact.ExtraExt:      "",
+			artifact.ExtraBuilder:  "go",
+			artifact.ExtraReplaces: true,
+		},
+	})
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorContains(t, err, "different CGO_ENABLED per target")
+	require.ErrorContains(t, err, "set install")
+}
+
 // TestFormulaBinaryWithoutTarget asks for install when a binary carries no
 // build target to render its build options from.
 func TestFormulaBinaryWithoutTarget(t *testing.T) {
