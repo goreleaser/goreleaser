@@ -29,6 +29,36 @@ func TestRedact(t *testing.T) {
 			want: "using $GITHUB_TOKEN to auth",
 		},
 		{
+			name: "key suffix PAT",
+			env:  []string{"GITHUB_PAT=synthetic-pat-value"},
+			in:   "using synthetic-pat-value to auth",
+			want: "using $GITHUB_PAT to auth",
+		},
+		{
+			name: "key suffix PASS",
+			env:  []string{"REGISTRY_PASS=synthetic-pass-value"},
+			in:   "pass=synthetic-pass-value",
+			want: "pass=$REGISTRY_PASS",
+		},
+		{
+			name: "key suffix PASSWD",
+			env:  []string{"GPG_PASSWD=synthetic-passwd-value"},
+			in:   "passwd=synthetic-passwd-value",
+			want: "passwd=$GPG_PASSWD",
+		},
+		{
+			name: "key suffix APIKEY",
+			env:  []string{"NUGET_APIKEY=synthetic-apikey-value"},
+			in:   "key=synthetic-apikey-value",
+			want: "key=$NUGET_APIKEY",
+		},
+		{
+			name: "key suffix CREDENTIAL",
+			env:  []string{"STORE_CREDENTIAL=synthetic-cred-value"},
+			in:   "cred=synthetic-cred-value",
+			want: "cred=$STORE_CREDENTIAL",
+		},
+		{
 			name: "key suffix KEY",
 			env:  []string{"API_KEY=myapikeyval"},
 			in:   "key=myapikeyval",
@@ -89,6 +119,18 @@ func TestRedact(t *testing.T) {
 			want: "$GH_APP",
 		},
 		{
+			name: "value prefix ghr_",
+			env:  []string{"GH_REFRESH=ghr_1234567890abcdefghijklmnopqrstuvwxyz"},
+			in:   "refresh ghr_1234567890abcdefghijklmnopqrstuvwxyz",
+			want: "refresh $GH_REFRESH",
+		},
+		{
+			name: "value prefix github_pat_",
+			env:  []string{"MY_VAR=github_pat_11AAAAAA0123456789_abcdefghijklmnopqrstuvwxyz"},
+			in:   "using github_pat_11AAAAAA0123456789_abcdefghijklmnopqrstuvwxyz to auth",
+			want: "using $MY_VAR to auth",
+		},
+		{
 			name: "value prefix dckr_pat_",
 			env:  []string{"DOCKER=dckr_pat_abcdefgh"},
 			in:   "dckr_pat_abcdefgh",
@@ -99,6 +141,36 @@ func TestRedact(t *testing.T) {
 			env:  []string{"GITLAB=glpat-xxxxxxxxxxxx"},
 			in:   "glpat-xxxxxxxxxxxx",
 			want: "$GITLAB",
+		},
+		{
+			name: "value prefix gldt-",
+			env:  []string{"GITLAB_DEPLOY=gldt-xxxxxxxxxxxx"},
+			in:   "gldt-xxxxxxxxxxxx",
+			want: "$GITLAB_DEPLOY",
+		},
+		{
+			name: "value prefix npm_",
+			env:  []string{"NPM=npm_1234567890abcdef"},
+			in:   "npm_1234567890abcdef",
+			want: "$NPM",
+		},
+		{
+			name: "value prefix pypi-",
+			env:  []string{"PYPI=pypi-1234567890abcdef"},
+			in:   "pypi-1234567890abcdef",
+			want: "$PYPI",
+		},
+		{
+			name: "value prefix rubygems_",
+			env:  []string{"GEM=rubygems_1234567890abcdef"},
+			in:   "rubygems_1234567890abcdef",
+			want: "$GEM",
+		},
+		{
+			name: "value prefix AIza",
+			env:  []string{"GOOGLE=AIzaSySyntheticExample123456"},
+			in:   "AIzaSySyntheticExample123456",
+			want: "$GOOGLE",
 		},
 		{
 			name: "no match leaves string unchanged",
@@ -129,6 +201,12 @@ func TestRedact(t *testing.T) {
 			env:  []string{"KEYBOARD_LAYOUT=us"},
 			in:   "layout is us",
 			want: "layout is us",
+		},
+		{
+			name: "boolean AUTH switch does not match",
+			env:  []string{"USE_REGISTRY_AUTH=true"},
+			in:   "cache=true",
+			want: "cache=true",
 		},
 		{
 			name: "multiple secrets",
@@ -257,6 +335,30 @@ func TestRedactWriter(t *testing.T) {
 		require.Equal(t, "key123", buf.String())
 	})
 
+	t.Run("redacts github_pat_ and ghr_ split across writes", func(t *testing.T) {
+		t.Parallel()
+		const pat = "github_pat_11AAAAAA0123456789_abcdefghijklmnopqrstuvwxyz"
+		const refresh = "ghr_1234567890abcdefghijklmnopqrstuvwxyz"
+		tokenEnv := []string{
+			"MY_VAR=" + pat,
+			"GH_REFRESH=" + refresh,
+			"PLAIN_VAR=keep-me",
+		}
+		var buf bytes.Buffer
+		w := Writer(&buf, tokenEnv)
+		for _, chunk := range []string{
+			"pat=", pat[:15], pat[15:],
+			" refresh=", refresh[:8], refresh[8:],
+			" plain=keep-me",
+		} {
+			n, err := io.WriteString(w, chunk)
+			require.NoError(t, err)
+			require.Equal(t, len(chunk), n)
+		}
+		require.NoError(t, w.Close())
+		require.Equal(t, "pat=$MY_VAR refresh=$GH_REFRESH plain=keep-me", buf.String())
+	})
+
 	t.Run("returns zero bytes on write error", func(t *testing.T) {
 		t.Parallel()
 		w := Writer(&errWriter{err: io.ErrShortWrite}, env)
@@ -372,6 +474,22 @@ func TestRedactError(t *testing.T) {
 		orig := fmt.Errorf("failed with key123key123: %w", sentinel)
 		got := Error(orig, env)
 		require.Equal(t, "failed with $API_KEY: boom", got.Error())
+		require.ErrorIs(t, got, sentinel)
+	})
+
+	t.Run("redacts github_pat_ and ghr_ in wrapped error", func(t *testing.T) {
+		t.Parallel()
+		const pat = "github_pat_11AAAAAA0123456789_abcdefghijklmnopqrstuvwxyz"
+		const refresh = "ghr_1234567890abcdefghijklmnopqrstuvwxyz"
+		tokenEnv := []string{
+			"MY_VAR=" + pat,
+			"GH_REFRESH=" + refresh,
+			"PLAIN_VAR=keep-me",
+		}
+		sentinel := errors.New("auth failed")
+		orig := fmt.Errorf("pat=%s refresh=%s plain=keep-me: %w", pat, refresh, sentinel)
+		got := Error(orig, tokenEnv)
+		require.Equal(t, "pat=$MY_VAR refresh=$GH_REFRESH plain=keep-me: auth failed", got.Error())
 		require.ErrorIs(t, got, sentinel)
 	})
 
