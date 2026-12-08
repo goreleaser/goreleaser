@@ -21,8 +21,9 @@ class Foo < Formula
 
   def install
     ldflags = "-X main.version=1.2.3"
-    ENV["CGO_ENABLED"] = "0"
-    system "go", "build", *std_go_args(ldflags:), "./cmd/foo"
+    with_env(CGO_ENABLED: "0") do
+      system "go", "build", *std_go_args(ldflags:), "./cmd/foo"
+    end
   end
 
   test do

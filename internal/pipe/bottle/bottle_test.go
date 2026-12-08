@@ -584,11 +584,11 @@ func TestFormulaTemplatedCGO(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		"resolves to 0": {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "0", want: `ENV["CGO_ENABLED"] = "0"`},
-		"resolves to 1": {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "1", want: `ENV["CGO_ENABLED"] = "1"`},
+		"resolves to 0": {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "0", want: `with_env(CGO_ENABLED: "0") do`},
+		"resolves to 1": {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "1", want: `with_env(CGO_ENABLED: "1") do`},
 		"not 0 or 1":    {env: "CGO_ENABLED={{ .Env.CGO_MODE }}", mode: "auto", wantErr: "neither 0 nor 1"},
 		"per target":    {env: `CGO_ENABLED={{ if eq .Os "darwin" }}1{{ else }}0{{ end }}`, wantErr: "different CGO_ENABLED per target"},
-		"last one wins": {env: "CGO_ENABLED=1", want: `ENV["CGO_ENABLED"] = "1"`},
+		"last one wins": {env: "CGO_ENABLED=1", want: `with_env(CGO_ENABLED: "1") do`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := setup(t, baseConfig(), true)
@@ -603,8 +603,67 @@ func TestFormulaTemplatedCGO(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotContains(t, out, "{{")
-			require.Equal(t, 1, strings.Count(out, `ENV["CGO_ENABLED"]`))
+			require.Equal(t, 1, strings.Count(out, `CGO_ENABLED`))
 			require.Contains(t, out, tt.want)
 		})
 	}
+}
+
+// TestFormulaCGOFreshEnv renders each target against its own copy of the
+// environment: base.TemplateEnv sets what it renders on the template's env,
+// and tmpl.New shares ctx.Env, so the linux target's 0 used to be read back
+// as .Env.CGO_ENABLED on macOS.
+func TestFormulaCGOFreshEnv(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	ctx.Env["CGO_ENABLED"] = "1"
+	ctx.Config.Builds[0].Env = []string{`CGO_ENABLED={{ if eq .Os "linux" }}0{{ else }}{{ .Env.CGO_ENABLED }}{{ end }}`}
+	require.NoError(t, Archive{}.Run(ctx))
+	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.ErrorContains(t, err, "different CGO_ENABLED per target")
+	require.ErrorContains(t, err, "set install")
+	require.Equal(t, "1", ctx.Env["CGO_ENABLED"])
+}
+
+// TestFormulaCGOScopedPerBinary checks that one binary's CGO_ENABLED does
+// not carry over to the next binary's go build.
+func TestFormulaCGOScopedPerBinary(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	bar := ctx.Config.Builds[0]
+	bar.ID = "bar"
+	bar.Main = "./cmd/bar"
+	bar.Env = nil
+	ctx.Config.Builds = append(ctx.Config.Builds, bar)
+	for _, a := range ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List() {
+		path := filepath.Join(filepath.Dir(a.Path), "bar")
+		require.NoError(t, os.WriteFile(path, []byte("bar"), 0o755))
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    "bar",
+			Path:    path,
+			Goos:    a.Goos,
+			Goarch:  a.Goarch,
+			Goamd64: a.Goamd64,
+			Extra: map[string]any{
+				artifact.ExtraID:     "bar",
+				artifact.ExtraBinary: "bar",
+			},
+		})
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `
+    with_env(CGO_ENABLED: "0") do
+      system "go", "build", *std_go_args(ldflags:), "./cmd/foo"
+    end
+`)
+	// bar's build is at the install block's own indentation, outside the
+	// with_env block.
+	require.Contains(t, out, `
+    end
+    ldflags = "-X main.version=1.2.3"
+    system "go", "build", *std_go_args(ldflags:, output: bin/"bar"), "./cmd/bar"
+`)
+	require.Equal(t, 1, strings.Count(out, "with_env("))
+	require.NotContains(t, out, `ENV["CGO_ENABLED"]`)
 }

@@ -445,14 +445,25 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 	if err != nil {
 		return nil, err
 	}
-	lines := ldflagsDef
-	if cgo != "" {
-		lines = append(lines, fmt.Sprintf(`ENV["CGO_ENABLED"] = %s`, rubyQuote(cgo)))
-	}
+	body := []string{cmd}
 	if dir != "" && path.Clean(dir) != "." {
-		return append(lines, fmt.Sprintf("cd %s do", rubyQuote(dir)), "  "+cmd, "end"), nil
+		body = block(fmt.Sprintf("cd %s do", rubyQuote(dir)), body)
 	}
-	return append(lines, cmd), nil
+	if cgo != "" {
+		// with_env restores the previous value afterwards, so the setting
+		// does not leak into the next binary's go build or extra_install.
+		body = block(fmt.Sprintf("with_env(CGO_ENABLED: %s) do", rubyQuote(cgo)), body)
+	}
+	return append(ldflagsDef, body...), nil
+}
+
+// block wraps lines in a Ruby do ... end block opened by head.
+func block(head string, lines []string) []string {
+	out := []string{head}
+	for _, l := range lines {
+		out = append(out, "  "+l)
+	}
+	return append(out, "end")
 }
 
 // cgoEnabled returns the CGO_ENABLED value the build set for bins, rendered
@@ -462,7 +473,11 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 func cgoEnabled(ctx *context.Context, id string, build config.Build, bins []*artifact.Artifact) (string, error) {
 	var cgo string
 	for i, b := range bins {
-		env, err := base.TemplateEnv(build.Env, tmpl.New(ctx).WithArtifact(b))
+		// base.TemplateEnv sets each rendered entry on the template's env,
+		// so give it a copy, as the Go builder does: tmpl.New shares
+		// ctx.Env, and one target's value would otherwise be read back by
+		// the next.
+		env, err := base.TemplateEnv(build.Env, tmpl.New(ctx).WithEnvS(ctx.Env.Strings()).WithArtifact(b))
 		if err != nil {
 			return "", err
 		}
