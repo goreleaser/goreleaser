@@ -4,6 +4,7 @@
 package archive
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -236,8 +237,15 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 			return err
 		}
 	}
+	// Builds run in parallel and add their binaries as they finish, so an
+	// archive with more than one binary would get them in a different order
+	// from run to run. Sorting them makes the archive reproducible.
+	sorted := slices.Clone(binaries)
+	slices.SortStableFunc(sorted, func(a, b *artifact.Artifact) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Path, b.Path))
+	})
 	bins := []string{}
-	for _, binary := range binaries {
+	for _, binary := range sorted {
 		dst := binary.Name
 		if arch.StripBinaryDirectory {
 			dst = filepath.Base(dst)

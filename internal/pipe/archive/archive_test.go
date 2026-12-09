@@ -447,6 +447,50 @@ func TestRunPipeDifferentBinaryCount(t *testing.T) {
 	})
 }
 
+func TestRunPipeBinaryOrder(t *testing.T) {
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			dist := filepath.Join(t.TempDir(), "dist")
+			require.NoError(t, os.Mkdir(dist, 0o755))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        dist,
+				ProjectName: "foobar",
+				Archives: []config.Archive{
+					{
+						ID:           "myid",
+						Formats:      []string{format},
+						NameTemplate: defaultNameTemplate,
+					},
+				},
+			})
+			// Added in the reverse of name order, as parallel builds might finish.
+			for _, bin := range []string{"bin/zeta", "bin/alpha"} {
+				createFakeBinary(t, dist, "windowsamd64", bin)
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Goos:   "windows",
+					Goarch: "amd64",
+					Name:   bin,
+					Path:   filepath.Join(dist, "windowsamd64", bin),
+					Type:   artifact.Binary,
+					Extra: map[string]any{
+						artifact.ExtraBinary: bin,
+						artifact.ExtraID:     "default",
+					},
+				})
+			}
+			ctx.Version = "0.0.1"
+			ctx.Git.CurrentTag = "v0.0.1"
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, archives, 1)
+			want := []string{"bin/alpha", "bin/zeta"}
+			require.Equal(t, want, testlib.LsArchive(t, archives[0].Path, format))
+			require.Equal(t, want, artifact.MustExtra[[]string](*archives[0], artifact.ExtraBinaries))
+		})
+	}
+}
+
 func TestRunPipeBuildsInfoMTime(t *testing.T) {
 	for _, format := range []string{"tar.gz", "zip"} {
 		t.Run(format, func(t *testing.T) {
