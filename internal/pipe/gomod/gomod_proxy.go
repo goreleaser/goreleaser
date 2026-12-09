@@ -203,12 +203,13 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 	}
 
 	log.Debugf("tidying")
-	if err := runGo(ctx, dir, "get", ctx.ModulePath+"@"+ctx.Git.CurrentTag); err != nil {
+	proxyEnv := append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
+	if err := runGo(ctx, dir, proxyEnv, false, "get", ctx.ModulePath+"@"+ctx.Git.CurrentTag); err != nil {
 		return err
 	}
 
 	log.Debugf("downloading modules")
-	if err := runGo(ctx, dir, "mod", "download", "all"); err != nil {
+	if err := prefetchDeps(ctx, build, dir, mainPackage); err != nil {
 		return err
 	}
 
@@ -219,21 +220,63 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 	return nil
 }
 
-func runGo(ctx *context.Context, dir string, args ...string) error {
+func prefetchDeps(ctx *context.Context, build *config.Build, dir, mainPackage string) error {
+	baseEnv := slices.Concat(ctx.Env.Strings(), ctx.Config.GoMod.Env, renderEnv(ctx, build.Env))
+	envs := [][]string{baseEnv}
+	for _, override := range build.BuildDetailsOverrides {
+		if len(override.Env) == 0 {
+			continue
+		}
+		overrideEnv := slices.Concat(baseEnv, renderEnv(ctx, override.Env))
+		if override.Goos != "" {
+			overrideEnv = append(overrideEnv, "GOOS="+override.Goos)
+		}
+		if override.Goarch != "" {
+			overrideEnv = append(overrideEnv, "GOARCH="+override.Goarch)
+		}
+		envs = append(envs, overrideEnv)
+	}
+
+	args := []string{"list", "-e", "-f", "{{with .Error}}{{.Err}}{{end}}", "-deps", mainPackage}
+	for _, env := range envs {
+		if err := runGo(ctx, dir, env, true, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renderEnv(ctx *context.Context, env []string) []string {
+	t := tmpl.New(ctx)
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		if rendered, err := t.Apply(e); err == nil {
+			out = append(out, rendered)
+		}
+	}
+	return out
+}
+
+func runGo(ctx *context.Context, dir string, env []string, retryOnOutput bool, args ...string) error {
 	return retryx.Do(
 		ctx,
 		ctx.Config.Retry,
 		func() error {
 			cmd := exec.CommandContext(ctx, ctx.Config.GoMod.GoBinary, args...)
 			cmd.Dir = dir
-			cmd.Env = append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				rawOut := string(out)
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			rawOut := string(out)
+			retriable := isRetriableProxyOutput(rawOut)
+			if err != nil || (retryOnOutput && retriable) {
+				if err == nil {
+					err = errors.New("transient module download error")
+				}
 				redactEnv := slices.Concat(os.Environ(), cmd.Env)
 				return ErrProxy{
 					err:       redact.Error(err, redactEnv),
 					details:   redact.String(rawOut, redactEnv),
-					retriable: isRetriableProxyOutput(rawOut),
+					retriable: retriable,
 				}
 			}
 			return nil
