@@ -383,22 +383,26 @@ func getURL(ctx *context.Context) (string, error) {
 }
 
 // hasDefaultRemote reports whether `git ls-remote --get-url` has a remote to
-// pick: the current branch's branch.<name>.remote, else the only remote, else
-// origin. It returns true when unsure, so real errors still reach the caller.
+// pick, as remote.c does: the current branch's branch.<name>.remote (an empty
+// value selects none), else the only remote, else origin. It returns true when
+// unsure, so real errors still reach the caller.
 func hasDefaultRemote(ctx *context.Context) bool {
-	// Not --short: it prints heads/<name> when a tag has the same name.
-	if ref, err := git.Run(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
-		if branch, ok := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/"); ok {
-			if _, err := git.Run(ctx, "config", "--get", "branch."+branch+".remote"); err == nil {
-				return true
-			}
-		}
-	}
+	// Run first: it fails on the same config errors ls-remote does, so the
+	// branch remote below can be trusted.
 	out, err := git.Run(ctx, "remote")
 	if err != nil {
 		return true
 	}
-	remotes := strings.Fields(out)
+	// Not --short: it prints heads/<name> when a tag has the same name.
+	if ref, err := git.Run(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+		if branch, ok := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/"); ok {
+			if name, err := git.Run(ctx, "config", "--get", "branch."+branch+".remote"); err == nil {
+				return name != "\n"
+			}
+		}
+	}
+	// One name per line: names may hold any other whitespace.
+	remotes := strings.FieldsFunc(out, func(r rune) bool { return r == '\n' })
 	return len(remotes) == 1 || slices.Contains(remotes, "origin")
 }
 

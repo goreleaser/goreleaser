@@ -205,6 +205,7 @@ func TestSelectedRemoteError(t *testing.T) {
 	for name, tc := range map[string]struct {
 		remotes []string
 		setup   [][]string
+		raw     string
 	}{
 		"branch remote": {
 			remotes: []string{"fork", "upstream"},
@@ -216,6 +217,21 @@ func TestSelectedRemoteError(t *testing.T) {
 		},
 		"only remote": {
 			remotes: []string{"fork"},
+		},
+		"only remote with a nonbreaking space": {
+			remotes: []string{"fork\u00a0mirror"},
+		},
+		"branch remote without a value": {
+			remotes: []string{"fork", "upstream"},
+			raw:     "[branch \"main\"]\n\tremote\n",
+		},
+		"branch remote without a value, then empty": {
+			remotes: []string{"fork", "upstream"},
+			raw:     "[branch \"main\"]\n\tremote\n\tremote = \n",
+		},
+		"empty branch remote with a config error": {
+			remotes: []string{"fork"},
+			raw:     "[branch \"main\"]\n\tremote = \n[remote \"fork\"]\n\tpushurl\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -232,28 +248,44 @@ func TestSelectedRemoteError(t *testing.T) {
 				_, err := git.Run(ctx, args...)
 				require.NoError(t, err)
 			}
+			f, err := os.OpenFile(filepath.Join(".git", "config"), os.O_APPEND|os.O_WRONLY, 0o644)
+			require.NoError(t, err)
+			_, err = f.WriteString(tc.raw)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
 			require.ErrorContains(t, Pipe{}.Run(ctx), "couldn't get remote URL")
 		})
 	}
 }
 
 func TestNoRemote(t *testing.T) {
-	testlib.Mktmp(t)
-	testlib.GitInit(t)
-	testlib.GitCommit(t, "commit1")
-	testlib.GitTag(t, "v0.0.1")
+	for name, setup := range map[string][][]string{
+		"no branch remote":    nil,
+		"empty branch remote": {{"config", "branch.main.remote", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testlib.Mktmp(t)
+			testlib.GitInit(t)
+			testlib.GitCommit(t, "commit1")
+			testlib.GitTag(t, "v0.0.1")
 
-	var logs bytes.Buffer
-	previousLog := log.Log
-	log.Log = log.New(&logs)
-	t.Cleanup(func() { log.Log = previousLog })
+			var logs bytes.Buffer
+			previousLog := log.Log
+			log.Log = log.New(&logs)
+			t.Cleanup(func() { log.Log = previousLog })
 
-	ctx := testctx.Wrap(t.Context())
-	require.NoError(t, Pipe{}.Run(ctx))
-	require.Empty(t, ctx.Git.URL)
-	require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
-	require.NotEmpty(t, ctx.Git.FullCommit)
-	require.Contains(t, logs.String(), "git has no default remote")
+			ctx := testctx.Wrap(t.Context())
+			for _, args := range setup {
+				_, err := git.Run(ctx, args...)
+				require.NoError(t, err)
+			}
+			require.NoError(t, Pipe{}.Run(ctx))
+			require.Empty(t, ctx.Git.URL)
+			require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
+			require.NotEmpty(t, ctx.Git.FullCommit)
+			require.Contains(t, logs.String(), "git has no default remote")
+		})
+	}
 }
 
 func TestNewRepository(t *testing.T) {
