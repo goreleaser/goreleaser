@@ -632,7 +632,60 @@ exit 0
 	require.NotContains(t, logs.String(), "404")
 }
 
-func TestGoModProxyDoesNotRetryNetworkPhraseWithout404(t *testing.T) {
+func TestGoModProxyRetriesTransientErrors(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh fake go binary")
+
+	for name, out := range map[string]string{
+		"http2 internal error":  `go: example.com/mod@v1.0.0: reading https://proxy.golang.org/example.com/mod/@v/v1.0.0.zip: stream error: stream ID 1; INTERNAL_ERROR; received from peer`,
+		"tls handshake timeout": "tls handshake timeout",
+		"unexpected eof":        `reading https://proxy.golang.org/example.com/mod/@v/v1.0.0.zip: unexpected EOF`,
+		"http 503":              `reading https://proxy.golang.org/example.com/mod/@v/v1.0.0.zip: 503 Service Unavailable`,
+		"http 429":              `reading https://proxy.golang.org/example.com/mod/@v/v1.0.0.zip: 429 Too Many Requests`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := testlib.Mktmp(t)
+			dist := filepath.Join(dir, "dist")
+			marker := filepath.Join(dir, "attempted")
+			bin := filepath.Join(t.TempDir(), "go.bin")
+			script := fmt.Sprintf(`#!/bin/sh
+if [ ! -f %q ]; then
+	touch %q
+	echo %q >&2
+	exit 1
+fi
+exit 0
+`, marker, marker, out)
+			require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				Retry: config.Retry{
+					Attempts: 2,
+					Delay:    time.Millisecond,
+					MaxDelay: time.Millisecond,
+				},
+				GoMod: config.GoMod{
+					Proxy:    true,
+					GoBinary: bin,
+				},
+				Builds: []config.Build{
+					{
+						ID:     "foo",
+						Goos:   []string{runtime.GOOS},
+						Goarch: []string{runtime.GOARCH},
+					},
+				},
+			}, testctx.WithCurrentTag("v1.0.0"), withTestModulePath)
+
+			fakeGoMod(t, ctx.ModulePath)
+
+			require.NoError(t, ProxyPipe{}.Run(ctx))
+			require.FileExists(t, marker)
+		})
+	}
+}
+
+func TestGoModProxyDoesNotRetryPermanentError(t *testing.T) {
 	testlib.SkipIfWindows(t, "uses sh fake go binary")
 
 	dir := testlib.Mktmp(t)
@@ -641,7 +694,7 @@ func TestGoModProxyDoesNotRetryNetworkPhraseWithout404(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "go.bin")
 	script := fmt.Sprintf(`#!/bin/sh
 echo x >> %q
-echo "tls handshake timeout" >&2
+echo "reading https://proxy.golang.org/example.com/mod/@v/v1.0.0.zip: 403 Forbidden" >&2
 exit 1
 `, attemptsFile)
 	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
@@ -669,7 +722,7 @@ exit 1
 	fakeGoMod(t, ctx.ModulePath)
 
 	err := ProxyPipe{}.Run(ctx)
-	require.ErrorContains(t, err, "tls handshake timeout")
+	require.ErrorContains(t, err, "403 Forbidden")
 	attempts, readErr := os.ReadFile(attemptsFile)
 	require.NoError(t, readErr)
 	require.Equal(t, "x\n", string(attempts))

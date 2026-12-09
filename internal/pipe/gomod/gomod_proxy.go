@@ -151,7 +151,7 @@ func newDetailedErrProxy(err error, details string) error {
 	return ErrProxy{
 		err:       err,
 		details:   details,
-		retriable: strings.Contains(details, "404 Not Found"),
+		retriable: isRetriableProxyOutput(details),
 	}
 }
 
@@ -216,7 +216,7 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 				return ErrProxy{
 					err:       redact.Error(err, redactEnv),
 					details:   redact.String(rawOut, redactEnv),
-					retriable: strings.Contains(rawOut, "404 Not Found"),
+					retriable: isRetriableProxyOutput(rawOut),
 				}
 			}
 			return nil
@@ -256,4 +256,26 @@ func copyGoSum(src, dst string) error {
 func isProxyRetriable(err error) bool {
 	var e ErrProxy
 	return errors.As(err, &e) && e.retriable
+}
+
+func isRetriableProxyOutput(out string) bool {
+	if strings.Contains(out, "404 Not Found") {
+		return true
+	}
+	if retryx.IsNetworkError(errors.New(out)) {
+		return true
+	}
+	if strings.Contains(out, "stream error:") && strings.Contains(out, "INTERNAL_ERROR") {
+		return true
+	}
+	return strings.Contains(out, "http2: server sent GOAWAY") ||
+		strings.Contains(out, "http2: client connection lost") ||
+		strings.Contains(out, "unexpected EOF") ||
+		strings.Contains(out, ": EOF") ||
+		strings.Contains(out, "429 Too Many Requests") ||
+		strings.Contains(out, "500 Internal Server Error") ||
+		strings.Contains(out, "502 Bad Gateway") ||
+		strings.Contains(out, "503 Service Unavailable") ||
+		strings.Contains(out, "504 Gateway Timeout") ||
+		strings.Contains(out, "wsarecv: an existing connection was forcibly closed")
 }
