@@ -7,10 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -924,82 +922,4 @@ func TestRunHookRedactsEffectiveEnv(t *testing.T) {
 	for _, name := range []string{"GLOBAL_TOKEN", "BUILD_PASSWORD", "LOCAL_PASSWORD"} {
 		require.Contains(t, logs.String(), "$"+name)
 	}
-}
-
-func TestProxiedGoBuildRetryRunsHooksOnce(t *testing.T) {
-	testlib.SkipIfWindows(t, "uses sh fake go binary")
-
-	dir := testlib.Mktmp(t)
-	proxied := filepath.Join(dir, "dist", "proxy", "app")
-	require.NoError(t, os.MkdirAll(proxied, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644))
-
-	preCount := filepath.Join(dir, "pre-count")
-	postCount := filepath.Join(dir, "post-count")
-	buildAttempts := filepath.Join(dir, "build-attempts")
-	fakeGo := filepath.Join(t.TempDir(), "fake-go")
-	script := fmt.Sprintf(`#!/bin/sh
-echo x >> %q
-count=$(wc -l < %q | tr -d ' ')
-if [ "$count" -eq 1 ]; then
-	echo '/home/runner/go/pkg/mod/github.com/containers/image/v5@v5.30.2/pkg/compression/compression.go:14:2: github.com/ulikunitz/xz@v0.5.11: read "https://proxy.golang.org/github.com/ulikunitz/xz/@v/v0.5.11.zip": stream error: stream ID 67; INTERNAL_ERROR; received from peer' >&2
-	exit 1
-fi
-out=""
-while [ $# -gt 0 ]; do
-	if [ "$1" = "-o" ]; then
-		out="$2"
-		shift 2
-		continue
-	fi
-	shift
-done
-printf '#!/bin/sh\n' > "$out"
-exit 0
-`, buildAttempts, buildAttempts)
-	require.NoError(t, os.WriteFile(fakeGo, []byte(script), 0o755))
-
-	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
-		Dist: filepath.Join(dir, "dist"),
-		Retry: config.Retry{
-			Attempts: 3,
-			Delay:    time.Millisecond,
-			MaxDelay: time.Millisecond,
-		},
-		GoMod: config.GoMod{
-			Proxy: true,
-		},
-		Builds: []config.Build{
-			{
-				ID:            "app",
-				Builder:       "go",
-				Binary:        "app",
-				Tool:          fakeGo,
-				Command:       "build",
-				Main:          "example.com/app",
-				Dir:           proxied,
-				UnproxiedMain: ".",
-				UnproxiedDir:  dir,
-				Targets:       []string{runtime.GOOS + "_" + runtime.GOARCH},
-				Hooks: config.BuildHookConfig{
-					Pre:  []config.Hook{{Cmd: fmt.Sprintf("sh -c 'echo x >> %s'", preCount)}},
-					Post: []config.Hook{{Cmd: fmt.Sprintf("sh -c 'echo x >> %s'", postCount)}},
-				},
-			},
-		},
-	})
-
-	require.NoError(t, Pipe{}.Run(ctx))
-
-	pre, err := os.ReadFile(preCount)
-	require.NoError(t, err)
-	require.Equal(t, "x\n", string(pre))
-
-	post, err := os.ReadFile(postCount)
-	require.NoError(t, err)
-	require.Equal(t, "x\n", string(post))
-
-	attempts, err := os.ReadFile(buildAttempts)
-	require.NoError(t, err)
-	require.Equal(t, "x\nx\n", string(attempts))
 }

@@ -151,7 +151,7 @@ func newDetailedErrProxy(err error, details string) error {
 	return ErrProxy{
 		err:       err,
 		details:   details,
-		retriable: strings.Contains(details, "404 Not Found"),
+		retriable: isRetriableProxyOutput(details),
 	}
 }
 
@@ -203,26 +203,12 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 	}
 
 	log.Debugf("tidying")
-	if err := retryx.Do(
-		ctx,
-		ctx.Config.Retry,
-		func() error {
-			cmd := exec.CommandContext(ctx, ctx.Config.GoMod.GoBinary, "get", ctx.ModulePath+"@"+ctx.Git.CurrentTag)
-			cmd.Dir = dir
-			cmd.Env = append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				rawOut := string(out)
-				redactEnv := slices.Concat(os.Environ(), cmd.Env)
-				return ErrProxy{
-					err:       redact.Error(err, redactEnv),
-					details:   redact.String(rawOut, redactEnv),
-					retriable: strings.Contains(rawOut, "404 Not Found"),
-				}
-			}
-			return nil
-		},
-		isProxyRetriable,
-	); err != nil {
+	if err := runGo(ctx, dir, "get", ctx.ModulePath+"@"+ctx.Git.CurrentTag); err != nil {
+		return err
+	}
+
+	log.Debugf("downloading modules")
+	if err := runGo(ctx, dir, "mod", "download", "all"); err != nil {
 		return err
 	}
 
@@ -231,6 +217,29 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 	build.Main = mainPackage
 	build.Dir = dir
 	return nil
+}
+
+func runGo(ctx *context.Context, dir string, args ...string) error {
+	return retryx.Do(
+		ctx,
+		ctx.Config.Retry,
+		func() error {
+			cmd := exec.CommandContext(ctx, ctx.Config.GoMod.GoBinary, args...)
+			cmd.Dir = dir
+			cmd.Env = append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				rawOut := string(out)
+				redactEnv := slices.Concat(os.Environ(), cmd.Env)
+				return ErrProxy{
+					err:       redact.Error(err, redactEnv),
+					details:   redact.String(rawOut, redactEnv),
+					retriable: isRetriableProxyOutput(rawOut),
+				}
+			}
+			return nil
+		},
+		isProxyRetriable,
+	)
 }
 
 func copyGoSum(src, dst string) error {
@@ -256,4 +265,26 @@ func copyGoSum(src, dst string) error {
 func isProxyRetriable(err error) bool {
 	var e ErrProxy
 	return errors.As(err, &e) && e.retriable
+}
+
+func isRetriableProxyOutput(out string) bool {
+	if strings.Contains(out, "404 Not Found") {
+		return true
+	}
+	if retryx.IsNetworkError(errors.New(out)) {
+		return true
+	}
+	if strings.Contains(out, "stream error:") && strings.Contains(out, "INTERNAL_ERROR") {
+		return true
+	}
+	return strings.Contains(out, "http2: server sent GOAWAY") ||
+		strings.Contains(out, "http2: client connection lost") ||
+		strings.Contains(out, "unexpected EOF") ||
+		strings.Contains(out, ": EOF") ||
+		strings.Contains(out, "429 Too Many Requests") ||
+		strings.Contains(out, "500 Internal Server Error") ||
+		strings.Contains(out, "502 Bad Gateway") ||
+		strings.Contains(out, "503 Service Unavailable") ||
+		strings.Contains(out, "504 Gateway Timeout") ||
+		strings.Contains(out, "wsarecv: an existing connection was forcibly closed")
 }

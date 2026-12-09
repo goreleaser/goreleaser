@@ -1,14 +1,20 @@
 package gomod
 
 import (
+	"archive/zip"
 	"bytes"
+	stdctx "context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +24,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/sumdb/dirhash"
 )
 
 func TestString(t *testing.T) {
@@ -493,6 +500,36 @@ func TestIsProxyRetriable(t *testing.T) {
 		require.True(t, isProxyRetriable(err))
 	})
 
+	t.Run("http2 stream internal error", func(t *testing.T) {
+		err := newDetailedErrProxy(errors.New("exit status 1"), `github.com/ulikunitz/xz@v0.5.11: read "https://proxy.golang.org/github.com/ulikunitz/xz/@v/v0.5.11.zip": stream error: stream ID 67; INTERNAL_ERROR; received from peer`)
+		require.True(t, isProxyRetriable(err))
+	})
+
+	t.Run("unexpected EOF", func(t *testing.T) {
+		err := newDetailedErrProxy(errors.New("exit status 1"), `example.com/dep@v1.0.0: read "https://proxy.golang.org/example.com/dep/@v/v1.0.0.zip": unexpected EOF`)
+		require.True(t, isProxyRetriable(err))
+	})
+
+	t.Run("503 service unavailable", func(t *testing.T) {
+		err := newDetailedErrProxy(errors.New("exit status 1"), `go: example.com/dep@v1.0.0: reading https://proxy.golang.org/example.com/dep/@v/v1.0.0.zip: 503 Service Unavailable`)
+		require.True(t, isProxyRetriable(err))
+	})
+
+	t.Run("tls handshake timeout", func(t *testing.T) {
+		err := newDetailedErrProxy(errors.New("exit status 1"), `go: example.com/dep@v1.0.0: Get "https://proxy.golang.org/example.com/dep/@v/v1.0.0.zip": net/http: TLS handshake timeout`)
+		require.True(t, isProxyRetriable(err))
+	})
+
+	t.Run("403 forbidden", func(t *testing.T) {
+		err := newDetailedErrProxy(errors.New("exit status 1"), `go: example.com/dep@v1.0.0: reading https://proxy.example.com/example.com/dep/@v/v1.0.0.zip: 403 Forbidden`)
+		require.False(t, isProxyRetriable(err))
+	})
+
+	t.Run("checksum mismatch", func(t *testing.T) {
+		err := newDetailedErrProxy(errors.New("exit status 1"), "verifying example.com/dep@v1.0.0: checksum mismatch\nSECURITY ERROR")
+		require.False(t, isProxyRetriable(err))
+	})
+
 	t.Run("other error", func(t *testing.T) {
 		err := newDetailedErrProxy(errors.New("exit status 1"), "go: some other error")
 		require.False(t, isProxyRetriable(err))
@@ -632,7 +669,7 @@ exit 0
 	require.NotContains(t, logs.String(), "404")
 }
 
-func TestGoModProxyDoesNotRetryNetworkPhraseWithout404(t *testing.T) {
+func TestGoModProxyDoesNotRetryPermanentError(t *testing.T) {
 	testlib.SkipIfWindows(t, "uses sh fake go binary")
 
 	dir := testlib.Mktmp(t)
@@ -641,7 +678,7 @@ func TestGoModProxyDoesNotRetryNetworkPhraseWithout404(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "go.bin")
 	script := fmt.Sprintf(`#!/bin/sh
 echo x >> %q
-echo "tls handshake timeout" >&2
+echo "403 Forbidden" >&2
 exit 1
 `, attemptsFile)
 	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
@@ -669,10 +706,131 @@ exit 1
 	fakeGoMod(t, ctx.ModulePath)
 
 	err := ProxyPipe{}.Run(ctx)
-	require.ErrorContains(t, err, "tls handshake timeout")
+	require.ErrorContains(t, err, "403 Forbidden")
 	attempts, readErr := os.ReadFile(attemptsFile)
 	require.NoError(t, readErr)
 	require.Equal(t, "x\n", string(attempts))
+}
+
+func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
+	appZip := makeModuleZip(t, "example.com/app@v1.0.0", map[string]string{
+		"go.mod":          "module example.com/app\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n",
+		"cmd/app/main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Msg) }\n",
+	})
+	depMod := "module example.com/dep\n\ngo 1.22\n"
+	depZip := makeModuleZip(t, "example.com/dep@v1.0.0", map[string]string{
+		"go.mod": depMod,
+		"dep.go": "package dep\n\nconst Msg = \"ok\"\n",
+	})
+	depZipFile := filepath.Join(t.TempDir(), "dep.zip")
+	require.NoError(t, os.WriteFile(depZipFile, depZip, 0o644))
+	depZipHash, err := dirhash.HashZip(depZipFile, dirhash.DefaultHash)
+	require.NoError(t, err)
+	depModHash, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(depMod)), nil
+	})
+	require.NoError(t, err)
+
+	var depZipHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/example.com/app/@v/v1.0.0.info":
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		case "/example.com/app/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte("module example.com/app\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"))
+		case "/example.com/app/@v/v1.0.0.zip":
+			_, _ = w.Write(appZip)
+		case "/example.com/dep/@v/v1.0.0.info":
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		case "/example.com/dep/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte(depMod))
+		case "/example.com/dep/@v/v1.0.0.zip":
+			if depZipHits.Add(1) == 1 {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(depZip)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(depZip[:min(16, len(depZip))])
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			_, _ = w.Write(depZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	dir := testlib.Mktmp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/app\n\ngo 1.22\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), fmt.Appendf(nil,
+		"example.com/dep v1.0.0 %s\nexample.com/dep v1.0.0/go.mod %s\n",
+		depZipHash, depModHash,
+	), 0o644))
+
+	modCache := filepath.Join(t.TempDir(), "gomodcache")
+	goCache := filepath.Join(t.TempDir(), "gocache")
+	t.Cleanup(func() {
+		//nolint:usetesting // t.Context() is already canceled when t.Cleanup runs.
+		cmd := exec.CommandContext(stdctx.Background(), "go", "clean", "-modcache")
+		cmd.Env = append(os.Environ(), "GOMODCACHE="+modCache)
+		_ = cmd.Run()
+	})
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: filepath.Join(dir, "dist"),
+		Retry: config.Retry{
+			Attempts: 3,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+		GoMod: config.GoMod{
+			Proxy:    true,
+			GoBinary: "go",
+		},
+		Builds: []config.Build{
+			{
+				ID:      "app",
+				Builder: "go",
+				Main:    "./cmd/app",
+				Goos:    []string{runtime.GOOS},
+				Goarch:  []string{runtime.GOARCH},
+			},
+		},
+	}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
+		"GOPROXY":    srv.URL,
+		"GOSUMDB":    "off",
+		"GOMODCACHE": modCache,
+		"GOCACHE":    goCache,
+	}), func(ctx *context.Context) {
+		ctx.ModulePath = "example.com/app"
+	})
+
+	require.NoError(t, ProxyPipe{}.Run(ctx))
+	require.Equal(t, int32(2), depZipHits.Load())
+
+	// Building offline proves all transitive dependencies were cached by ProxyPipe.
+	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "app.bin"), ctx.Config.Builds[0].Main)
+	buildCmd.Dir = ctx.Config.Builds[0].Dir
+	buildCmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOMODCACHE="+modCache, "GOCACHE="+goCache)
+	out, err := buildCmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func makeModuleZip(tb testing.TB, prefix string, files map[string]string) []byte {
+	tb.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(prefix + "/" + name)
+		require.NoError(tb, err)
+		_, err = w.Write([]byte(body))
+		require.NoError(tb, err)
+	}
+	require.NoError(tb, zw.Close())
+	return buf.Bytes()
 }
 
 func TestGoModProxyDoesNotRetryWhenMaskingIntroduces404(t *testing.T) {
