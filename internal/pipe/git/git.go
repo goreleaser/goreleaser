@@ -367,16 +367,16 @@ func previousTagSha(ctx *context.Context, current string, excluding []string) (s
 }
 
 // getURL returns the default remote's URL, or "" if the repository has no
-// remotes (e.g. a CI checkout that only fetched a commit).
+// remotes (e.g. a CI checkout that only fetched a commit) or none named origin.
 func getURL(ctx *context.Context) (string, error) {
 	remoteURL, err := git.Clean(git.Run(ctx, "ls-remote", "--get-url"))
 	if err == nil {
 		return remoteURL, nil
 	}
-	// Only the failing path pays for telling "no remotes" apart from other
+	// Only the failing path pays for telling "no origin" apart from other
 	// errors, without matching git's (translatable) error message.
-	if remotes, rerr := git.CleanAllLines(git.Run(ctx, "remote")); rerr == nil && len(remotes) == 0 {
-		log.Warn("git repository has no remotes, .GitURL will be empty")
+	if remotes, rerr := git.CleanAllLines(git.Run(ctx, "remote")); rerr == nil && !slices.Contains(remotes, "origin") {
+		log.Warn("git repository has no remote named origin, .GitURL will be empty")
 		return "", nil
 	}
 	return "", err

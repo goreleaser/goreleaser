@@ -187,6 +187,19 @@ func TestBranch(t *testing.T) {
 	}
 }
 
+func TestNoRemoteNamedOrigin(t *testing.T) {
+	testlib.Mktmp(t)
+	testlib.GitInit(t)
+	testlib.GitRemoteAddWithName(t, "fork", "https://github.com/foo/bar.git")
+	testlib.GitRemoteAddWithName(t, "upstream", "https://github.com/upstream/bar.git")
+	testlib.GitCommit(t, "commit1")
+	testlib.GitTag(t, "v0.0.1")
+
+	ctx := testctx.Wrap(t.Context())
+	require.NoError(t, Pipe{}.Run(ctx))
+	require.Empty(t, ctx.Git.URL)
+}
+
 func TestNoRemote(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
@@ -203,7 +216,7 @@ func TestNoRemote(t *testing.T) {
 	require.Empty(t, ctx.Git.URL)
 	require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
 	require.NotEmpty(t, ctx.Git.FullCommit)
-	require.Contains(t, logs.String(), "git repository has no remotes")
+	require.Contains(t, logs.String(), "git repository has no remote named origin")
 }
 
 func TestNewRepository(t *testing.T) {
