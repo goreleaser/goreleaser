@@ -445,6 +445,99 @@ func fakeSnapcraft(tb testing.TB) {
 	tb.Setenv("PATH", dir)
 }
 
+func TestRunPipeRiscv64Variants(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+
+	type bin struct{ goarch, amd64, riscv64 string }
+	for name, tt := range map[string]struct {
+		bins []bin
+		want []string
+	}{
+		"several riscv64 variants": {
+			bins: []bin{
+				{goarch: "riscv64", riscv64: "rva20u64"},
+				{goarch: "riscv64", riscv64: "rva22u64"},
+				{goarch: "riscv64", riscv64: "rva23u64"},
+			},
+			want: []string{
+				"proj_1.2.3_linux_riscv64rva20u64.snap",
+				"proj_1.2.3_linux_riscv64rva22u64.snap",
+				"proj_1.2.3_linux_riscv64rva23u64.snap",
+			},
+		},
+		"single riscv64 variant": {
+			bins: []bin{{goarch: "riscv64", riscv64: "rva22u64"}},
+			want: []string{"proj_1.2.3_linux_riscv64rva22u64.snap"},
+		},
+		"single riscv64 variant next to variant-aware amd64": {
+			bins: []bin{
+				{goarch: "amd64", amd64: "v1"},
+				{goarch: "amd64", amd64: "v3"},
+				{goarch: "riscv64", riscv64: "rva22u64"},
+			},
+			want: []string{
+				"proj_1.2.3_linux_amd64.snap",
+				"proj_1.2.3_linux_amd64v3.snap",
+				"proj_1.2.3_linux_riscv64rva22u64.snap",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeSnapcraft(t)
+			dist := filepath.Join(t.TempDir(), "dist")
+			require.NoError(t, os.Mkdir(dist, 0o755))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "proj",
+				Dist:        dist,
+				Snapcrafts: []config.Snapcraft{
+					{
+						Summary:     "test summary",
+						Description: "test description",
+						Publish:     true,
+					},
+				},
+			}, testctx.WithCurrentTag("v1.2.3"), testctx.WithVersion("1.2.3"))
+			require.NoError(t, Pipe{}.Default(ctx))
+
+			for _, b := range tt.bins {
+				binPath := filepath.Join(dist, "bin_"+b.goarch+b.amd64+b.riscv64, "proj")
+				require.NoError(t, os.MkdirAll(filepath.Dir(binPath), 0o755))
+				require.NoError(t, os.WriteFile(binPath, nil, 0o755))
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Name:      "proj",
+					Path:      binPath,
+					Goos:      "linux",
+					Goarch:    b.goarch,
+					Goamd64:   b.amd64,
+					Goriscv64: b.riscv64,
+					Type:      artifact.Binary,
+					Extra:     map[string]any{artifact.ExtraID: "proj"},
+				})
+			}
+
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			var got []string
+			for _, snap := range ctx.Artifacts.Filter(
+				artifact.ByType(artifact.PublishableSnapcraft),
+			).List() {
+				got = append(got, snap.Name)
+				require.Equal(t, filepath.Join(dist, snap.Name), snap.Path)
+
+				folder := strings.TrimSuffix(snap.Name, ".snap")
+				yamlFile, err := os.ReadFile(filepath.Join(dist, folder, "prime", "meta", "snap.yaml"))
+				require.NoError(t, err)
+				var metadata Metadata
+				require.NoError(t, yaml.Unmarshal(yamlFile, &metadata))
+				if snap.Goarch == "riscv64" {
+					require.Equal(t, []string{"riscv64"}, metadata.Architectures)
+				}
+			}
+			require.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
 func TestNoSnapcraftInPath(t *testing.T) {
 	t.Setenv("PATH", "")
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
@@ -855,8 +948,12 @@ func Test_isValidArch(t *testing.T) {
 		{"arm64", true},
 		{"armhf", true},
 		{"i386", true},
+		{"riscv64", true},
+		// variants are normalized by linuxArch, never by isValidArch.
+		{"riscv64rva20u64", false},
 		{"mips", false},
 		{"armel", false},
+		{"powerpc", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.arch, func(t *testing.T) {
@@ -1024,8 +1121,8 @@ func TestLinuxArch(t *testing.T) {
 		// real platform keys with variant suffixes
 		// (from GroupByPlatform: goos + goarch + one variant field)
 		//
-		// linuxArch only strips: hardfloat, softfloat, v1-v4.
-		// Other suffixes (sse2, power8, rva*, v8.0) pass through.
+		// linuxArch only strips: hardfloat, softfloat, v1-v4, and any
+		// riscv64 variant. Other suffixes (sse2, power8, v8.0) pass through.
 		"linuxamd64v1":         "amd64",
 		"linuxamd64v2":         "amd64",
 		"linuxamd64v3":         "amd64",
@@ -1038,8 +1135,9 @@ func TestLinuxArch(t *testing.T) {
 		"linuxarm64v9.0":       "arm64v9.0",
 		"linuxppc64power8":     "ppc64power8", // power8 not stripped
 		"linuxppc64power9":     "ppc64power9",
-		"linuxriscv64rva20u64": "riscv64rva20u64", // rva* not stripped
-		"linuxriscv64rva22u64": "riscv64rva22u64",
+		"linuxriscv64rva20u64": "riscv64", // riscv64 variants stripped
+		"linuxriscv64rva22u64": "riscv64",
+		"linuxriscv64rva23u64": "riscv64",
 
 		// edge cases
 		"linux": "", // prefix only, no arch
