@@ -366,20 +366,40 @@ func previousTagSha(ctx *context.Context, current string, excluding []string) (s
 	return git.Clean(git.Run(ctx, "rev-list", "-n1", tag))
 }
 
-// getURL returns the default remote's URL, or "" if the repository has no
-// remotes (e.g. a CI checkout that only fetched a commit) or none named origin.
+// getURL returns the default remote's URL, or "" if Git has no default remote
+// (e.g. a CI checkout that only fetched a commit, or remotes without origin).
 func getURL(ctx *context.Context) (string, error) {
 	remoteURL, err := git.Clean(git.Run(ctx, "ls-remote", "--get-url"))
 	if err == nil {
 		return remoteURL, nil
 	}
-	// Only the failing path pays for telling "no origin" apart from other
-	// errors, without matching git's (translatable) error message.
-	if remotes, rerr := git.CleanAllLines(git.Run(ctx, "remote")); rerr == nil && !slices.Contains(remotes, "origin") {
-		log.Warn("git repository has no remote named origin, .GitURL will be empty")
+	// Only the failing path pays for telling "no default remote" apart from
+	// other errors, without matching git's (translatable) error message.
+	if !hasDefaultRemote(ctx) {
+		log.Warn("git has no default remote, .GitURL will be empty")
 		return "", nil
 	}
 	return "", err
+}
+
+// hasDefaultRemote reports whether `git ls-remote --get-url` has a remote to
+// pick: the current branch's branch.<name>.remote, else the only remote, else
+// origin. It returns true when unsure, so real errors still reach the caller.
+func hasDefaultRemote(ctx *context.Context) bool {
+	// Not --short: it prints heads/<name> when a tag has the same name.
+	if ref, err := git.Run(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+		if branch, ok := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/"); ok {
+			if _, err := git.Run(ctx, "config", "--get", "branch."+branch+".remote"); err == nil {
+				return true
+			}
+		}
+	}
+	out, err := git.Run(ctx, "remote")
+	if err != nil {
+		return true
+	}
+	remotes := strings.Fields(out)
+	return len(remotes) == 1 || slices.Contains(remotes, "origin")
 }
 
 func getFromEnv(s string) func() ([]string, error) {

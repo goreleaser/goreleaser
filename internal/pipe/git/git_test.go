@@ -191,6 +191,7 @@ func TestNoRemoteNamedOrigin(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitRemoteAddWithName(t, "fork", "https://github.com/foo/bar.git")
+	testlib.GitRemoteAddWithName(t, "origi'n", "https://github.com/foo/baz.git")
 	testlib.GitRemoteAddWithName(t, "upstream", "https://github.com/upstream/bar.git")
 	testlib.GitCommit(t, "commit1")
 	testlib.GitTag(t, "v0.0.1")
@@ -198,6 +199,42 @@ func TestNoRemoteNamedOrigin(t *testing.T) {
 	ctx := testctx.Wrap(t.Context())
 	require.NoError(t, Pipe{}.Run(ctx))
 	require.Empty(t, ctx.Git.URL)
+}
+
+func TestSelectedRemoteError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		remotes []string
+		setup   [][]string
+	}{
+		"branch remote": {
+			remotes: []string{"fork", "upstream"},
+			setup:   [][]string{{"config", "branch.main.remote", "fork"}},
+		},
+		"branch remote with tag named like the branch": {
+			remotes: []string{"fork", "upstream"},
+			setup:   [][]string{{"config", "branch.main.remote", "fork"}, {"tag", "main"}},
+		},
+		"only remote": {
+			remotes: []string{"fork"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testlib.Mktmp(t)
+			testlib.GitInit(t)
+			for _, remote := range tc.remotes {
+				testlib.GitRemoteAddWithName(t, remote, "https://github.com/foo/"+remote+".git")
+			}
+			testlib.GitCommit(t, "commit1")
+			testlib.GitTag(t, "v0.0.1")
+
+			ctx := testctx.Wrap(t.Context())
+			for _, args := range append(tc.setup, []string{"config", "transfer.credentialsInUrl", "bogus"}) {
+				_, err := git.Run(ctx, args...)
+				require.NoError(t, err)
+			}
+			require.ErrorContains(t, Pipe{}.Run(ctx), "couldn't get remote URL")
+		})
+	}
 }
 
 func TestNoRemote(t *testing.T) {
@@ -216,7 +253,7 @@ func TestNoRemote(t *testing.T) {
 	require.Empty(t, ctx.Git.URL)
 	require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
 	require.NotEmpty(t, ctx.Git.FullCommit)
-	require.Contains(t, logs.String(), "git repository has no remote named origin")
+	require.Contains(t, logs.String(), "git has no default remote")
 }
 
 func TestNewRepository(t *testing.T) {
