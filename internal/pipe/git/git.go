@@ -366,30 +366,16 @@ func previousTagSha(ctx *context.Context, current string, excluding []string) (s
 	return git.Clean(git.Run(ctx, "rev-list", "-n1", tag))
 }
 
-// noDefaultRemote is the last stderr line of `git ls-remote --get-url` when Git
-// has no default remote. The message is not translated, but the "fatal: "
-// prefix is, hence the C locale below; exit-time tracing would print after it.
-const noDefaultRemote = "fatal: No remote configured to list refs from."
-
 // getURL returns the default remote's URL, or "" if Git has no default remote
-// (e.g. a CI checkout that only fetched a commit, or remotes without origin).
+// (e.g. a CI checkout that only fetched a commit, or several remotes, none
+// named origin).
 func getURL(ctx *context.Context) (string, error) {
-	// Git's own verdict decides: its remote selection is too subtle to mirror.
-	env := append(
-		os.Environ(),
-		"LC_ALL=C", "LANGUAGE=C",
-		"GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0", "GIT_TRACE_PERFORMANCE=0",
-	)
-	remoteURL, err := git.Clean(git.RunWithEnv(ctx, env, "ls-remote", "--get-url"))
-	if err == nil {
-		return remoteURL, nil
-	}
-	lines := strings.Split(err.Error(), "\n")
-	if lines[len(lines)-1] == noDefaultRemote {
+	remoteURL, err := git.RemoteURL(ctx)
+	if errors.Is(err, git.ErrNoDefaultRemote) {
 		log.Warn("git has no default remote, .GitURL will be empty")
 		return "", nil
 	}
-	return "", err
+	return remoteURL, err
 }
 
 func getFromEnv(s string) func() ([]string, error) {

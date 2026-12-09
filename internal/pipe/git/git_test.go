@@ -188,9 +188,6 @@ func TestBranch(t *testing.T) {
 }
 
 func TestNoRemoteNamedOrigin(t *testing.T) {
-	// Git translates the "fatal: " prefix where translations are installed.
-	t.Setenv("LC_ALL", "de_DE.UTF-8")
-	t.Setenv("LANGUAGE", "de")
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitRemoteAddWithName(t, "fork", "https://github.com/foo/bar.git")
@@ -198,6 +195,9 @@ func TestNoRemoteNamedOrigin(t *testing.T) {
 	testlib.GitRemoteAddWithName(t, "upstream", "https://github.com/upstream/bar.git")
 	testlib.GitCommit(t, "commit1")
 	testlib.GitTag(t, "v0.0.1")
+	// Git translates the "fatal: " prefix where translations are installed.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
 
 	ctx := testctx.Wrap(t.Context())
 	require.NoError(t, Pipe{}.Run(ctx))
@@ -274,7 +274,8 @@ func TestNoRemote(t *testing.T) {
 		"empty branch remote": {{"config", "branch.main.remote", ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Exit-time tracing must not hide Git's last error line.
+			// Tracing must not hide Git's last error line.
+			t.Setenv("GIT_TRACE", "1")
 			t.Setenv("GIT_TRACE2", "1")
 			t.Setenv("GIT_TRACE_PERFORMANCE", "1")
 			testlib.Mktmp(t)
@@ -292,11 +293,16 @@ func TestNoRemote(t *testing.T) {
 				_, err := git.Run(ctx, args...)
 				require.NoError(t, err)
 			}
+			// Redaction must not hide the diagnostic: Git's message contains "remote".
+			t.Setenv("REVIEW_TOKEN", "remote")
 			require.NoError(t, Pipe{}.Run(ctx))
 			require.Empty(t, ctx.Git.URL)
 			require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
 			require.NotEmpty(t, ctx.Git.FullCommit)
-			require.Contains(t, logs.String(), "git has no default remote")
+			if setup == nil {
+				// Git < 2.46 resolves an empty branch remote to an empty URL instead.
+				require.Contains(t, logs.String(), "git has no default remote")
+			}
 		})
 	}
 }
