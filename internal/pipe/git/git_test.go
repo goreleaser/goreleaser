@@ -188,6 +188,9 @@ func TestBranch(t *testing.T) {
 }
 
 func TestNoRemoteNamedOrigin(t *testing.T) {
+	// Git translates the "fatal: " prefix where translations are installed.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitRemoteAddWithName(t, "fork", "https://github.com/foo/bar.git")
@@ -229,6 +232,13 @@ func TestSelectedRemoteError(t *testing.T) {
 			remotes: []string{"fork", "upstream"},
 			raw:     "[branch \"main\"]\n\tremote\n\tremote = \n",
 		},
+		"empty branch remote rewritten by insteadOf": {
+			remotes: []string{"fork"},
+			setup: [][]string{
+				{"config", "branch.main.remote", ""},
+				{"config", "url.https://example.invalid/rewritten.insteadOf", ""},
+			},
+		},
 		"empty branch remote with a config error": {
 			remotes: []string{"fork"},
 			raw:     "[branch \"main\"]\n\tremote = \n[remote \"fork\"]\n\tpushurl\n",
@@ -264,6 +274,9 @@ func TestNoRemote(t *testing.T) {
 		"empty branch remote": {{"config", "branch.main.remote", ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Exit-time tracing must not hide Git's last error line.
+			t.Setenv("GIT_TRACE2", "1")
+			t.Setenv("GIT_TRACE_PERFORMANCE", "1")
 			testlib.Mktmp(t)
 			testlib.GitInit(t)
 			testlib.GitCommit(t, "commit1")

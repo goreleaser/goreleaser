@@ -366,44 +366,30 @@ func previousTagSha(ctx *context.Context, current string, excluding []string) (s
 	return git.Clean(git.Run(ctx, "rev-list", "-n1", tag))
 }
 
+// noDefaultRemote is the last stderr line of `git ls-remote --get-url` when Git
+// has no default remote. The message is not translated, but the "fatal: "
+// prefix is, hence the C locale below; exit-time tracing would print after it.
+const noDefaultRemote = "fatal: No remote configured to list refs from."
+
 // getURL returns the default remote's URL, or "" if Git has no default remote
 // (e.g. a CI checkout that only fetched a commit, or remotes without origin).
 func getURL(ctx *context.Context) (string, error) {
-	remoteURL, err := git.Clean(git.Run(ctx, "ls-remote", "--get-url"))
+	// Git's own verdict decides: its remote selection is too subtle to mirror.
+	env := append(
+		os.Environ(),
+		"LC_ALL=C", "LANGUAGE=C",
+		"GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0", "GIT_TRACE_PERFORMANCE=0",
+	)
+	remoteURL, err := git.Clean(git.RunWithEnv(ctx, env, "ls-remote", "--get-url"))
 	if err == nil {
 		return remoteURL, nil
 	}
-	// Only the failing path pays for telling "no default remote" apart from
-	// other errors, without matching git's (translatable) error message.
-	if !hasDefaultRemote(ctx) {
+	lines := strings.Split(err.Error(), "\n")
+	if lines[len(lines)-1] == noDefaultRemote {
 		log.Warn("git has no default remote, .GitURL will be empty")
 		return "", nil
 	}
 	return "", err
-}
-
-// hasDefaultRemote reports whether `git ls-remote --get-url` has a remote to
-// pick, as remote.c does: the current branch's branch.<name>.remote (an empty
-// value selects none), else the only remote, else origin. It returns true when
-// unsure, so real errors still reach the caller.
-func hasDefaultRemote(ctx *context.Context) bool {
-	// Run first: it fails on the same config errors ls-remote does, so the
-	// branch remote below can be trusted.
-	out, err := git.Run(ctx, "remote")
-	if err != nil {
-		return true
-	}
-	// Not --short: it prints heads/<name> when a tag has the same name.
-	if ref, err := git.Run(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
-		if branch, ok := strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/"); ok {
-			if name, err := git.Run(ctx, "config", "--get", "branch."+branch+".remote"); err == nil {
-				return name != "\n"
-			}
-		}
-	}
-	// One name per line: names may hold any other whitespace.
-	remotes := strings.FieldsFunc(out, func(r rune) bool { return r == '\n' })
-	return len(remotes) == 1 || slices.Contains(remotes, "origin")
 }
 
 func getFromEnv(s string) func() ([]string, error) {
