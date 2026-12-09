@@ -13,6 +13,7 @@ import (
 
 	"dario.cat/mergo"
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
 	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
 	"github.com/goreleaser/goreleaser/v2/internal/logext"
@@ -232,6 +233,14 @@ func prefetchDeps(ctx *context.Context, build *config.Build, dir, mainPackage st
 		}
 		targets = defaulted.Targets
 	}
+	if ctx.Partial {
+		partialTarget := golang.Default.FixTarget(ctx.PartialTarget)
+		if slices.Contains(targets, partialTarget) {
+			targets = []string{partialTarget}
+		} else {
+			targets = nil
+		}
+	}
 
 	for _, target := range targets {
 		parsed, err := golang.Default.Parse(target)
@@ -245,13 +254,15 @@ func prefetchDeps(ctx *context.Context, build *config.Build, dir, mainPackage st
 			return newErrProxy(err)
 		}
 
-		opts, err := base.OptionsForTarget(ctx, *build, t, "")
+		ext := targetExt(target, details)
+		opts, err := base.OptionsForTarget(ctx, *build, t, ext)
 		if err != nil {
 			return newErrProxy(err)
 		}
+		a := targetArtifact(t, *build, details, opts.Name, opts.Path, opts.Ext)
 
 		env := slices.Clone(ctx.Env.Strings())
-		tpl := tmpl.New(ctx).WithBuildOptions(*opts).WithEnvS(env)
+		tpl := tmpl.New(ctx).WithBuildOptions(*opts).WithEnvS(env).WithArtifact(a)
 		tenv, err := base.TemplateEnv(details.Env, tpl)
 		if err != nil {
 			return newErrProxy(err)
@@ -332,6 +343,68 @@ func overrideBuildTarget(o config.BuildDetailsOverride) string {
 		target += "_" + extra
 	}
 	return target
+}
+
+func targetExt(target string, details config.BuildDetails) string {
+	isWin := strings.Contains(target, "windows")
+	switch details.Buildmode {
+	case "c-shared":
+		if strings.Contains(target, "darwin") {
+			return ".dylib"
+		}
+		if isWin {
+			return ".dll"
+		}
+		if strings.Contains(target, "wasm") {
+			return ".wasm"
+		}
+		return ".so"
+	case "c-archive":
+		if isWin {
+			return ".lib"
+		}
+		return ".a"
+	}
+	if strings.Contains(target, "wasm") {
+		return ".wasm"
+	}
+	if isWin {
+		return ".exe"
+	}
+	return ""
+}
+
+func targetArtifact(t golang.Target, build config.Build, details config.BuildDetails, name, artPath, ext string) *artifact.Artifact {
+	typ := artifact.Binary
+	switch details.Buildmode {
+	case "c-archive":
+		typ = artifact.CArchive
+	case "c-shared":
+		if !strings.Contains(t.Target, "wasm") {
+			typ = artifact.CShared
+		}
+	}
+	return &artifact.Artifact{
+		Type:      typ,
+		Path:      artPath,
+		Name:      name,
+		Goos:      t.Goos,
+		Goarch:    t.Goarch,
+		Goamd64:   t.Goamd64,
+		Go386:     t.Go386,
+		Goarm:     t.Goarm,
+		Goarm64:   t.Goarm64,
+		Gomips:    t.Gomips,
+		Goppc64:   t.Goppc64,
+		Goriscv64: t.Goriscv64,
+		Target:    t.Target,
+		Extra: map[string]any{
+			artifact.ExtraBinary:  strings.TrimSuffix(filepath.Base(name), ext),
+			artifact.ExtraExt:     ext,
+			artifact.ExtraID:      build.ID,
+			artifact.ExtraBuilder: "go",
+		},
+	}
 }
 
 func targetEnv(t golang.Target) []string {

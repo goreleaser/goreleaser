@@ -19,8 +19,7 @@ import (
 	"time"
 
 	"github.com/caarlos0/log"
-	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
-	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/build"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -731,17 +730,19 @@ exit 1
 }
 
 func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
-	targetOS := "linux"
-	if runtime.GOOS == "linux" {
-		targetOS = "windows"
+	targetOS := "windows"
+	excludedOS := "linux"
+	if runtime.GOOS == "windows" {
+		targetOS = "linux"
+		excludedOS = "windows"
 	}
 
-	appMod := "module example.com/app\n\ngo 1.22\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/taggeddep v1.0.0\n\texample.com/hostonly v1.0.0\n\texample.com/unused v1.0.0\n)\n"
+	appMod := "module example.com/app\n\ngo 1.22\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/taggeddep v1.0.0\n\texample.com/excludedos v1.0.0\n\texample.com/unused v1.0.0\n)\n"
 	appZip := makeModuleZip(t, "example.com/app@v1.0.0", map[string]string{
 		"go.mod":            appMod,
 		"cmd/app/main.go":   "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Msg, extraMsg()) }\n",
 		"cmd/app/tagged.go": "//go:build release\n\npackage main\n\nimport \"example.com/taggeddep\"\n\nfunc extraMsg() string { return taggeddep.Msg }\n",
-		"cmd/app/host.go":   fmt.Sprintf("//go:build %s\n\npackage main\n\nimport _ \"example.com/hostonly\"\n", runtime.GOOS),
+		"cmd/app/excl.go":   fmt.Sprintf("//go:build %s\n\npackage main\n\nimport _ \"example.com/excludedos\"\n", excludedOS),
 		"cmd/other/main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/unused\"\n)\n\nfunc main() { fmt.Println(unused.Msg) }\n",
 	})
 	depMod := "module example.com/dep\n\ngo 1.22\n"
@@ -754,7 +755,7 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 		"go.mod":       taggedMod,
 		"taggeddep.go": "package taggeddep\n\nconst Msg = \"release\"\n",
 	})
-	hostOnlyMod := "module example.com/hostonly\n\ngo 1.22\n"
+	excludedMod := "module example.com/excludedos\n\ngo 1.22\n"
 	unusedMod := "module example.com/unused\n\ngo 1.22\n"
 
 	hashZip := func(data []byte) string {
@@ -789,7 +790,7 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 		_, _ = w.Write(data)
 	}
 
-	var depZipHits, taggedZipHits, hostOnlyZipHits, unusedZipHits atomic.Int32
+	var depZipHits, taggedZipHits, excludedZipHits, unusedZipHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/example.com/app/@v/v1.0.0.info":
@@ -810,12 +811,12 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 			_, _ = w.Write([]byte(taggedMod))
 		case "/example.com/taggeddep/@v/v1.0.0.zip":
 			truncateOnce(&taggedZipHits, w, taggedZip)
-		case "/example.com/hostonly/@v/v1.0.0.info":
+		case "/example.com/excludedos/@v/v1.0.0.info":
 			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
-		case "/example.com/hostonly/@v/v1.0.0.mod":
-			_, _ = w.Write([]byte(hostOnlyMod))
-		case "/example.com/hostonly/@v/v1.0.0.zip":
-			hostOnlyZipHits.Add(1)
+		case "/example.com/excludedos/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte(excludedMod))
+		case "/example.com/excludedos/@v/v1.0.0.zip":
+			excludedZipHits.Add(1)
 			http.NotFound(w, r)
 		case "/example.com/unused/@v/v1.0.0.info":
 			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
@@ -837,16 +838,19 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), fmt.Appendf(nil,
 		"example.com/dep v1.0.0 %s\nexample.com/dep v1.0.0/go.mod %s\n"+
 			"example.com/taggeddep v1.0.0 %s\nexample.com/taggeddep v1.0.0/go.mod %s\n"+
-			"example.com/hostonly v1.0.0/go.mod %s\nexample.com/unused v1.0.0/go.mod %s\n",
+			"example.com/excludedos v1.0.0/go.mod %s\nexample.com/unused v1.0.0/go.mod %s\n",
 		hashZip(depZip), hashMod(depMod),
 		hashZip(taggedZip), hashMod(taggedMod),
-		hashMod(hostOnlyMod), hashMod(unusedMod),
+		hashMod(excludedMod), hashMod(unusedMod),
 	), 0o644))
 
 	proxyModCache := filepath.Join(t.TempDir(), "proxy-gomodcache")
 	buildCacheRoot := filepath.Join(t.TempDir(), "build-gomodcache")
-	targetName := targetOS + "_amd64_v1"
-	buildModCache := filepath.Join(buildCacheRoot, targetName)
+	expectedExt := ""
+	if targetOS == "windows" {
+		expectedExt = ".exe"
+	}
+	buildModCache := filepath.Join(buildCacheRoot, "app"+expectedExt+expectedExt)
 	goCache := filepath.Join(t.TempDir(), "gocache")
 	for _, mc := range []string{proxyModCache, buildModCache} {
 		t.Cleanup(func() {
@@ -856,18 +860,6 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 			_ = cmd.Run()
 		})
 	}
-
-	buildCfg, err := golang.Default.WithDefaults(config.Build{
-		ID:      "app",
-		Builder: "go",
-		Binary:  "app",
-		Main:    "./cmd/app",
-		Goos:    []string{targetOS},
-		Goarch:  []string{"amd64"},
-		Tags:    []string{"release"},
-		Env:     []string{"CGO_ENABLED=0", "GOMODCACHE=" + filepath.Join(buildCacheRoot, "{{ .Target }}")},
-	})
-	require.NoError(t, err)
 
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Dist: filepath.Join(dir, "dist"),
@@ -881,30 +873,42 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 			GoBinary: "go",
 			Env:      []string{"GOMODCACHE=" + proxyModCache},
 		},
-		Builds: []config.Build{buildCfg},
+		Builds: []config.Build{
+			{
+				ID:      "app",
+				Builder: "go",
+				Binary:  "app",
+				Main:    "./cmd/app",
+				Goos:    []string{targetOS, excludedOS},
+				Goarch:  []string{"amd64"},
+				Tags:    []string{"release"},
+				Env:     []string{"CGO_ENABLED=0", "GOMODCACHE=" + filepath.Join(buildCacheRoot, "{{ .ArtifactName }}{{ .Ext }}")},
+			},
+		},
 	}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
 		"GOPROXY": srv.URL,
 		"GOSUMDB": "off",
 		"GOCACHE": goCache,
 	}), func(ctx *context.Context) {
 		ctx.ModulePath = "example.com/app"
+		ctx.Partial = true
+		ctx.PartialTarget = targetOS + "_amd64"
 	})
 
+	require.NoError(t, build.Pipe{}.Default(ctx))
 	require.NoError(t, ProxyPipe{}.Run(ctx))
 	require.Equal(t, int32(2), depZipHits.Load())
 	require.Equal(t, int32(2), taggedZipHits.Load())
-	require.Equal(t, int32(0), hostOnlyZipHits.Load())
+	require.Equal(t, int32(0), excludedZipHits.Load())
 	require.Equal(t, int32(0), unusedZipHits.Load())
 
-	// Running the real Go builder offline proves ProxyPipe warmed the target's
-	// templated GOMODCACHE (not gomod.env's) including release-tagged deps.
+	// Running the real build pipe offline proves ProxyPipe warmed the selected
+	// target's artifact/ext-templated GOMODCACHE (not gomod.env's) including
+	// release-tagged deps while skipping excluded partial-build targets.
 	ctx.Env["GOPROXY"] = "off"
-	parsedTarget, err := golang.Default.Parse(targetName)
-	require.NoError(t, err)
-	opts, err := base.OptionsForTarget(ctx, ctx.Config.Builds[0], parsedTarget, "")
-	require.NoError(t, err)
-	require.NoError(t, golang.Default.Build(ctx, ctx.Config.Builds[0], *opts))
-	require.FileExists(t, opts.Path)
+	require.NoError(t, build.Pipe{}.Run(ctx))
+	require.Len(t, ctx.Artifacts.List(), 1)
+	require.FileExists(t, ctx.Artifacts.List()[0].Path)
 }
 
 func makeModuleZip(tb testing.TB, prefix string, files map[string]string) []byte {
