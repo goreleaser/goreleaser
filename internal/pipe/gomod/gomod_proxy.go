@@ -11,7 +11,10 @@ import (
 	"slices"
 	"strings"
 
+	"dario.cat/mergo"
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
 	"github.com/goreleaser/goreleaser/v2/internal/logext"
 	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
@@ -204,7 +207,7 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 
 	log.Debugf("tidying")
 	proxyEnv := append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
-	if err := runGo(ctx, dir, proxyEnv, false, "get", ctx.ModulePath+"@"+ctx.Git.CurrentTag); err != nil {
+	if err := runGo(ctx, ctx.Config.GoMod.GoBinary, dir, proxyEnv, false, "get", ctx.ModulePath+"@"+ctx.Git.CurrentTag); err != nil {
 		return err
 	}
 
@@ -221,48 +224,141 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 }
 
 func prefetchDeps(ctx *context.Context, build *config.Build, dir, mainPackage string) error {
-	baseEnv := slices.Concat(ctx.Env.Strings(), ctx.Config.GoMod.Env, renderEnv(ctx, build.Env))
-	envs := [][]string{baseEnv}
-	for _, override := range build.BuildDetailsOverrides {
-		if len(override.Env) == 0 {
-			continue
+	targets := build.Targets
+	if len(targets) == 0 {
+		defaulted, err := golang.Default.WithDefaults(*build)
+		if err != nil {
+			return newErrProxy(err)
 		}
-		overrideEnv := slices.Concat(baseEnv, renderEnv(ctx, override.Env))
-		if override.Goos != "" {
-			overrideEnv = append(overrideEnv, "GOOS="+override.Goos)
-		}
-		if override.Goarch != "" {
-			overrideEnv = append(overrideEnv, "GOARCH="+override.Goarch)
-		}
-		envs = append(envs, overrideEnv)
+		targets = defaulted.Targets
 	}
 
-	args := []string{"list", "-e", "-f", "{{with .Error}}{{.Err}}{{end}}", "-deps", mainPackage}
-	for _, env := range envs {
-		if err := runGo(ctx, dir, env, true, args...); err != nil {
+	for _, target := range targets {
+		parsed, err := golang.Default.Parse(target)
+		if err != nil {
+			return newErrProxy(err)
+		}
+		t := parsed.(golang.Target)
+
+		details, err := buildDetailsForTarget(ctx, *build, t)
+		if err != nil {
+			return newErrProxy(err)
+		}
+
+		opts, err := base.OptionsForTarget(ctx, *build, t, "")
+		if err != nil {
+			return newErrProxy(err)
+		}
+
+		env := slices.Clone(ctx.Env.Strings())
+		tpl := tmpl.New(ctx).WithBuildOptions(*opts).WithEnvS(env)
+		tenv, err := base.TemplateEnv(details.Env, tpl)
+		if err != nil {
+			return newErrProxy(err)
+		}
+		env = append(env, tenv...)
+		env = append(env, targetEnv(t)...)
+		tpl = tpl.WithEnvS(env)
+
+		args := []string{"list", "-e", "-f", "{{with .Error}}{{.Err}}{{end}}", "-deps"}
+		flags, err := tpl.Slice(details.Flags, tmpl.NonEmpty())
+		if err != nil {
+			return newErrProxy(err)
+		}
+		for i := 0; i < len(flags); i++ {
+			switch {
+			case strings.HasPrefix(flags[i], "-tags="), strings.HasPrefix(flags[i], "--tags="):
+				args = append(args, flags[i])
+			case (flags[i] == "-tags" || flags[i] == "--tags") && i+1 < len(flags):
+				args = append(args, flags[i], flags[i+1])
+				i++
+			}
+		}
+		if len(details.Tags) > 0 {
+			tags, err := tpl.Slice(details.Tags, tmpl.NonEmpty())
+			if err != nil {
+				return newErrProxy(err)
+			}
+			if len(tags) > 0 {
+				args = append(args, "-tags="+strings.Join(tags, ","))
+			}
+		}
+		args = append(args, mainPackage)
+
+		goBinary := ctx.Config.GoMod.GoBinary
+		if build.Tool != "" {
+			goBinary, err = tmpl.New(ctx).WithBuildOptions(*opts).Apply(build.Tool)
+			if err != nil {
+				return newErrProxy(err)
+			}
+		}
+
+		if err := runGo(ctx, goBinary, dir, env, true, args...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func renderEnv(ctx *context.Context, env []string) []string {
-	t := tmpl.New(ctx)
-	out := make([]string, 0, len(env))
-	for _, e := range env {
-		if rendered, err := t.Apply(e); err == nil {
-			out = append(out, rendered)
+func buildDetailsForTarget(ctx *context.Context, build config.Build, target golang.Target) (config.BuildDetails, error) {
+	for _, o := range build.BuildDetailsOverrides {
+		overrideTarget, err := tmpl.New(ctx).Apply(overrideBuildTarget(o))
+		if err != nil {
+			return build.BuildDetails, err
 		}
+		if target.Target != golang.Default.FixTarget(overrideTarget) {
+			continue
+		}
+		dets := config.BuildDetails{
+			Buildmode: build.Buildmode,
+			Ldflags:   build.Ldflags,
+			Tags:      build.Tags,
+			Flags:     build.Flags,
+			Asmflags:  build.Asmflags,
+			Gcflags:   build.Gcflags,
+		}
+		if err := mergo.Merge(&dets, o.BuildDetails, mergo.WithOverride); err != nil {
+			return build.BuildDetails, err
+		}
+		dets.Env = slices.Concat(build.Env, o.Env)
+		return dets, nil
 	}
-	return out
+	return build.BuildDetails, nil
 }
 
-func runGo(ctx *context.Context, dir string, env []string, retryOnOutput bool, args ...string) error {
+func overrideBuildTarget(o config.BuildDetailsOverride) string {
+	target := o.Goos + "_" + o.Goarch
+	if extra := o.Goamd64 + o.Go386 + o.Goarm + o.Goarm64 + o.Gomips + o.Goppc64 + o.Goriscv64; extra != "" {
+		target += "_" + extra
+	}
+	return target
+}
+
+func targetEnv(t golang.Target) []string {
+	goarm := t.Goarm
+	if t.Abi != "" {
+		goarm += "," + t.Abi
+	}
+	return []string{
+		"GOOS=" + t.Goos,
+		"GOARCH=" + t.Goarch,
+		"GOAMD64=" + t.Goamd64,
+		"GO386=" + t.Go386,
+		"GOARM=" + goarm,
+		"GOARM64=" + t.Goarm64,
+		"GOMIPS=" + t.Gomips,
+		"GOMIPS64=" + t.Gomips,
+		"GOPPC64=" + t.Goppc64,
+		"GORISCV64=" + t.Goriscv64,
+	}
+}
+
+func runGo(ctx *context.Context, goBinary, dir string, env []string, retryOnOutput bool, args ...string) error {
 	return retryx.Do(
 		ctx,
 		ctx.Config.Retry,
 		func() error {
-			cmd := exec.CommandContext(ctx, ctx.Config.GoMod.GoBinary, args...)
+			cmd := exec.CommandContext(ctx, goBinary, args...)
 			cmd.Dir = dir
 			cmd.Env = env
 			out, err := cmd.CombinedOutput()

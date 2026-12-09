@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/golang"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -586,26 +588,42 @@ func fakeGoBinaryExpectingEnv(tb testing.TB) string {
 	bin := filepath.Join(tb.TempDir(), "go.bin")
 	content := []byte(strings.Join([]string{
 		"#!/bin/sh",
-		`[ "$GOPROXY" = "https://gomod.example" ] || { echo "GOPROXY=$GOPROXY"; exit 1; }`,
 		`[ "$VERIFY_ROOT" = "from-root" ] || { echo "VERIFY_ROOT=$VERIFY_ROOT"; exit 1; }`,
-		`[ "$VERIFY_OVERRIDE" = "gomod" ] || { echo "VERIFY_OVERRIDE=$VERIFY_OVERRIDE"; exit 1; }`,
+		`if [ "$1" = "get" ]; then`,
+		`  [ "$GOPROXY" = "https://gomod.example" ] || { echo "GOPROXY=$GOPROXY"; exit 1; }`,
+		`  [ "$VERIFY_OVERRIDE" = "gomod" ] || { echo "VERIFY_OVERRIDE=$VERIFY_OVERRIDE"; exit 1; }`,
+		`else`,
+		`  [ "$GOPROXY" = "https://root.example" ] || { echo "GOPROXY=$GOPROXY"; exit 1; }`,
+		`  [ "$VERIFY_OVERRIDE" = "root" ] || { echo "VERIFY_OVERRIDE=$VERIFY_OVERRIDE"; exit 1; }`,
+		`fi`,
 		"exit 0",
 	}, "\n"))
 	if testlib.IsWindows() {
 		bin = strings.Replace(bin, ".bin", ".bat", 1)
 		content = []byte(strings.Join([]string{
 			"@echo off",
-			`if not "%GOPROXY%"=="https://gomod.example" (`,
-			`  echo GOPROXY=%GOPROXY%`,
-			`  exit /b 1`,
-			`)`,
 			`if not "%VERIFY_ROOT%"=="from-root" (`,
 			`  echo VERIFY_ROOT=%VERIFY_ROOT%`,
 			`  exit /b 1`,
 			`)`,
-			`if not "%VERIFY_OVERRIDE%"=="gomod" (`,
-			`  echo VERIFY_OVERRIDE=%VERIFY_OVERRIDE%`,
-			`  exit /b 1`,
+			`if "%1"=="get" (`,
+			`  if not "%GOPROXY%"=="https://gomod.example" (`,
+			`    echo GOPROXY=%GOPROXY%`,
+			`    exit /b 1`,
+			`  )`,
+			`  if not "%VERIFY_OVERRIDE%"=="gomod" (`,
+			`    echo VERIFY_OVERRIDE=%VERIFY_OVERRIDE%`,
+			`    exit /b 1`,
+			`  )`,
+			`) else (`,
+			`  if not "%GOPROXY%"=="https://root.example" (`,
+			`    echo GOPROXY=%GOPROXY%`,
+			`    exit /b 1`,
+			`  )`,
+			`  if not "%VERIFY_OVERRIDE%"=="root" (`,
+			`    echo VERIFY_OVERRIDE=%VERIFY_OVERRIDE%`,
+			`    exit /b 1`,
+			`  )`,
 			`)`,
 			"exit /b 0",
 		}, "\r\n"))
@@ -713,10 +731,17 @@ exit 1
 }
 
 func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
-	appMod := "module example.com/app\n\ngo 1.22\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/unused v1.0.0\n)\n"
+	targetOS := "linux"
+	if runtime.GOOS == "linux" {
+		targetOS = "windows"
+	}
+
+	appMod := "module example.com/app\n\ngo 1.22\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/taggeddep v1.0.0\n\texample.com/hostonly v1.0.0\n\texample.com/unused v1.0.0\n)\n"
 	appZip := makeModuleZip(t, "example.com/app@v1.0.0", map[string]string{
 		"go.mod":            appMod,
-		"cmd/app/main.go":   "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Msg) }\n",
+		"cmd/app/main.go":   "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Msg, extraMsg()) }\n",
+		"cmd/app/tagged.go": "//go:build release\n\npackage main\n\nimport \"example.com/taggeddep\"\n\nfunc extraMsg() string { return taggeddep.Msg }\n",
+		"cmd/app/host.go":   fmt.Sprintf("//go:build %s\n\npackage main\n\nimport _ \"example.com/hostonly\"\n", runtime.GOOS),
 		"cmd/other/main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/unused\"\n)\n\nfunc main() { fmt.Println(unused.Msg) }\n",
 	})
 	depMod := "module example.com/dep\n\ngo 1.22\n"
@@ -724,21 +749,47 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 		"go.mod": depMod,
 		"dep.go": "package dep\n\nconst Msg = \"ok\"\n",
 	})
+	taggedMod := "module example.com/taggeddep\n\ngo 1.22\n"
+	taggedZip := makeModuleZip(t, "example.com/taggeddep@v1.0.0", map[string]string{
+		"go.mod":       taggedMod,
+		"taggeddep.go": "package taggeddep\n\nconst Msg = \"release\"\n",
+	})
+	hostOnlyMod := "module example.com/hostonly\n\ngo 1.22\n"
 	unusedMod := "module example.com/unused\n\ngo 1.22\n"
-	depZipFile := filepath.Join(t.TempDir(), "dep.zip")
-	require.NoError(t, os.WriteFile(depZipFile, depZip, 0o644))
-	depZipHash, err := dirhash.HashZip(depZipFile, dirhash.DefaultHash)
-	require.NoError(t, err)
-	depModHash, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
-		return io.NopCloser(strings.NewReader(depMod)), nil
-	})
-	require.NoError(t, err)
-	unusedModHash, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
-		return io.NopCloser(strings.NewReader(unusedMod)), nil
-	})
-	require.NoError(t, err)
 
-	var depZipHits, unusedZipHits atomic.Int32
+	hashZip := func(data []byte) string {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "mod.zip")
+		require.NoError(t, os.WriteFile(f, data, 0o644))
+		h, err := dirhash.HashZip(f, dirhash.DefaultHash)
+		require.NoError(t, err)
+		return h
+	}
+	hashMod := func(mod string) string {
+		t.Helper()
+		h, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader(mod)), nil
+		})
+		require.NoError(t, err)
+		return h
+	}
+
+	truncateOnce := func(hits *atomic.Int32, w http.ResponseWriter, data []byte) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data[:min(16, len(data))])
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
+		_, _ = w.Write(data)
+	}
+
+	var depZipHits, taggedZipHits, hostOnlyZipHits, unusedZipHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/example.com/app/@v/v1.0.0.info":
@@ -752,18 +803,20 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 		case "/example.com/dep/@v/v1.0.0.mod":
 			_, _ = w.Write([]byte(depMod))
 		case "/example.com/dep/@v/v1.0.0.zip":
-			if depZipHits.Add(1) == 1 {
-				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(depZip)))
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(depZip[:min(16, len(depZip))])
-				if hj, ok := w.(http.Hijacker); ok {
-					if conn, _, err := hj.Hijack(); err == nil {
-						_ = conn.Close()
-					}
-				}
-				return
-			}
-			_, _ = w.Write(depZip)
+			truncateOnce(&depZipHits, w, depZip)
+		case "/example.com/taggeddep/@v/v1.0.0.info":
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		case "/example.com/taggeddep/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte(taggedMod))
+		case "/example.com/taggeddep/@v/v1.0.0.zip":
+			truncateOnce(&taggedZipHits, w, taggedZip)
+		case "/example.com/hostonly/@v/v1.0.0.info":
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		case "/example.com/hostonly/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte(hostOnlyMod))
+		case "/example.com/hostonly/@v/v1.0.0.zip":
+			hostOnlyZipHits.Add(1)
+			http.NotFound(w, r)
 		case "/example.com/unused/@v/v1.0.0.info":
 			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
 		case "/example.com/unused/@v/v1.0.0.mod":
@@ -778,14 +831,22 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	dir := testlib.Mktmp(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "app"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "app", "main.go"), []byte("package main\nfunc main() {}\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/app\n\ngo 1.22\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), fmt.Appendf(nil,
-		"example.com/dep v1.0.0 %s\nexample.com/dep v1.0.0/go.mod %s\nexample.com/unused v1.0.0/go.mod %s\n",
-		depZipHash, depModHash, unusedModHash,
+		"example.com/dep v1.0.0 %s\nexample.com/dep v1.0.0/go.mod %s\n"+
+			"example.com/taggeddep v1.0.0 %s\nexample.com/taggeddep v1.0.0/go.mod %s\n"+
+			"example.com/hostonly v1.0.0/go.mod %s\nexample.com/unused v1.0.0/go.mod %s\n",
+		hashZip(depZip), hashMod(depMod),
+		hashZip(taggedZip), hashMod(taggedMod),
+		hashMod(hostOnlyMod), hashMod(unusedMod),
 	), 0o644))
 
 	proxyModCache := filepath.Join(t.TempDir(), "proxy-gomodcache")
-	buildModCache := filepath.Join(t.TempDir(), "build-gomodcache")
+	buildCacheRoot := filepath.Join(t.TempDir(), "build-gomodcache")
+	targetName := targetOS + "_amd64_v1"
+	buildModCache := filepath.Join(buildCacheRoot, targetName)
 	goCache := filepath.Join(t.TempDir(), "gocache")
 	for _, mc := range []string{proxyModCache, buildModCache} {
 		t.Cleanup(func() {
@@ -795,6 +856,18 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 			_ = cmd.Run()
 		})
 	}
+
+	buildCfg, err := golang.Default.WithDefaults(config.Build{
+		ID:      "app",
+		Builder: "go",
+		Binary:  "app",
+		Main:    "./cmd/app",
+		Goos:    []string{targetOS},
+		Goarch:  []string{"amd64"},
+		Tags:    []string{"release"},
+		Env:     []string{"CGO_ENABLED=0", "GOMODCACHE=" + filepath.Join(buildCacheRoot, "{{ .Target }}")},
+	})
+	require.NoError(t, err)
 
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Dist: filepath.Join(dir, "dist"),
@@ -806,37 +879,32 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 		GoMod: config.GoMod{
 			Proxy:    true,
 			GoBinary: "go",
+			Env:      []string{"GOMODCACHE=" + proxyModCache},
 		},
-		Builds: []config.Build{
-			{
-				ID:      "app",
-				Builder: "go",
-				Main:    "./cmd/app",
-				Goos:    []string{runtime.GOOS},
-				Goarch:  []string{runtime.GOARCH},
-				Env:     []string{"GOMODCACHE=" + buildModCache},
-			},
-		},
+		Builds: []config.Build{buildCfg},
 	}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
-		"GOPROXY":    srv.URL,
-		"GOSUMDB":    "off",
-		"GOMODCACHE": proxyModCache,
-		"GOCACHE":    goCache,
+		"GOPROXY": srv.URL,
+		"GOSUMDB": "off",
+		"GOCACHE": goCache,
 	}), func(ctx *context.Context) {
 		ctx.ModulePath = "example.com/app"
 	})
 
 	require.NoError(t, ProxyPipe{}.Run(ctx))
 	require.Equal(t, int32(2), depZipHits.Load())
+	require.Equal(t, int32(2), taggedZipHits.Load())
+	require.Equal(t, int32(0), hostOnlyZipHits.Load())
 	require.Equal(t, int32(0), unusedZipHits.Load())
 
-	// Building offline against buildModCache proves ProxyPipe warmed the build's
-	// own cache for cmd/app without requiring unused sibling command zips.
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "app.bin"), ctx.Config.Builds[0].Main)
-	buildCmd.Dir = ctx.Config.Builds[0].Dir
-	buildCmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOMODCACHE="+buildModCache, "GOCACHE="+goCache)
-	out, err := buildCmd.CombinedOutput()
-	require.NoError(t, err, string(out))
+	// Running the real Go builder offline proves ProxyPipe warmed the target's
+	// templated GOMODCACHE (not gomod.env's) including release-tagged deps.
+	ctx.Env["GOPROXY"] = "off"
+	parsedTarget, err := golang.Default.Parse(targetName)
+	require.NoError(t, err)
+	opts, err := base.OptionsForTarget(ctx, ctx.Config.Builds[0], parsedTarget, "")
+	require.NoError(t, err)
+	require.NoError(t, golang.Default.Build(ctx, ctx.Config.Builds[0], *opts))
+	require.FileExists(t, opts.Path)
 }
 
 func makeModuleZip(tb testing.TB, prefix string, files map[string]string) []byte {
