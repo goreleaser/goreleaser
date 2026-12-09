@@ -911,6 +911,179 @@ func TestGoModProxyDownloadsTransitiveDepsWithRetry(t *testing.T) {
 	require.FileExists(t, ctx.Artifacts.List()[0].Path)
 }
 
+func TestGoModProxyPrefetchMatchesBuildCacheTemplates(t *testing.T) {
+	appMod := "module example.com/app\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"
+	appZip := makeModuleZip(t, "example.com/app@v1.0.0", map[string]string{
+		"go.mod":  appMod,
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n\nfunc main() { fmt.Println(dep.Msg) }\n",
+	})
+	depMod := "module example.com/dep\n\ngo 1.22\n"
+	depZip := makeModuleZip(t, "example.com/dep@v1.0.0", map[string]string{
+		"go.mod": depMod,
+		"dep.go": "package dep\n\nconst Msg = \"ok\"\n",
+	})
+	depZipFile := filepath.Join(t.TempDir(), "dep.zip")
+	require.NoError(t, os.WriteFile(depZipFile, depZip, 0o644))
+	depZipHash, err := dirhash.HashZip(depZipFile, dirhash.DefaultHash)
+	require.NoError(t, err)
+	depModHash, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(depMod)), nil
+	})
+	require.NoError(t, err)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/example.com/app/@v/v1.0.0.info":
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		case "/example.com/app/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte(appMod))
+		case "/example.com/app/@v/v1.0.0.zip":
+			_, _ = w.Write(appZip)
+		case "/example.com/dep/@v/v1.0.0.info":
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		case "/example.com/dep/@v/v1.0.0.mod":
+			_, _ = w.Write([]byte(depMod))
+		case "/example.com/dep/@v/v1.0.0.zip":
+			_, _ = w.Write(depZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cleanModCache := func(t *testing.T, mc string) {
+		t.Helper()
+		t.Cleanup(func() {
+			//nolint:usetesting // t.Context() is already canceled when t.Cleanup runs.
+			cmd := exec.CommandContext(stdctx.Background(), "go", "clean", "-modcache")
+			cmd.Env = append(os.Environ(), "GOMODCACHE="+mc)
+			_ = cmd.Run()
+		})
+	}
+
+	setupDir := func(t *testing.T) string {
+		t.Helper()
+		dir := testlib.Mktmp(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/app\n\ngo 1.22\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.sum"), fmt.Appendf(nil,
+			"example.com/dep v1.0.0 %s\nexample.com/dep v1.0.0/go.mod %s\n",
+			depZipHash, depModHash,
+		), 0o644))
+		return dir
+	}
+
+	t.Run("arm abi template", func(t *testing.T) {
+		dir := setupDir(t)
+		proxyModCache := filepath.Join(t.TempDir(), "proxy-gomodcache")
+		buildCacheRoot := filepath.Join(t.TempDir(), "build-gomodcache")
+		buildModCache := filepath.Join(buildCacheRoot, "modules-softfloat")
+		goCache := filepath.Join(t.TempDir(), "gocache")
+		cleanModCache(t, proxyModCache)
+		cleanModCache(t, buildModCache)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: filepath.Join(dir, "dist"),
+			GoMod: config.GoMod{
+				Proxy:    true,
+				GoBinary: "go",
+				Env:      []string{"GOMODCACHE=" + proxyModCache},
+			},
+			Builds: []config.Build{
+				{
+					ID:      "app",
+					Builder: "go",
+					Binary:  "app",
+					Main:    ".",
+					Targets: []string{"linux_arm_7,softfloat"},
+					Env:     []string{"CGO_ENABLED=0", "GOMODCACHE=" + filepath.Join(buildCacheRoot, "modules-{{ .Abi }}")},
+				},
+			},
+		}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
+			"GOPROXY": srv.URL,
+			"GOSUMDB": "off",
+			"GOCACHE": goCache,
+		}), func(ctx *context.Context) {
+			ctx.ModulePath = "example.com/app"
+		})
+
+		require.NoError(t, build.Pipe{}.Default(ctx))
+		require.NoError(t, ProxyPipe{}.Run(ctx))
+
+		ctx.Env["GOPROXY"] = "off"
+		require.NoError(t, build.Pipe{}.Run(ctx))
+		require.Len(t, ctx.Artifacts.List(), 1)
+		require.FileExists(t, ctx.Artifacts.List()[0].Path)
+	})
+
+	t.Run("buildmode override uses base ext", func(t *testing.T) {
+		dir := setupDir(t)
+		proxyModCache := filepath.Join(t.TempDir(), "proxy-gomodcache")
+		buildCacheRoot := filepath.Join(t.TempDir(), "build-gomodcache")
+		buildModCache := filepath.Join(buildCacheRoot, "modules")
+		goCache := filepath.Join(t.TempDir(), "gocache")
+		cleanModCache(t, proxyModCache)
+		cleanModCache(t, buildModCache)
+
+		// Wrap go so `list` runs real go while `build` verifies GOMODCACHE matches
+		// the base-ext cache warmed by ProxyPipe without needing a C cross-compiler.
+		goPath, err := exec.LookPath("go")
+		require.NoError(t, err)
+		logFile := filepath.Join(t.TempDir(), "gomodcache.log")
+		wrapper := filepath.Join(t.TempDir(), "go-wrap.sh")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  printf '%%s' \"$GOMODCACHE\" > %q\n  exit 0\nfi\nexec %q \"$@\"\n", logFile, goPath)
+		if testlib.IsWindows() {
+			wrapper = filepath.Join(t.TempDir(), "go-wrap.bat")
+			script = fmt.Sprintf("@echo off\r\nif \"%%1\"==\"build\" (\r\n  <nul set /p=%%GOMODCACHE%%>%q\r\n  exit /b 0\r\n)\r\n%q %%*\r\n", logFile, goPath)
+		}
+		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o755))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: filepath.Join(dir, "dist"),
+			GoMod: config.GoMod{
+				Proxy:    true,
+				GoBinary: "go",
+				Env:      []string{"GOMODCACHE=" + proxyModCache},
+			},
+			Builds: []config.Build{
+				{
+					ID:      "app",
+					Builder: "go",
+					Binary:  "app",
+					Main:    ".",
+					Tool:    wrapper,
+					Targets: []string{"linux_amd64_v1"},
+					Env:     []string{"GOMODCACHE=" + filepath.Join(buildCacheRoot, "modules{{ .Ext }}")},
+					BuildDetailsOverrides: []config.BuildDetailsOverride{
+						{
+							Goos:      "linux",
+							Goarch:    "amd64",
+							Buildmode: "c-shared",
+						},
+					},
+				},
+			},
+		}, testctx.WithCurrentTag("v1.0.0"), testctx.WithEnv(map[string]string{
+			"GOPROXY": srv.URL,
+			"GOSUMDB": "off",
+			"GOCACHE": goCache,
+		}), func(ctx *context.Context) {
+			ctx.ModulePath = "example.com/app"
+		})
+
+		require.NoError(t, build.Pipe{}.Default(ctx))
+		require.NoError(t, ProxyPipe{}.Run(ctx))
+		require.DirExists(t, buildModCache)
+		require.NoDirExists(t, buildModCache+".so")
+
+		ctx.Env["GOPROXY"] = "off"
+		require.NoError(t, build.Pipe{}.Run(ctx))
+		gotCache, err := os.ReadFile(logFile)
+		require.NoError(t, err)
+		require.Equal(t, buildModCache, string(gotCache))
+	})
+}
+
 func makeModuleZip(tb testing.TB, prefix string, files map[string]string) []byte {
 	tb.Helper()
 	var buf bytes.Buffer

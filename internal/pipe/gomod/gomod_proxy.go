@@ -254,12 +254,12 @@ func prefetchDeps(ctx *context.Context, build *config.Build, dir, mainPackage st
 			return newErrProxy(err)
 		}
 
-		ext := targetExt(target, details)
+		ext := targetExt(target, build.BuildDetails)
 		opts, err := base.OptionsForTarget(ctx, *build, t, ext)
 		if err != nil {
 			return newErrProxy(err)
 		}
-		a := targetArtifact(t, *build, details, opts.Name, opts.Path, opts.Ext)
+		a := targetArtifact(t, *build, opts.Name, opts.Path, opts.Ext)
 
 		env := slices.Clone(ctx.Env.Strings())
 		tpl := tmpl.New(ctx).WithBuildOptions(*opts).WithEnvS(env).WithArtifact(a)
@@ -374,9 +374,9 @@ func targetExt(target string, details config.BuildDetails) string {
 	return ""
 }
 
-func targetArtifact(t golang.Target, build config.Build, details config.BuildDetails, name, artPath, ext string) *artifact.Artifact {
+func targetArtifact(t golang.Target, build config.Build, name, artPath, ext string) *artifact.Artifact {
 	typ := artifact.Binary
-	switch details.Buildmode {
+	switch build.Buildmode {
 	case "c-archive":
 		typ = artifact.CArchive
 	case "c-shared":
@@ -384,7 +384,7 @@ func targetArtifact(t golang.Target, build config.Build, details config.BuildDet
 			typ = artifact.CShared
 		}
 	}
-	return &artifact.Artifact{
+	a := &artifact.Artifact{
 		Type:      typ,
 		Path:      artPath,
 		Name:      name,
@@ -405,6 +405,10 @@ func targetArtifact(t golang.Target, build config.Build, details config.BuildDet
 			artifact.ExtraBuilder: "go",
 		},
 	}
+	if t.Abi != "" {
+		a.Extra["Abi"] = t.Abi
+	}
+	return a
 }
 
 func targetEnv(t golang.Target) []string {
