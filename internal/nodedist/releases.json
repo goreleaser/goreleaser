@@ -143,6 +143,14 @@
     "win-arm64/node.exe": "9293a4d810886722876081fb58cbc0eef998dbc680e49dbe05d7a38af5b909b3",
     "win-x64/node.exe": "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623"
   },
+  "v26.15.0": {
+    "node-v26.15.0-darwin-arm64.tar.gz": "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406",
+    "node-v26.15.0-darwin-x64.tar.gz": "4cb7bb2d4757f21159359588d340a77df31c6055af4948e0891de910474f7f06",
+    "node-v26.15.0-linux-arm64.tar.gz": "7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67",
+    "node-v26.15.0-linux-x64.tar.gz": "a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0",
+    "win-arm64/node.exe": "f685d121a87ce4effdea6380a064e50f209f315d31894e32d65a425e9e52a971",
+    "win-x64/node.exe": "833569f1bb586ea2e7547383f02b5f1fc3fb70fd9204399c40625603c3794588"
+  },
   "v26.2.0": {
     "node-v26.2.0-darwin-arm64.tar.gz": "2d8575b6a749c0bc66cc6ecd22a952f7d9bbf3b0ea76fcb0ed3ce858018afff7",
     "node-v26.2.0-darwin-x64.tar.gz": "26a5480d0dd952be86beae83e6636dacd7a3ffd17ef51d0b26bc9b260f2b42e9",
@@ -266,5 +274,12 @@
     "node-v27.0.0-alpha.0.2.0-linux-x64.tar.gz": "98fbc9921291f969514c2a37a0b9b5bd84dcb84eb9a6f3303292a1ca3fbcc1ed",
     "win-arm64/node.exe": "19a0cf6152369f523d0be0f84fc1fa70c88ecd6b55ce77efd7e8d462ce847e33",
     "win-x64/node.exe": "c095f56cf42078df0af081cc426643b1812c52462e6c83deae81857d8d6e6087"
+  },
+  "v27.0.0-alpha.0.3.0": {
+    "node-v27.0.0-alpha.0.3.0-darwin-arm64.tar.gz": "faf720d7f3f801ddcfe60418d6534c25fadfd8fcab8fc4b5f84e2b3908b035bc",
+    "node-v27.0.0-alpha.0.3.0-linux-arm64.tar.gz": "9c119381fe08bb8fb57d1ef2528f118f9b8fd908906297c96c9daaa33cd63c3a",
+    "node-v27.0.0-alpha.0.3.0-linux-x64.tar.gz": "2eab1d9f93b36331df2e46ab152d04d125cc377e936a57ba6e57b55d46a7011d",
+    "win-arm64/node.exe": "3e19ab3df7ec6b5af14f623d933ded5de607467c7024798238b6a25dcbd825ab",
+    "win-x64/node.exe": "e2e75f723a4f8c86a47296b76964abcfccbec3d5bb186dd251821893414a3320"
   }
 }
