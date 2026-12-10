@@ -44,6 +44,8 @@ const (
 	registry2     = "localhost:5053/"
 	registry3Port = "5054"
 	registry3     = "localhost:5054/"
+	registry4Port = "5055"
+	registry4     = "localhost:5055/"
 	registry5Port = "5056"
 	registry5     = "localhost:5056/"
 	registry6Port = "5057"
@@ -675,36 +677,50 @@ func TestPublishPipeSecondaryRepositories(t *testing.T) {
 		registry6 + "secondary:latest",
 		registry6 + "secondary:1.2.0",
 	}, secondary)
+}
 
-	t.Run("no tags", func(t *testing.T) {
-		// every tag renders empty: nothing is pushed, so nothing is copied.
-		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
-			ProjectName: "test",
-			Builds: []config.Build{
-				{
-					ID:  "foo",
-					Env: []string{"GOCACHE=" + gocacheOnce()},
-				},
-			},
-			Kos: []config.Ko{
-				{
-					ID:         "default",
-					Build:      "foo",
-					WorkingDir: "./testdata/app/",
-					Repositories: []string{
-						registry5 + "notags",
-						registry6 + "notags",
-					},
-					Tags: []string{"{{ if .Prerelease }}{{ .Version }}{{ end }}"},
-					SBOM: "none",
-					Bare: true,
-				},
-			},
-		}, testctx.WithVersion("1.2.0"))
+func TestPublishPipeArtifactsForAllTags(t *testing.T) {
+	testlib.SkipIfWindows(t, "ko doesn't work in windows")
+	testlib.CheckDocker(t)
+	testlib.StartRegistry(t, "ko_registry4", registry4Port)
 
-		require.NoError(t, Pipe{}.Default(ctx))
-		require.NoError(t, Pipe{}.Publish(ctx))
-	})
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "test",
+		Builds: []config.Build{
+			{
+				ID:  "foo",
+				Env: []string{"GOCACHE=" + gocacheOnce()},
+			},
+		},
+		Kos: []config.Ko{
+			{
+				ID:           "default",
+				Build:        "foo",
+				WorkingDir:   "./testdata/app/",
+				Repositories: []string{registry4 + "tags"},
+				Tags:         []string{"latest", "{{.Version}}"},
+				SBOM:         "none",
+				Bare:         true,
+			},
+		},
+	}, testctx.WithVersion("1.2.0"))
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Publish(ctx))
+
+	manifests := ctx.Artifacts.Filter(artifact.ByType(artifact.DockerManifest)).List()
+	names := make([]string, 0, len(manifests))
+	for _, m := range manifests {
+		names = append(names, m.Name)
+		require.Equal(t, m.Name, m.Path)
+		require.Equal(t, "default", m.Extra[artifact.ExtraID])
+		require.NotEmpty(t, m.Extra[artifact.ExtraDigest])
+		require.Equal(t, manifests[0].Extra[artifact.ExtraDigest], m.Extra[artifact.ExtraDigest])
+	}
+	require.ElementsMatch(t, []string{
+		registry4 + "tags:latest",
+		registry4 + "tags:1.2.0",
+	}, names)
 }
 
 func TestSnapshot(t *testing.T) {
@@ -742,6 +758,38 @@ func TestSnapshot(t *testing.T) {
 	require.Equal(t, manifests[0].Name, manifests[0].Path)
 	require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
 	require.Equal(t, "default", manifests[0].Extra[artifact.ExtraID])
+
+	t.Run("empty tags", func(t *testing.T) {
+		// snapshots load the image tagged with its digest, so it does not
+		// need any other tag.
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "test",
+			Builds: []config.Build{
+				{
+					ID:  "foo",
+					Env: []string{"GOCACHE=" + gocacheOnce()},
+				},
+			},
+			Kos: []config.Ko{
+				{
+					ID:         "default",
+					Build:      "foo",
+					Repository: "testimage",
+					WorkingDir: "./testdata/app/",
+					Tags:       []string{"{{ if not .IsSnapshot }}{{ .Version }}{{ end }}"},
+					SBOM:       "none",
+				},
+			},
+		}, testctx.WithVersion("1.2.0"), testctx.Snapshot)
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		manifests := ctx.Artifacts.Filter(artifact.ByType(artifact.DockerManifest)).List()
+		require.Len(t, manifests, 1)
+		require.NotEmpty(t, manifests[0].Name)
+		require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
+	})
 }
 
 func TestDisable(t *testing.T) {
@@ -1004,6 +1052,14 @@ func TestPublishPipeError(t *testing.T) {
 		ctx.Config.Kos[0].Tags = []string{"{{.Nope}}"}
 		require.NoError(t, Pipe{}.Default(ctx))
 		testlib.RequireTemplateError(t, Pipe{}.Publish(ctx))
+	})
+
+	t.Run("empty tags", func(t *testing.T) {
+		ctx := makeCtx()
+		ctx.Config.Kos[0].Tags = []string{"{{ .Env.EXTRA_TAG }}"}
+		ctx.Env["EXTRA_TAG"] = ""
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.ErrorIs(t, Pipe{}.Publish(ctx), errNoTags)
 	})
 
 	t.Run("invalid platforms tmpl", func(t *testing.T) {
