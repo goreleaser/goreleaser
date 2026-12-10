@@ -94,13 +94,13 @@ func TestEnabled(t *testing.T) {
 		require.True(t, ok)
 	})
 
-	t.Run("multiple enabled entries rejected", func(t *testing.T) {
+	t.Run("multiple enabled entries allowed", func(t *testing.T) {
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Packslips: []config.Packslip{{}, {}},
 		})
 		ok, err := Enabled(ctx)
-		require.ErrorContains(t, err, "at most one enabled entry")
-		require.False(t, ok)
+		require.NoError(t, err)
+		require.True(t, ok)
 	})
 
 	t.Run("invalid disable template attributed to index", func(t *testing.T) {
@@ -392,11 +392,11 @@ func TestPublishSignerIdentityAndSuccess(t *testing.T) {
 
 		got, err := pub.publish(ctx, []*artifact.Artifact{a})
 		require.NoError(t, err)
-		require.NotNil(t, got)
-		require.Equal(t, artifact.UploadableFile, got.Type)
-		require.Equal(t, "packslip.sigstore.json", got.Name)
-		require.Equal(t, filepath.Join(dist, "packslip.sigstore.json"), got.Path)
-		require.Empty(t, got.Extra)
+		require.Len(t, got, 1)
+		require.Equal(t, artifact.UploadableFile, got[0].Type)
+		require.Equal(t, "packslip.sigstore.json", got[0].Name)
+		require.Equal(t, filepath.Join(dist, "packslip.sigstore.json"), got[0].Path)
+		require.Empty(t, got[0].Extra)
 		require.Equal(t, token, signedToken)
 
 		require.Equal(t, "github.com/acme/tool", signedStatement.Predicate.Project)
@@ -412,7 +412,7 @@ func TestPublishSignerIdentityAndSuccess(t *testing.T) {
 		require.Len(t, signedStatement.Subject, 1)
 		require.Equal(t, hex.EncodeToString(sum[:]), signedStatement.Subject[0].Digest.SHA256)
 
-		written, err := os.ReadFile(got.Path)
+		written, err := os.ReadFile(got[0].Path)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"bundle":"signed"}`, string(written))
 	})
@@ -707,4 +707,793 @@ func (f *failingWriteCloser) Write(p []byte) (int, error) {
 func (f *failingWriteCloser) Close() error {
 	_ = f.File.Close()
 	return f.closeErr
+}
+
+func makePublishArchiveWithID(t *testing.T, dir, name, id, bin string, data []byte) *artifact.Artifact {
+	t.Helper()
+	a := makeArchiveArtifact(t, dir, name, "tar.gz", bin, "linux", artifact.GoTarget{GOARCH: "amd64"}, data)
+	a.Extra[artifact.ExtraID] = id
+	return a
+}
+
+func makePublishBinaryWithID(t *testing.T, dir, name, id, bin string, data []byte) *artifact.Artifact {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(p, data, 0o644))
+	return &artifact.Artifact{
+		Type: artifact.UploadableBinary,
+		Name: name,
+		Path: p,
+		Extra: map[string]any{
+			artifact.ExtraID:     id,
+			artifact.ExtraFormat: "binary",
+		},
+		ArchiveOutput: &artifact.ArchiveOutput{
+			GOOS:        "linux",
+			Target:      artifact.GoTarget{GOARCH: "amd64"},
+			RawBasename: bin,
+		},
+	}
+}
+
+func TestPublishMonorepoAndProjectValidation(t *testing.T) {
+	validToken := fakeToken(t, map[string]any{
+		"iss":              "https://token.actions.githubusercontent.com",
+		"repository":       "acme/tools",
+		"job_workflow_ref": "acme/tools/.github/workflows/release.yml@refs/tags/v1.2.3",
+	})
+
+	t.Run("two tools with same install selector sign once per tool with one OIDC token", func(t *testing.T) {
+		dist := t.TempDir()
+		fooBytes := []byte("foo-archive-bytes")
+		barBytes := []byte("bar-archive-bytes")
+		fooSum := sha256.Sum256(fooBytes)
+		barSum := sha256.Sum256(barBytes)
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", fooBytes)
+		bar := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", barBytes)
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Git.URL = "git@github.com:acme/tools.git"
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/cmd/bar", IDs: []string{"bar"}},
+		}
+
+		tokenCalls := 0
+		var signedStatements []upstream.Statement
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+			signKeyless: func(_ stdctx.Context, s upstream.Statement, tok string) ([]byte, error) {
+				require.Equal(t, validToken, tok)
+				signedStatements = append(signedStatements, s)
+				return []byte(`{"project":"` + s.Predicate.Project + `"}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{foo, bar})
+		require.NoError(t, err)
+		require.Equal(t, 1, tokenCalls)
+		require.Len(t, signedStatements, 2)
+		require.Len(t, got, 2)
+
+		require.Equal(t, "packslip.foo.sigstore.json", got[0].Name)
+		require.Equal(t, filepath.Join(dist, "packslip.foo.sigstore.json"), got[0].Path)
+		require.Equal(t, "packslip.cmd-bar.sigstore.json", got[1].Name)
+		require.Equal(t, filepath.Join(dist, "packslip.cmd-bar.sigstore.json"), got[1].Path)
+
+		require.Equal(t, "github.com/acme/tools/foo", signedStatements[0].Predicate.Project)
+		require.Len(t, signedStatements[0].Predicate.Artifacts, 1)
+		require.Equal(t, "https://github.com/acme/tools/releases/download/v1.2.3/foo_linux_amd64.tar.gz", signedStatements[0].Predicate.Artifacts[0].URL)
+		require.Equal(t, hex.EncodeToString(fooSum[:]), signedStatements[0].Subject[0].Digest.SHA256)
+
+		require.Equal(t, "github.com/acme/tools/cmd/bar", signedStatements[1].Predicate.Project)
+		require.Len(t, signedStatements[1].Predicate.Artifacts, 1)
+		require.Equal(t, "https://github.com/acme/tools/releases/download/v1.2.3/bar_linux_amd64.tar.gz", signedStatements[1].Predicate.Artifacts[0].URL)
+		require.Equal(t, hex.EncodeToString(barSum[:]), signedStatements[1].Subject[0].Digest.SHA256)
+
+		b0, err := os.ReadFile(got[0].Path)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"project":"github.com/acme/tools/foo"}`, string(b0))
+		b1, err := os.ReadFile(got[1].Path)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"project":"github.com/acme/tools/cmd/bar"}`, string(b1))
+	})
+
+	t.Run("mixed-case repo prefix canonicalizes host/owner/repo and preserves subpath case", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "Acme", Name: "Tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "GITHUB.COM/ACME/TOOLS/cmd/Bar", IDs: []string{"bar"}},
+		}
+
+		var signed upstream.Statement
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return validToken, nil },
+			signKeyless: func(_ stdctx.Context, s upstream.Statement, _ string) ([]byte, error) {
+				signed = s
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{a})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, "packslip.cmd-Bar.sigstore.json", got[0].Name)
+		require.Equal(t, "github.com/acme/tools/cmd/Bar", signed.Predicate.Project)
+	})
+
+	t.Run("root default and explicit case-equivalent project collide before OIDC", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{},
+			{Project: "GitHub.com/ACME/TOOLS"},
+		}
+
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+		}
+
+		_, err := pub.publish(ctx, []*artifact.Artifact{a})
+		require.ErrorContains(t, err, "duplicate project")
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("disabled sibling with duplicate or invalid fields is ignored", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Disable: "true", Project: "https://evil.example.com/bad", IDs: []string{"nonexistent"}},
+			{Disable: "true", Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+		}
+
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return validToken, nil },
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{foo})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, "packslip.foo.sigstore.json", got[0].Name)
+	})
+
+	t.Run("malformed, foreign, prefix-lookalike, and unsafe project names fail before OIDC even with empty uploads", func(t *testing.T) {
+		badProjects := map[string]string{
+			"bare owner/repo":      "acme/tools",
+			"alternate host":       "gitlab.com/acme/tools",
+			"schemed URL":          "https://github.com/acme/tools",
+			"prefix lookalike":     "github.com/acme/tools-extra",
+			"prefix lookalike sub": "github.com/acme/tools2/foo",
+			"dot segment":          "github.com/acme/tools/.",
+			"dot-dot segment":      "github.com/acme/tools/foo/../bar",
+			"trailing slash":       "github.com/acme/tools/foo/",
+			"double slash":         "github.com/acme/tools//foo",
+			"leading whitespace":   " github.com/acme/tools/foo",
+			"trailing whitespace":  "github.com/acme/tools/foo ",
+			"url encoded":          "github.com/acme/tools/foo%20bar",
+			"tilde unsafe asset":   "github.com/acme/tools/~foo",
+			"backslash in subpath": `github.com/acme/tools/a\b`,
+		}
+		for name, proj := range badProjects {
+			t.Run(name, func(t *testing.T) {
+				dist := t.TempDir()
+				ctx := testGitHubContext(t, dist)
+				ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+				ctx.Config.Packslips = []config.Packslip{{Project: proj}}
+
+				tokenCalls := 0
+				pub := publisher{
+					ambientIDToken: func(stdctx.Context) (string, error) {
+						tokenCalls++
+						return validToken, nil
+					},
+				}
+
+				_, err := pub.publish(ctx, nil)
+				require.Error(t, err)
+				require.Zero(t, tokenCalls)
+			})
+		}
+	})
+
+	t.Run("flattened bundle name clash rejected before OIDC while underscore remains distinct", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchiveWithID(t, dist, "a_linux_amd64.tar.gz", "a", "a", []byte("a"))
+		b := makePublishArchiveWithID(t, dist, "b_linux_amd64.tar.gz", "b", "b", []byte("b"))
+
+		t.Run("cmd/tool vs cmd-tool collides", func(t *testing.T) {
+			ctx := testGitHubContext(t, dist)
+			ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+			ctx.Config.Packslips = []config.Packslip{
+				{Project: "github.com/acme/tools/cmd/tool", IDs: []string{"a"}},
+				{Project: "github.com/acme/tools/cmd-tool", IDs: []string{"b"}},
+			}
+			tokenCalls := 0
+			pub := publisher{
+				ambientIDToken: func(stdctx.Context) (string, error) {
+					tokenCalls++
+					return validToken, nil
+				},
+			}
+			_, err := pub.publish(ctx, []*artifact.Artifact{a, b})
+			require.ErrorContains(t, err, "packslip.cmd-tool.sigstore.json")
+			require.Zero(t, tokenCalls)
+		})
+
+		t.Run("cmd/tool vs cmd_tool succeeds", func(t *testing.T) {
+			subDist := t.TempDir()
+			a2 := makePublishArchiveWithID(t, subDist, "a_linux_amd64.tar.gz", "a", "a", []byte("a"))
+			b2 := makePublishArchiveWithID(t, subDist, "b_linux_amd64.tar.gz", "b", "b", []byte("b"))
+			ctx := testGitHubContext(t, subDist)
+			ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+			ctx.Config.Packslips = []config.Packslip{
+				{Project: "github.com/acme/tools/cmd/tool", IDs: []string{"a"}},
+				{Project: "github.com/acme/tools/cmd_tool", IDs: []string{"b"}},
+			}
+			pub := publisher{
+				ambientIDToken: func(stdctx.Context) (string, error) { return validToken, nil },
+				signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+					return []byte(`{"ok":true}`), nil
+				},
+				now:      time.Now,
+				openFile: defaultPublisher().openFile,
+			}
+			got, err := pub.publish(ctx, []*artifact.Artifact{a2, b2})
+			require.NoError(t, err)
+			require.Len(t, got, 2)
+			require.Equal(t, "packslip.cmd-tool.sigstore.json", got[0].Name)
+			require.Equal(t, "packslip.cmd_tool.sigstore.json", got[1].Name)
+		})
+	})
+
+	t.Run("case-only subpath bundle name collision fails on every filesystem before OIDC", func(t *testing.T) {
+		dist := t.TempDir()
+		a := makePublishArchiveWithID(t, dist, "a_linux_amd64.tar.gz", "a", "a", []byte("a"))
+		b := makePublishArchiveWithID(t, dist, "b_linux_amd64.tar.gz", "b", "b", []byte("b"))
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/Foo", IDs: []string{"a"}},
+			{Project: "github.com/acme/tools/foo", IDs: []string{"b"}},
+		}
+
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+		}
+
+		_, err := pub.publish(ctx, []*artifact.Artifact{a, b})
+		require.ErrorContains(t, err, "conflicts with")
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("non-root bundle collision with planned upload or existing dist fails before OIDC", func(t *testing.T) {
+		t.Run("planned upload name collision", func(t *testing.T) {
+			dist := t.TempDir()
+			foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+			extraPath := filepath.Join(t.TempDir(), "custom.json")
+			require.NoError(t, os.WriteFile(extraPath, []byte("{}"), 0o644))
+
+			ctx := testGitHubContext(t, dist)
+			ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+			ctx.Config.Packslips = []config.Packslip{
+				{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			}
+			tokenCalls := 0
+			pub := publisher{
+				ambientIDToken: func(stdctx.Context) (string, error) {
+					tokenCalls++
+					return validToken, nil
+				},
+			}
+			_, err := pub.publish(ctx, []*artifact.Artifact{
+				foo,
+				{Type: artifact.UploadableFile, Name: "Packslip.FOO.Sigstore.JSON", Path: extraPath},
+			})
+			require.ErrorContains(t, err, "conflicts with")
+			require.Zero(t, tokenCalls)
+		})
+
+		t.Run("existing dist alias collision", func(t *testing.T) {
+			dist := t.TempDir()
+			foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+			require.NoError(t, os.WriteFile(filepath.Join(dist, "PACKSLIP.FOO.SIGSTORE.JSON"), []byte("keep"), 0o644))
+
+			ctx := testGitHubContext(t, dist)
+			ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+			ctx.Config.Packslips = []config.Packslip{
+				{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			}
+			tokenCalls := 0
+			pub := publisher{
+				ambientIDToken: func(stdctx.Context) (string, error) {
+					tokenCalls++
+					return validToken, nil
+				},
+			}
+			_, err := pub.publish(ctx, []*artifact.Artifact{foo})
+			require.Error(t, err)
+			require.Zero(t, tokenCalls)
+		})
+	})
+
+	t.Run("bad second statement fails before OIDC or signing", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		bad := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+		bad.ArchiveOutput.UnsupportedReason = "multiple binaries in archive"
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/bar", IDs: []string{"bar"}},
+		}
+
+		tokenCalls := 0
+		signCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				signCalls++
+				return nil, errors.New("unexpected sign call")
+			},
+		}
+
+		_, err := pub.publish(ctx, []*artifact.Artifact{foo, bad})
+		require.ErrorContains(t, err, "multiple binaries in archive")
+		require.Zero(t, tokenCalls)
+		require.Zero(t, signCalls)
+	})
+}
+
+func TestPublishCaseInsensitiveFilesystemProbe(t *testing.T) {
+	probeDir := t.TempDir()
+	lower := filepath.Join(probeDir, "probe_case_test")
+	upper := filepath.Join(probeDir, "PROBE_CASE_TEST")
+	require.NoError(t, os.WriteFile(lower, []byte("probe"), 0o644))
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("temp volume is case-sensitive")
+	}
+
+	dist := t.TempDir()
+	foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+	aliasPath := filepath.Join(dist, "Packslip.Foo.Sigstore.Json")
+	require.NoError(t, os.WriteFile(aliasPath, []byte("original-alias"), 0o644))
+
+	ctx := testGitHubContext(t, dist)
+	ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+	ctx.Config.Packslips = []config.Packslip{
+		{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+	}
+
+	tokenCalls := 0
+	pub := publisher{
+		ambientIDToken: func(stdctx.Context) (string, error) {
+			tokenCalls++
+			return "", errors.New("unexpected token call")
+		},
+	}
+
+	_, err := pub.publish(ctx, []*artifact.Artifact{foo})
+	require.Error(t, err)
+	require.Zero(t, tokenCalls)
+
+	content, readErr := os.ReadFile(aliasPath)
+	require.NoError(t, readErr)
+	require.Equal(t, "original-alias", string(content))
+}
+
+func TestPublishIDsSelection(t *testing.T) {
+	validToken := fakeToken(t, map[string]any{
+		"iss":              "https://token.actions.githubusercontent.com",
+		"repository":       "acme/tools",
+		"job_workflow_ref": "acme/tools/.github/workflows/release.yml@refs/tags/v1.2.3",
+	})
+
+	t.Run("nonempty unknown ids fail before OIDC with index, project, and ids", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/bar", IDs: []string{"missing"}},
+		}
+
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+		}
+
+		_, err := pub.publish(ctx, []*artifact.Artifact{foo})
+		require.ErrorContains(t, err, "packslips[1]")
+		require.ErrorContains(t, err, "github.com/acme/tools/bar")
+		require.ErrorContains(t, err, "missing")
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("mixed ids list with at least one surviving match succeeds", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo", "filtered-out"}},
+		}
+
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return validToken, nil },
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{foo})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+	})
+
+	t.Run("matches archive ID, not build ID, and supports raw UploadableBinary", func(t *testing.T) {
+		dist := t.TempDir()
+		rawBin := makePublishBinaryWithID(t, dist, "bar_linux_amd64", "archive-bar", "bar", []byte("bin-bytes"))
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/bar", IDs: []string{"build-bar"}},
+		}
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+		_, err := pub.publish(ctx, []*artifact.Artifact{rawBin})
+		require.ErrorContains(t, err, "build-bar")
+		require.Zero(t, tokenCalls)
+
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/bar", IDs: []string{"archive-bar"}},
+		}
+		got, err := pub.publish(ctx, []*artifact.Artifact{rawBin})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, "packslip.bar.sigstore.json", got[0].Name)
+	})
+
+	t.Run("nonempty ids matching only non-subject or nil ArchiveOutput fails before OIDC", func(t *testing.T) {
+		dist := t.TempDir()
+		p := filepath.Join(dist, "lib.tar.gz")
+		require.NoError(t, os.WriteFile(p, []byte("lib"), 0o644))
+		uploads := []*artifact.Artifact{
+			{Type: artifact.UploadableFile, Name: "notes.txt", Path: p, Extra: map[string]any{artifact.ExtraID: "foo"}},
+			{Type: artifact.UploadableArchive, Name: "lib.tar.gz", Path: p, Extra: map[string]any{artifact.ExtraID: "foo"}, ArchiveOutput: nil},
+		}
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+		}
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+		}
+		_, err := pub.publish(ctx, uploads)
+		require.ErrorContains(t, err, "packslips[0]")
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("unselected malformed artifact does not fail selected entry", func(t *testing.T) {
+		dist := t.TempDir()
+		good := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		bad := makePublishArchiveWithID(t, dist, "bad_linux_amd64.tar.gz", "bad", "bad", []byte("bad"))
+		bad.ArchiveOutput.UnsupportedReason = "unsupported archive"
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+		}
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return validToken, nil },
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+		got, err := pub.publish(ctx, []*artifact.Artifact{good, bad})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+	})
+
+	t.Run("all implicit-empty entries emit nothing and skip OIDC", func(t *testing.T) {
+		dist := t.TempDir()
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo"},
+			{Project: "github.com/acme/tools/bar"},
+		}
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+		}
+		got, err := pub.publish(ctx, nil)
+		require.NoError(t, err)
+		require.Nil(t, got)
+		require.Zero(t, tokenCalls)
+	})
+
+	t.Run("valid overlapping selections across distinct projects succeed", func(t *testing.T) {
+		dist := t.TempDir()
+		shared := makePublishArchiveWithID(t, dist, "shared_linux_amd64.tar.gz", "shared", "shared", []byte("shared"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/a", IDs: []string{"shared"}},
+			{Project: "github.com/acme/tools/b", IDs: []string{"shared"}},
+		}
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return validToken, nil },
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+		got, err := pub.publish(ctx, []*artifact.Artifact{shared})
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		require.Equal(t, "packslip.a.sigstore.json", got[0].Name)
+		require.Equal(t, "packslip.b.sigstore.json", got[1].Name)
+	})
+
+	t.Run("empty ids selecting multiple tools with same install selector returns duplicate selector error", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		bar := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo"},
+		}
+		tokenCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return validToken, nil
+			},
+		}
+		_, err := pub.publish(ctx, []*artifact.Artifact{foo, bar})
+		require.ErrorContains(t, err, "duplicate install selector")
+		require.Zero(t, tokenCalls)
+	})
+}
+
+func TestPublishMultiEntryAuthAndPartialFailure(t *testing.T) {
+	t.Run("wrong caller or issuer fails before any sign call", func(t *testing.T) {
+		for name, claims := range map[string]map[string]any{
+			"wrong caller repo": {
+				"iss":              "https://token.actions.githubusercontent.com",
+				"repository":       "other/tools",
+				"job_workflow_ref": "other/tools/.github/workflows/release.yml@refs/tags/v1.2.3",
+			},
+			"wrong issuer": {
+				"iss":               "https://gitlab.com",
+				"project_path":      "acme/tools",
+				"ci_config_ref_uri": "gitlab.com/acme/tools//.gitlab-ci.yml@refs/tags/v1.2.3",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				dist := t.TempDir()
+				foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+				bar := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+
+				ctx := testGitHubContext(t, dist)
+				ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+				ctx.Config.Packslips = []config.Packslip{
+					{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+					{Project: "github.com/acme/tools/bar", IDs: []string{"bar"}},
+				}
+
+				token := fakeToken(t, claims)
+				signCalls := 0
+				pub := publisher{
+					ambientIDToken: func(stdctx.Context) (string, error) { return token, nil },
+					signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+						signCalls++
+						return nil, errors.New("unexpected sign call")
+					},
+					now:      time.Now,
+					openFile: defaultPublisher().openFile,
+				}
+				_, err := pub.publish(ctx, []*artifact.Artifact{foo, bar})
+				require.Error(t, err)
+				require.Zero(t, signCalls)
+			})
+		}
+	})
+
+	t.Run("matching caller with reusable workflow succeeds for multi-entry", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		bar := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/bar", IDs: []string{"bar"}},
+		}
+
+		token := fakeToken(t, map[string]any{
+			"iss":              "https://token.actions.githubusercontent.com",
+			"repository":       "ACME/Tools",
+			"job_workflow_ref": "org/shared-workflows/.github/workflows/release.yml@refs/tags/v2",
+		})
+		tokenCalls := 0
+		signCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) {
+				tokenCalls++
+				return token, nil
+			},
+			signKeyless: func(_ stdctx.Context, s upstream.Statement, _ string) ([]byte, error) {
+				signCalls++
+				require.Equal(t, "https://github.com/org/shared-workflows/.github/workflows/release.yml@refs/tags/v2", s.Predicate.Identity.KeyID)
+				return []byte(`{"ok":true}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{foo, bar})
+		require.NoError(t, err)
+		require.Equal(t, 1, tokenCalls)
+		require.Equal(t, 2, signCalls)
+		require.Len(t, got, 2)
+	})
+
+	t.Run("second sign failure writes no local bundles and warns about Rekor entries", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		bar := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/bar", IDs: []string{"bar"}},
+		}
+
+		token := fakeToken(t, map[string]any{
+			"iss":              "https://token.actions.githubusercontent.com",
+			"repository":       "acme/tools",
+			"job_workflow_ref": "acme/tools/.github/workflows/release.yml@refs/tags/v1.2.3",
+		})
+		signCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return token, nil },
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				signCalls++
+				if signCalls == 2 {
+					return nil, errors.New("rekor timeout")
+				}
+				return []byte(`{"bundle":"first"}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{foo, bar})
+		require.Nil(t, got)
+		require.ErrorContains(t, err, "packslip.bar.sigstore.json")
+		require.ErrorContains(t, err, "github.com/acme/tools/bar")
+		require.ErrorContains(t, err, "packslip.foo.sigstore.json")
+		require.ErrorContains(t, err, "Rekor")
+		require.ErrorContains(t, err, "rekor timeout")
+
+		_, err = os.Lstat(filepath.Join(dist, "packslip.foo.sigstore.json"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		_, err = os.Lstat(filepath.Join(dist, "packslip.bar.sigstore.json"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("second write failure cleans up first created bundle and preserves racing file", func(t *testing.T) {
+		dist := t.TempDir()
+		foo := makePublishArchiveWithID(t, dist, "foo_linux_amd64.tar.gz", "foo", "foo", []byte("foo"))
+		bar := makePublishArchiveWithID(t, dist, "bar_linux_amd64.tar.gz", "bar", "bar", []byte("bar"))
+		barPath := filepath.Join(dist, "packslip.bar.sigstore.json")
+
+		ctx := testGitHubContext(t, dist)
+		ctx.Config.Release.GitHub = config.Repo{Owner: "acme", Name: "tools"}
+		ctx.Config.Packslips = []config.Packslip{
+			{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			{Project: "github.com/acme/tools/bar", IDs: []string{"bar"}},
+		}
+
+		token := fakeToken(t, map[string]any{
+			"iss":              "https://token.actions.githubusercontent.com",
+			"repository":       "acme/tools",
+			"job_workflow_ref": "acme/tools/.github/workflows/release.yml@refs/tags/v1.2.3",
+		})
+		signCalls := 0
+		pub := publisher{
+			ambientIDToken: func(stdctx.Context) (string, error) { return token, nil },
+			signKeyless: func(stdctx.Context, upstream.Statement, string) ([]byte, error) {
+				signCalls++
+				if signCalls == 2 {
+					// Simulate an external writer racing on the second bundle path.
+					require.NoError(t, os.WriteFile(barPath, []byte("raced-second"), 0o644))
+				}
+				return []byte(`{"bundle":"signed"}`), nil
+			},
+			now:      time.Now,
+			openFile: defaultPublisher().openFile,
+		}
+
+		got, err := pub.publish(ctx, []*artifact.Artifact{foo, bar})
+		require.Nil(t, got)
+		require.ErrorIs(t, err, os.ErrExist)
+		require.ErrorContains(t, err, "packslip.bar.sigstore.json")
+		require.ErrorContains(t, err, "Rekor")
+
+		// First bundle created by this batch must be removed.
+		_, statErr := os.Lstat(filepath.Join(dist, "packslip.foo.sigstore.json"))
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+		// Racing file on second path must not be deleted or overwritten.
+		raced, readErr := os.ReadFile(barPath)
+		require.NoError(t, readErr)
+		require.Equal(t, "raced-second", string(raced))
+	})
 }

@@ -11,7 +11,8 @@ installers such as [mise](https://mise.jdx.dev) can select and verify the right
 download without guessing from file names.
 
 GoReleaser can create and keylessly sign a Packslip manifest for your GitHub.com
-release and upload it as `packslip.sigstore.json`.
+release and upload it as `packslip.sigstore.json`, or publish one manifest per
+tool when a monorepo release ships several tools.
 
 ## Usage
 
@@ -24,7 +25,7 @@ packslips:
   - {}
 ```
 
-You can conditionally disable the manifest with a boolean or template:
+Available options:
 
 ```yaml {filename=".goreleaser.yaml"}
 packslips:
@@ -32,10 +33,61 @@ packslips:
     #
     # Templates: allowed.
     disable: "{{ .IsNightly }}"
+
+    # Packslip project name.
+    # Must match the GitHub release repository (`github.com/<owner>/<repo>`)
+    # or a subpath under it (`github.com/<owner>/<repo>/<subpath>`).
+    #
+    # Default: `github.com/<release.github.owner>/<release.github.name>`.
+    project: github.com/acme/tools/foo
+
+    # Archive IDs from the release upload plan to include in this manifest.
+    # An empty list selects all eligible archives and binaries in the release.
+    # Non-empty IDs that match no eligible release artifacts fail the release.
+    ids:
+      - foo
 ```
 
-At most one enabled entry in `packslips` is supported (disabled sibling entries
-are allowed).
+## Monorepos
+
+When one GitHub release ships several tools, add one `packslips` entry per tool,
+select its archive IDs with `ids`, and set `project` to a subpath under the
+release repository as defined in the Packslip
+[Monorepos](https://packslip.dev/release/v1/#monorepos) specification. For a
+repository `acme/tools` whose archives have the IDs `foo` and `bar`:
+
+```yaml {filename=".goreleaser.yaml"}
+packslips:
+  - ids: [foo]
+    project: github.com/acme/tools/foo
+  - ids: [bar]
+    project: github.com/acme/tools/cmd/bar
+```
+
+This writes and uploads `packslip.foo.sigstore.json` and
+`packslip.cmd-bar.sigstore.json`, each describing only its selected tool.
+
+- Installers select a manifest by its signed `project` name, not its file name.
+- `github.com/<owner>/<repo>` is normalized to lowercase ASCII, while any
+  monorepo `/<subpath>` preserves case. Two active entries cannot resolve to
+  the same canonical `project` (including default vs explicit root entries), nor
+  derive the same or case-equivalent bundle file name (for example,
+  `cmd/bar` and `cmd-bar` both derive `packslip.cmd-bar.sigstore.json`, and
+  `Foo` vs `foo` collide on case-insensitive filesystems).
+- `ids` filters the final GitHub release upload plan (after `release.ids`
+  filtering) by archive ID (`archives[].id`), not build ID. If a non-empty `ids`
+  list matches no eligible release archives or binaries, GoReleaser fails before
+  requesting an OIDC token or creating the release.
+- Leaving `ids` empty selects all eligible release archives and binaries. In a
+  monorepo with multiple tools targeting the same OS/arch/format, set distinct
+  archive `ids` per entry to avoid duplicate-selector errors. Overlapping `ids`
+  across distinct projects with non-colliding bundle names are allowed.
+- All local validation, collision checks, and OIDC signer authorization run
+  before any manifest is signed. Manifests are then signed serially into
+  Sigstore's public Rekor transparency log; if a later signing or file-write
+  step fails, GoReleaser removes local bundle files created by that batch and
+  aborts before creating the GitHub release, but any transparency log entries
+  already written to Rekor cannot be rolled back.
 
 ## GitHub Actions workflow
 
@@ -109,16 +161,17 @@ cosign verify-blob-attestation \
 
 ## Output, discovery, and skips
 
-- The bundle is written to `dist/packslip.sigstore.json` and uploaded to the
-  GitHub release as `packslip.sigstore.json`, the default file name installers
-  look for.
-- `packslip.sigstore.json` is written to `dist` and uploaded directly to the
-  GitHub release. It is not added to `artifacts.json` or registry-based
-  publisher inputs, and it does not affect checksums or checksum signatures.
+- Each bundle is written to `dist` and uploaded to the GitHub release as
+  `packslip.sigstore.json` (for the repository root project) or
+  `packslip.<subpath>.sigstore.json` (for monorepo subpaths, with `/` replaced
+  by `-`).
+- Generated bundles are written to `dist` and uploaded directly to the GitHub
+  release. They are not added to `artifacts.json` or registry-based publisher
+  inputs, and they do not affect checksums or checksum signatures.
 - If you configure custom `publishers.extra_files` with a broad filesystem glob
   matching `dist`, that glob can independently match
-  `dist/packslip.sigstore.json`; use specific globs there if you do not want to
-  upload the bundle elsewhere.
+  `dist/packslip*.sigstore.json`; use specific globs there if you do not want to
+  upload the bundles elsewhere.
 - Packslip manifest creation is skipped when `--skip=packslip`,
   `--skip=publish`, `--snapshot`, `release.disable`, or `release.skip_upload` is
   set, or when no eligible archives or binaries are uploaded. `--skip=sign` does
