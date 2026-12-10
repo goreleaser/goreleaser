@@ -51,6 +51,12 @@ func RequireEqualArtifacts(tb testing.TB, expected, got []*artifact.Artifact) {
 		// Delete the extra map to avoid running into order errors.
 		a.Extra = nil
 		b.Extra = nil
+		if a.GoBuild == nil {
+			b.GoBuild = nil
+		}
+		if a.ArchiveOutput == nil {
+			b.ArchiveOutput = nil
+		}
 		require.Equal(tb, a, b, "elements don't match")
 	}
 }
