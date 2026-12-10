@@ -237,19 +237,23 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 			return err
 		}
 	}
+	binDst := func(binary *artifact.Artifact) string {
+		if arch.StripBinaryDirectory {
+			return filepath.Base(binary.Name)
+		}
+		return binary.Name
+	}
 	// Builds run in parallel and add their binaries as they finish, so an
 	// archive with more than one binary would get them in a different order
-	// from run to run. Sorting them makes the archive reproducible.
+	// from run to run. Writing them sorted makes the archive reproducible.
+	// Only the writes are sorted: the binaries list below keeps the artifact
+	// order, which publishers such as Scoop rely on.
 	sorted := slices.Clone(binaries)
 	slices.SortStableFunc(sorted, func(a, b *artifact.Artifact) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Path, b.Path))
 	})
-	bins := []string{}
 	for _, binary := range sorted {
-		dst := binary.Name
-		if arch.StripBinaryDirectory {
-			dst = filepath.Base(dst)
-		}
+		dst := binDst(binary)
 		if err := a.Add(config.File{
 			Source:      binary.Path,
 			Destination: dst,
@@ -257,7 +261,10 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 		}); err != nil {
 			return fmt.Errorf("failed to add: '%s' -> '%s': %w", binary.Path, dst, err)
 		}
-		bins = append(bins, dst)
+	}
+	bins := make([]string, 0, len(binaries))
+	for _, binary := range binaries {
+		bins = append(bins, binDst(binary))
 	}
 	art := &artifact.Artifact{
 		Type: artifact.UploadableArchive,
