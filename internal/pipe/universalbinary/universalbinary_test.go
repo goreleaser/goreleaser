@@ -3,10 +3,12 @@ package universalbinary
 import (
 	"bytes"
 	"debug/macho"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -537,4 +539,180 @@ func checkUniversalBinary(tb testing.TB, unibin *artifact.Artifact) {
 		require.NoError(tb, f.Close())
 	})
 	require.Len(tb, f.Arches, 2)
+}
+
+func writeFakeMachO(t *testing.T, p string, cpu, subcpu uint32) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	buf := make([]byte, 32)
+	binary.LittleEndian.PutUint32(buf[0:4], macho.Magic64)
+	binary.LittleEndian.PutUint32(buf[4:8], cpu)
+	binary.LittleEndian.PutUint32(buf[8:12], subcpu)
+	require.NoError(t, os.WriteFile(p, buf, 0o755))
+}
+
+func TestUniversalOutputMetadata(t *testing.T) {
+	t.Run("records baseline slice facts independent of order and Replace mode", func(t *testing.T) {
+		for _, replace := range []bool{false, true} {
+			for _, armFirst := range []bool{false, true} {
+				name := fmt.Sprintf("replace=%v/armFirst=%v", replace, armFirst)
+				t.Run(name, func(t *testing.T) {
+					dist := t.TempDir()
+					amdPath := filepath.Join(dist, "amd64", "tool")
+					armPath := filepath.Join(dist, "arm64", "tool")
+					writeFakeMachO(t, amdPath, uint32(macho.CpuAmd64), 3)
+					writeFakeMachO(t, armPath, uint32(macho.CpuArm64), 0)
+
+					amdArt := &artifact.Artifact{
+						Type:    artifact.Binary,
+						Name:    "tool-amd64",
+						Path:    amdPath,
+						Goos:    "darwin",
+						Goarch:  "amd64",
+						Goamd64: "v1",
+						GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+						Extra:   map[string]any{artifact.ExtraID: "app", artifact.ExtraBuilder: "go"},
+					}
+					armArt := &artifact.Artifact{
+						Type:    artifact.Binary,
+						Name:    "tool-arm64",
+						Path:    armPath,
+						Goos:    "darwin",
+						Goarch:  "arm64",
+						Goarm64: "v8.0",
+						GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+						Extra:   map[string]any{artifact.ExtraID: "app", artifact.ExtraBuilder: "go"},
+					}
+
+					ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+						Dist: dist,
+						UniversalBinaries: []config.UniversalBinary{{
+							ID:           "app",
+							IDs:          []string{"app"},
+							NameTemplate: "tool",
+							Replace:      replace,
+						}},
+					})
+					if armFirst {
+						ctx.Artifacts.Add(armArt)
+						ctx.Artifacts.Add(amdArt)
+					} else {
+						ctx.Artifacts.Add(amdArt)
+						ctx.Artifacts.Add(armArt)
+					}
+
+					require.NoError(t, Pipe{}.Run(ctx))
+
+					unibins := ctx.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List()
+					require.Len(t, unibins, 1)
+					require.NotNil(t, unibins[0].UniversalOutput)
+					require.ElementsMatch(t, []artifact.UniversalSlice{
+						{
+							Name:   "tool-amd64",
+							CPU:    uint32(macho.CpuAmd64),
+							SubCPU: 3,
+							GOOS:   "darwin",
+							Target: artifact.GoTarget{GOARCH: "amd64", GOAMD64: "v1"},
+						},
+						{
+							Name:   "tool-arm64",
+							CPU:    uint32(macho.CpuArm64),
+							SubCPU: 0,
+							GOOS:   "darwin",
+							Target: artifact.GoTarget{GOARCH: "arm64", GOARM64: "v8.0"},
+						},
+					}, unibins[0].UniversalOutput.Slices)
+
+					remainingThin := ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List()
+					if replace {
+						require.Empty(t, remainingThin)
+					} else {
+						require.Len(t, remainingThin, 2)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("lipo still succeeds while recording non-baseline, non-Go, single-slice, specialized subtype, and symlink slice facts", func(t *testing.T) {
+		dist := t.TempDir()
+		amdPath := filepath.Join(dist, "amd64", "tool")
+		armPath := filepath.Join(dist, "arm64", "tool")
+		writeFakeMachO(t, amdPath, uint32(macho.CpuAmd64), 8) // specialized x86_64h subtype
+		writeFakeMachO(t, armPath, uint32(macho.CpuArm64), 0)
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			UniversalBinaries: []config.UniversalBinary{{
+				ID:           "app",
+				IDs:          []string{"app"},
+				NameTemplate: "tool",
+			}},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    "tool-amd64-v3",
+			Path:    amdPath,
+			Goos:    "darwin",
+			Goarch:  "amd64",
+			Goamd64: "v3",
+			GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+			Extra:   map[string]any{artifact.ExtraID: "app", artifact.ExtraBuilder: "go"},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type:    artifact.Binary,
+			Name:    "tool-arm64-rust",
+			Path:    armPath,
+			Goos:    "darwin",
+			Goarch:  "arm64",
+			Goarm64: "v8.2,lse",
+			Extra:   map[string]any{artifact.ExtraID: "app", artifact.ExtraBuilder: "rust"},
+		})
+
+		require.NoError(t, Pipe{}.Run(ctx))
+		unibins := ctx.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List()
+		require.Len(t, unibins, 1)
+		require.NotNil(t, unibins[0].UniversalOutput)
+		require.Len(t, unibins[0].UniversalOutput.Slices, 2)
+		require.Equal(t, uint32(8), unibins[0].UniversalOutput.Slices[0].SubCPU)
+		require.Equal(t, "v3", unibins[0].UniversalOutput.Slices[0].Target.GOAMD64)
+		require.Empty(t, unibins[0].UniversalOutput.Slices[0].UnsupportedReason)
+		require.Contains(t, unibins[0].UniversalOutput.Slices[1].UnsupportedReason, `"rust"`)
+
+		t.Run("symlink slice", func(t *testing.T) {
+			d := t.TempDir()
+			realPath := filepath.Join(d, "real")
+			linkPath := filepath.Join(d, "link")
+			writeFakeMachO(t, realPath, uint32(macho.CpuAmd64), 3)
+			if err := os.Symlink(realPath, linkPath); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("symlink creation unavailable on windows: %v", err)
+				}
+				require.NoError(t, err)
+			}
+			c := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: d,
+				UniversalBinaries: []config.UniversalBinary{{
+					ID:           "app",
+					IDs:          []string{"app"},
+					NameTemplate: "tool",
+				}},
+			})
+			c.Artifacts.Add(&artifact.Artifact{
+				Type:    artifact.Binary,
+				Name:    "tool-link",
+				Path:    linkPath,
+				Goos:    "darwin",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				GoBuild: &artifact.GoBuildOutput{OutputKind: artifact.GoOutputExecutable},
+				Extra:   map[string]any{artifact.ExtraID: "app", artifact.ExtraBuilder: "go"},
+			})
+			require.NoError(t, Pipe{}.Run(c))
+			got := c.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List()
+			require.Len(t, got, 1)
+			require.Len(t, got[0].UniversalOutput.Slices, 1)
+			require.Contains(t, got[0].UniversalOutput.Slices[0].UnsupportedReason, "not a regular file")
+		})
+	})
 }

@@ -147,10 +147,41 @@ cosign verify-blob-attestation \
 
 ## What is described
 
-- Single default-level Go executables packaged in `tar.gz` or `zip` archives,
-  or uploaded as raw binaries (`formats: [binary]`).
+- Go executables packaged in `tar`, `tar.gz` (`tgz`), `tar.xz` (`txz`), `tar.zst`
+  (`tzst`), `zip`, `gz`, or `xz` archives, or uploaded as raw binaries
+  (`formats: [binary]`). Format aliases (`tgz`, `txz`, `tzst`) keep their
+  uploaded file names and download URLs while signing canonical Packslip format
+  tokens (`tar.gz`, `tar.xz`, `tar.zst`). Formats outside this allowlist (such
+  as `tar.bz2`, bare `zst`/`bz2`, or `7z`) fail validation if selected.
+- Multi-executable container archives (`tar*` and `zip`) when every executable
+  in the archive shares the same normalized target platform and variant, and
+  installs to a unique command name. Non-executable extra files (such as
+  `README.md` or safe unrelated symlinks) stay outside `bin`. Container `bin`
+  entries record exact archive paths (preserving `wrap_in_directory` and
+  `strip_binary_directory`), sorted deterministically by path.
+- Bare outputs (`binary` -> `raw`, `gz`, and `xz`) containing a single Go
+  executable. `bin.path` is the uploaded file name (with `.gz`/`.xz` stripped
+  for compressed bare outputs) and `bin.name` tracks the build binary's base
+  command name (with `.exe` stripped).
+- Go target variants mapped from explicit Go build settings: baseline levels
+  (`GOAMD64=v1`, `GO386=sse2`, `GOARM64=v8.0` without extra features,
+  `GOMIPS`/`GOMIPS64=hardfloat`, `GOPPC64=power8`, `GORISCV64=rva20u64`,
+  `GOARM=5` or `5,softfloat`, and `GOARM=6`/`7` with default/hardfloat ABI)
+  omit `variant` so installers select them by default. Non-baseline levels
+  (`GOAMD64` `v2`/`v3`/`v4`, `GO386=softfloat`, `GOARM=6,softfloat`/`7,softfloat`,
+  `GOMIPS`/`GOMIPS64=softfloat`, `GOPPC64` `power9`/`power10`, `GORISCV64`
+  `rva22u64`/`rva23u64`, and non-baseline `GOARM64` levels or `lse`/`crypto`
+  features) emit an explicit opt-in `variant`.
+- Verified macOS universal binaries built by `universal_binaries` from an exact
+  baseline Go `darwin/amd64` (`v1`) and `darwin/arm64` (`v8.0`) pair (in either
+  `replace: true` or `replace: false` mode), emitted with `os: "darwin"` and
+  `arch`/`variant` omitted. Non-baseline, single-slice, specialized-subtype, or
+  unproven universal binaries fail validation if selected.
 - Only archives and binaries selected for the GitHub release (including
-  `release.ids` filtering).
+  `release.ids` filtering). Unsupported selected outputs fail preflight before
+  requesting an OIDC token or creating the release; use `packslips[].ids` (or
+  `release.ids`) to exclude unsupported sibling archives.
+- No Linux `libc` or `requires.libs` metadata is inferred or emitted.
 - The final bytes produced after signing, notarizing, and artifact refresh.
 - Asset file names using ASCII letters, digits, `.`, `_`, and `-` without a
   leading or trailing `.` (to prevent GitHub from rewriting asset names after

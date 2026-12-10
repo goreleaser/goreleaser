@@ -4,10 +4,12 @@ package packslip
 
 import (
 	"cmp"
+	"debug/macho"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,9 +19,15 @@ import (
 	upstream "github.com/jdx/packslip/go"
 )
 
+const (
+	machoSubCPUAmd64All = 3
+	machoSubCPUArm64All = 0
+)
+
 var (
 	strictSemverPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
 	majorMinorPattern   = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((?:-.+|\+.+)?)$`)
+	goarm64BasePattern  = regexp.MustCompile(`^(v8\.[0-9]|v9\.[0-5])$`)
 )
 
 // StatementCandidate binds a GoReleaser artifact to its final upload name and
@@ -95,7 +103,7 @@ func PrepareStatement(candidates []StatementCandidate) (PreparedStatement, error
 			return PreparedStatement{}, fmt.Errorf("packslip: cannot describe %q: %s", uploadName, out.UnsupportedReason)
 		}
 
-		format, err := resolveFormat(a)
+		format, bare, err := resolveFormat(a)
 		if err != nil {
 			return PreparedStatement{}, fmt.Errorf("packslip: cannot describe %q: %w", uploadName, err)
 		}
@@ -108,7 +116,7 @@ func PrepareStatement(candidates []StatementCandidate) (PreparedStatement, error
 			return PreparedStatement{}, fmt.Errorf("packslip: artifact %q: %w", uploadName, err)
 		}
 
-		described, err := describe(a, out, uploadName, format, c.DownloadURL)
+		described, err := describe(out, uploadName, format, bare, c.DownloadURL)
 		if err != nil {
 			return PreparedStatement{}, fmt.Errorf("packslip: cannot describe %q: %w", uploadName, err)
 		}
@@ -131,8 +139,8 @@ func PrepareStatement(candidates []StatementCandidate) (PreparedStatement, error
 		}
 		if prev, dup := seenSelectors[sel]; dup {
 			return PreparedStatement{}, fmt.Errorf(
-				"packslip: duplicate install selector (%s/%s, format %s) for %q and %q",
-				described.OS, described.Arch, described.Format, prev, uploadName,
+				"packslip: duplicate install selector (%s, format %s) for %q and %q",
+				formatTarget(described.OS, described.Arch, described.Variant), described.Format, prev, uploadName,
 			)
 		}
 		seenSelectors[sel] = uploadName
@@ -195,65 +203,247 @@ func BuildStatement(meta StatementMetadata, prepared PreparedStatement, identity
 	return statement, nil
 }
 
-func describe(a *artifact.Artifact, out *artifact.ArchiveOutput, uploadName, format, downloadURL string) (upstream.Artifact, error) {
-	if !isSupportedOS(out.GOOS) {
-		return upstream.Artifact{}, fmt.Errorf("unsupported GOOS %q", out.GOOS)
+type resolvedTarget struct {
+	os        string
+	arch      string
+	variant   string
+	universal bool
+}
+
+func (r resolvedTarget) String() string {
+	if r.universal {
+		return path.Join(r.os, "universal")
 	}
-	arch, variant, err := validateGoTarget(out.Target)
-	if err != nil {
-		return upstream.Artifact{}, err
+	return formatTarget(r.os, r.arch, r.variant)
+}
+
+func formatTarget(osName, arch, variant string) string {
+	parts := []string{osName}
+	if arch != "" {
+		parts = append(parts, arch)
+	}
+	if variant != "" {
+		parts = append(parts, variant)
+	}
+	return path.Join(parts...)
+}
+
+func memberLabel(m artifact.ArchiveMember) string {
+	if m.EntryName != "" {
+		return m.EntryName
+	}
+	if m.RawBasename != "" {
+		return m.RawBasename
+	}
+	return "<unnamed>"
+}
+
+func describe(out *artifact.ArchiveOutput, uploadName, format string, bare bool, downloadURL string) (upstream.Artifact, error) {
+	if len(out.Members) == 0 {
+		return upstream.Artifact{}, errors.New("archive output has no executable members")
 	}
 
-	var bin upstream.Bin
-	switch a.Type {
-	case artifact.UploadableBinary:
-		if err := validateSingleFileName("raw binary basename", out.RawBasename); err != nil {
+	var firstTarget resolvedTarget
+	for i, m := range out.Members {
+		rt, err := resolveMemberTarget(m)
+		if err != nil {
 			return upstream.Artifact{}, err
 		}
-		bin = upstream.NewBareBin(uploadName, format, out.RawBasename)
-		if bin.Name == "" {
-			return upstream.Artifact{}, fmt.Errorf("raw binary basename %q has empty command name", out.RawBasename)
+		if i == 0 {
+			firstTarget = rt
+			continue
 		}
-	case artifact.UploadableArchive:
-		if err := validateArchiveEntryPath(out.EntryName); err != nil {
+		if rt != firstTarget {
+			return upstream.Artifact{}, fmt.Errorf(
+				"archive contains executables for mismatched targets: %q (%s) and %q (%s)",
+				memberLabel(out.Members[0]), firstTarget, memberLabel(m), rt,
+			)
+		}
+	}
+
+	var bins []upstream.Bin
+	if bare {
+		if len(out.Members) != 1 {
+			return upstream.Artifact{}, fmt.Errorf("bare format %q requires exactly 1 executable, got %d", format, len(out.Members))
+		}
+		m := out.Members[0]
+		if err := validateSingleFileName("bare binary basename", m.RawBasename); err != nil {
 			return upstream.Artifact{}, err
 		}
-		bin = upstream.NewBin(out.EntryName)
-		if bin.Name == "" {
-			return upstream.Artifact{}, fmt.Errorf("archive entry %q has empty command name", out.EntryName)
+		bin := upstream.NewBareBin(uploadName, format, m.RawBasename)
+		if bin.Path == "" {
+			return upstream.Artifact{}, fmt.Errorf("bare artifact %q has empty decompressed path", uploadName)
 		}
-	default:
-		return upstream.Artifact{}, fmt.Errorf("unsupported artifact type %s", a.Type)
+		if bin.Name == "" {
+			return upstream.Artifact{}, fmt.Errorf("bare binary basename %q has empty command name", m.RawBasename)
+		}
+		bins = []upstream.Bin{bin}
+	} else {
+		bins = make([]upstream.Bin, 0, len(out.Members))
+		seenPaths := make(map[string]struct{}, len(out.Members))
+		seenCommands := make(map[string]string, len(out.Members))
+		for _, m := range out.Members {
+			if err := validateArchiveEntryPath(m.EntryName); err != nil {
+				return upstream.Artifact{}, err
+			}
+			if _, dup := seenPaths[m.EntryName]; dup {
+				return upstream.Artifact{}, fmt.Errorf("duplicate archive entry %q", m.EntryName)
+			}
+			seenPaths[m.EntryName] = struct{}{}
+
+			bin := upstream.NewBin(m.EntryName)
+			if bin.Name == "" {
+				return upstream.Artifact{}, fmt.Errorf("archive entry %q has empty command name", m.EntryName)
+			}
+			cmdKey := bin.Name
+			if firstTarget.os == "windows" {
+				cmdKey = strings.ToLower(cmdKey)
+			}
+			if prev, dup := seenCommands[cmdKey]; dup {
+				return upstream.Artifact{}, fmt.Errorf("duplicate command name %q for archive entries %q and %q", bin.Name, prev, m.EntryName)
+			}
+			seenCommands[cmdKey] = m.EntryName
+			bins = append(bins, bin)
+		}
+		slices.SortFunc(bins, func(a, b upstream.Bin) int {
+			if c := cmp.Compare(a.Path, b.Path); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Name, b.Name)
+		})
 	}
 
 	return upstream.Artifact{
 		Name:    uploadName,
-		OS:      out.GOOS,
-		Arch:    arch,
-		Variant: variant,
+		OS:      firstTarget.os,
+		Arch:    firstTarget.arch,
+		Variant: firstTarget.variant,
 		URL:     downloadURL,
 		Format:  format,
-		Bin:     []upstream.Bin{bin},
+		Bin:     bins,
 	}, nil
 }
 
-func resolveFormat(a *artifact.Artifact) (string, error) {
+func resolveMemberTarget(m artifact.ArchiveMember) (resolvedTarget, error) {
+	if len(m.UniversalSlices) > 0 || m.Target.GOARCH == "all" {
+		if err := validateUniversalMember(m); err != nil {
+			return resolvedTarget{}, err
+		}
+		return resolvedTarget{
+			os:        "darwin",
+			universal: true,
+		}, nil
+	}
+	if !isSupportedOS(m.GOOS) {
+		return resolvedTarget{}, fmt.Errorf("unsupported GOOS %q", m.GOOS)
+	}
+	arch, variant, err := validateGoTarget(m.Target)
+	if err != nil {
+		return resolvedTarget{}, err
+	}
+	return resolvedTarget{
+		os:      m.GOOS,
+		arch:    arch,
+		variant: variant,
+	}, nil
+}
+
+func validateUniversalMember(m artifact.ArchiveMember) error {
+	if m.GOOS != "darwin" {
+		return fmt.Errorf("universal binary requires GOOS \"darwin\", got %q", m.GOOS)
+	}
+	if m.Target.GOARCH != "all" {
+		return fmt.Errorf("universal binary requires GOARCH \"all\", got %q", m.Target.GOARCH)
+	}
+	if err := checkUnsetTargetFields(m.Target); err != nil {
+		return fmt.Errorf("universal binary: %w", err)
+	}
+	if len(m.UniversalSlices) == 0 {
+		return errors.New("universal binary has no recorded slice metadata")
+	}
+	if len(m.UniversalSlices) != 2 {
+		return fmt.Errorf("universal binary must contain exactly 2 baseline darwin slices (amd64 and arm64), got %d", len(m.UniversalSlices))
+	}
+
+	var hasAMD64, hasARM64 bool
+	for _, s := range m.UniversalSlices {
+		label := s.Name
+		if label == "" {
+			label = fmt.Sprintf("cpu=0x%x/subcpu=%d", s.CPU, s.SubCPU)
+		}
+		if s.UnsupportedReason != "" {
+			return fmt.Errorf("universal binary slice %q: %s", label, s.UnsupportedReason)
+		}
+		if s.GOOS != "darwin" {
+			return fmt.Errorf("universal binary slice %q has unsupported GOOS %q (expected \"darwin\")", label, s.GOOS)
+		}
+		if err := checkUnsetTargetFields(s.Target); err != nil {
+			return fmt.Errorf("universal binary slice %q: %w", label, err)
+		}
+		switch s.Target.GOARCH {
+		case "amd64":
+			if s.CPU != uint32(macho.CpuAmd64) || s.SubCPU != machoSubCPUAmd64All {
+				return fmt.Errorf("universal binary slice %q has unsupported Mach-O header cpu=0x%x subcpu=%d for darwin/amd64", label, s.CPU, s.SubCPU)
+			}
+			if s.Target.GOAMD64 == "" {
+				return fmt.Errorf("universal binary slice %q is missing explicit GOAMD64=\"v1\" baseline proof", label)
+			}
+			if s.Target.GOAMD64 != "v1" {
+				return fmt.Errorf("universal binary slice %q has non-baseline GOAMD64 %q (expected \"v1\")", label, s.Target.GOAMD64)
+			}
+			if hasAMD64 {
+				return fmt.Errorf("universal binary has duplicate darwin/amd64 slice %q", label)
+			}
+			hasAMD64 = true
+		case "arm64":
+			if s.CPU != uint32(macho.CpuArm64) || s.SubCPU != machoSubCPUArm64All {
+				return fmt.Errorf("universal binary slice %q has unsupported Mach-O header cpu=0x%x subcpu=%d for darwin/arm64", label, s.CPU, s.SubCPU)
+			}
+			if s.Target.GOARM64 == "" {
+				return fmt.Errorf("universal binary slice %q is missing explicit GOARM64=\"v8.0\" baseline proof", label)
+			}
+			if s.Target.GOARM64 != "v8.0" {
+				return fmt.Errorf("universal binary slice %q has non-baseline GOARM64 %q (expected \"v8.0\")", label, s.Target.GOARM64)
+			}
+			if hasARM64 {
+				return fmt.Errorf("universal binary has duplicate darwin/arm64 slice %q", label)
+			}
+			hasARM64 = true
+		default:
+			return fmt.Errorf("universal binary slice %q has unsupported GOARCH %q (expected \"amd64\" or \"arm64\")", label, s.Target.GOARCH)
+		}
+	}
+	if !hasAMD64 || !hasARM64 {
+		return errors.New("universal binary must contain both baseline darwin/amd64 and darwin/arm64 slices")
+	}
+	return nil
+}
+
+func resolveFormat(a *artifact.Artifact) (format string, bare bool, err error) {
 	raw := artifact.ExtraOr(*a, artifact.ExtraFormat, "")
 	switch a.Type {
 	case artifact.UploadableBinary:
 		if raw != "binary" {
-			return "", fmt.Errorf("unsupported raw binary format %q", raw)
+			return "", false, fmt.Errorf("unsupported raw binary format %q", raw)
 		}
-		return "raw", nil
+		return "raw", true, nil
 	case artifact.UploadableArchive:
 		switch raw {
-		case "tar.gz", "zip":
-			return raw, nil
+		case "tar", "zip":
+			return raw, false, nil
+		case "tar.gz", "tgz":
+			return "tar.gz", false, nil
+		case "tar.xz", "txz":
+			return "tar.xz", false, nil
+		case "tar.zst", "tzst":
+			return "tar.zst", false, nil
+		case "gz", "xz":
+			return raw, true, nil
 		default:
-			return "", fmt.Errorf("unsupported archive format %q", raw)
+			return "", false, fmt.Errorf("unsupported archive format %q", raw)
 		}
 	default:
-		return "", fmt.Errorf("unsupported artifact type %s", a.Type)
+		return "", false, fmt.Errorf("unsupported artifact type %s", a.Type)
 	}
 }
 
@@ -282,91 +472,136 @@ func goTarget(t artifact.GoTarget) upstream.GoTarget {
 	}
 }
 
-// validateGoTarget requires an explicit supported default-level Go target.
-// It checks target fields directly instead of trusting an empty upstream
-// Variant as proof that the build used the default level.
+// validateGoTarget validates Go target settings and maps them to canonical
+// Packslip architecture and variant tokens.
 func validateGoTarget(t artifact.GoTarget) (arch, variant string, err error) {
 	if err := checkUnsetTargetFields(t); err != nil {
 		return "", "", err
 	}
 
+	normalized := t
 	switch t.GOARCH {
 	case "amd64":
-		if t.GOAMD64 != "" && t.GOAMD64 != "v1" {
-			return "", "", fmt.Errorf("non-default GOAMD64 %q is not supported", t.GOAMD64)
+		switch t.GOAMD64 {
+		case "", "v1", "v2", "v3", "v4":
+		default:
+			return "", "", fmt.Errorf("unsupported GOAMD64 %q", t.GOAMD64)
 		}
 	case "arm64":
-		if t.GOARM64 != "" && t.GOARM64 != "v8.0" {
-			return "", "", fmt.Errorf("non-default GOARM64 %q is not supported", t.GOARM64)
-		}
-	case "386":
-		if t.GO386 != "" && t.GO386 != "sse2" {
-			return "", "", fmt.Errorf("non-default GO386 %q is not supported", t.GO386)
-		}
-	case "arm":
-		if err := validateDefaultGoarm(t.GOARM, t.FloatABI); err != nil {
+		canonical, err := canonicalizeGoarm64(t.GOARM64)
+		if err != nil {
 			return "", "", err
 		}
+		normalized.GOARM64 = canonical
+	case "386":
+		switch t.GO386 {
+		case "", "sse2", "softfloat":
+		default:
+			return "", "", fmt.Errorf("unsupported GO386 %q", t.GO386)
+		}
+	case "arm":
+		ver, abi, err := validateGoarm(t.GOARM, t.FloatABI)
+		if err != nil {
+			return "", "", err
+		}
+		normalized.GOARM = ver
+		normalized.FloatABI = abi
 	case "ppc64", "ppc64le":
-		if t.GOPPC64 != "" && t.GOPPC64 != "power8" {
-			return "", "", fmt.Errorf("non-default GOPPC64 %q is not supported", t.GOPPC64)
+		switch t.GOPPC64 {
+		case "", "power8", "power9", "power10":
+		default:
+			return "", "", fmt.Errorf("unsupported GOPPC64 %q", t.GOPPC64)
 		}
 	case "riscv64":
-		if t.GORISCV64 != "" && t.GORISCV64 != "rva20u64" {
-			return "", "", fmt.Errorf("non-default GORISCV64 %q is not supported", t.GORISCV64)
+		switch t.GORISCV64 {
+		case "", "rva20u64", "rva22u64", "rva23u64":
+		default:
+			return "", "", fmt.Errorf("unsupported GORISCV64 %q", t.GORISCV64)
 		}
 	case "mips", "mipsle", "mips64", "mips64le":
-		if t.GOMIPS != "" && t.GOMIPS != "hardfloat" {
-			return "", "", fmt.Errorf("non-default GOMIPS %q is not supported", t.GOMIPS)
+		switch t.GOMIPS {
+		case "", "hardfloat", "softfloat":
+		default:
+			return "", "", fmt.Errorf("unsupported GOMIPS %q", t.GOMIPS)
 		}
 	case "s390x", "loong64":
 	default:
 		return "", "", fmt.Errorf("unsupported GOARCH %q", t.GOARCH)
 	}
 
-	ut := goTarget(t)
+	ut := goTarget(normalized)
 	arch = ut.Arch()
 	variant = ut.Variant()
 	if arch == "" {
 		return "", "", fmt.Errorf("unsupported GOARCH %q", t.GOARCH)
 	}
-	if variant != "" {
-		return "", "", fmt.Errorf("non-default Go variant %q is not supported", variant)
-	}
 	return arch, variant, nil
 }
 
-func validateDefaultGoarm(goarm, floatABI string) error {
+func canonicalizeGoarm64(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	parts := strings.Split(raw, ",")
+	base := parts[0]
+	if !goarm64BasePattern.MatchString(base) {
+		return "", fmt.Errorf("unsupported GOARM64 %q", raw)
+	}
+	var hasLSE, hasCrypto bool
+	for _, feat := range parts[1:] {
+		switch feat {
+		case "lse":
+			if hasLSE {
+				return "", fmt.Errorf("duplicate GOARM64 feature %q in %q", feat, raw)
+			}
+			hasLSE = true
+		case "crypto":
+			if hasCrypto {
+				return "", fmt.Errorf("duplicate GOARM64 feature %q in %q", feat, raw)
+			}
+			hasCrypto = true
+		default:
+			return "", fmt.Errorf("unsupported GOARM64 %q", raw)
+		}
+	}
+	out := []string{base}
+	if hasLSE {
+		out = append(out, "lse")
+	}
+	if hasCrypto {
+		out = append(out, "crypto")
+	}
+	return strings.Join(out, ","), nil
+}
+
+func validateGoarm(goarm, floatABI string) (ver, abi string, err error) {
 	if goarm == "" {
-		return errors.New("GOARM must be set explicitly for arm targets")
+		return "", "", errors.New("GOARM must be set explicitly for arm targets")
 	}
 	ver, inlineABI, hasComma := strings.Cut(goarm, ",")
 	if hasComma && inlineABI != "softfloat" && inlineABI != "hardfloat" {
-		return fmt.Errorf("unsupported GOARM %q", goarm)
+		return "", "", fmt.Errorf("unsupported GOARM %q", goarm)
 	}
-	abi := inlineABI
+	abi = inlineABI
 	if floatABI != "" {
 		if floatABI != "softfloat" && floatABI != "hardfloat" {
-			return fmt.Errorf("unsupported ARM float ABI %q", floatABI)
+			return "", "", fmt.Errorf("unsupported ARM float ABI %q", floatABI)
 		}
 		if inlineABI != "" && inlineABI != floatABI {
-			return fmt.Errorf("conflicting GOARM %q and float ABI %q", goarm, floatABI)
+			return "", "", fmt.Errorf("conflicting GOARM %q and float ABI %q", goarm, floatABI)
 		}
 		abi = floatABI
 	}
 	switch ver {
 	case "5":
-		if abi != "" && abi != "softfloat" {
-			return fmt.Errorf("non-default GOARM %q with float ABI %q is not supported", ver, abi)
+		if abi == "hardfloat" {
+			return "", "", fmt.Errorf("unsupported GOARM %q with float ABI %q", ver, abi)
 		}
 	case "6", "7":
-		if abi != "" && abi != "hardfloat" {
-			return fmt.Errorf("non-default GOARM %q with float ABI %q is not supported", ver, abi)
-		}
 	default:
-		return fmt.Errorf("unsupported GOARM %q", goarm)
+		return "", "", fmt.Errorf("unsupported GOARM %q", goarm)
 	}
-	return nil
+	return ver, abi, nil
 }
 
 func checkUnsetTargetFields(t artifact.GoTarget) error {
