@@ -10,6 +10,11 @@ release, so your users can validate if the downloaded files are correct.
 By default, this file lists each checksum alongside its artifact name.
 Use the `checksum` section to customize it.
 
+With the default SHA-256 algorithm, run `sha256sum --check <checksums-file>`
+from the directory containing the downloaded files to verify a combined
+checksum file. Filenames containing backslashes or newlines are escaped in
+this file so that the verifier can read them.
+
 ```yaml {filename=".goreleaser.yaml"}
 checksum:
   # You can change the name of the checksums file.
