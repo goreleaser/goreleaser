@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	errNoArtifacts = errors.New("there are no artifacts to checksum")
-	lock           sync.Mutex
+	errNoArtifacts  = errors.New("there are no artifacts to checksum")
+	lock            sync.Mutex
+	filenameEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
 )
 
 // Pipe for checksums.
@@ -138,6 +139,11 @@ func refreshAll(ctx *context.Context, filepath string) error {
 		return err
 	}
 
+	// sort to ensure the signature is deterministic downstream
+	slices.SortFunc(artifactList, func(a, b *artifact.Artifact) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+
 	g := semerrgroup.New(ctx.Parallelism)
 	sumLines := make([]string, len(artifactList))
 	for i, artifact := range artifactList {
@@ -166,19 +172,6 @@ func refreshAll(ctx *context.Context, filepath string) error {
 	}
 	defer file.Close()
 
-	// sort to ensure the signature is deterministic downstream
-	slices.SortFunc(sumLines, func(a, b string) int {
-		// sort by the filename of a checksum line ("{checksum}  {filename}\n")
-		_, nameA, okA := strings.Cut(a, "  ")
-		_, nameB, okB := strings.Cut(b, "  ")
-		if !okA {
-			nameA = a
-		}
-		if !okB {
-			nameB = b
-		}
-		return cmp.Compare(nameA, nameB)
-	})
 	_, err = file.WriteString(strings.Join(sumLines, ""))
 	return err
 }
@@ -217,5 +210,8 @@ func checksums(algorithm string, a *artifact.Artifact) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf("%v  %v\n", sha, a.Name), nil
+	if strings.ContainsAny(a.Name, "\\\n") {
+		return fmt.Sprintf("\\%s  %s\n", sha, filenameEscaper.Replace(a.Name)), nil
+	}
+	return fmt.Sprintf("%s  %s\n", sha, a.Name), nil
 }

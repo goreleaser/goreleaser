@@ -7,6 +7,11 @@ weight: 150
 GoReleaser generates a `project_1.0.0_checksums.txt` file and uploads it with the
 release, so your users can validate if the downloaded files are correct.
 
+With the default SHA-256 algorithm, run `sha256sum --check <checksums-file>`
+from the directory containing the downloaded files to verify a combined
+checksum file. Filenames containing backslashes or newlines are escaped in
+this file so that the verifier can read them.
+
 The `checksum` section allows customizations of the filename:
 
 ```yaml {filename=".goreleaser.yaml"}
