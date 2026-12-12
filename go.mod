@@ -9,6 +9,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/agnivade/levenshtein v1.2.2
+	github.com/anchore/ar v0.0.0-20261211142333-3987d8d4c456
 	github.com/atc0005/go-teams-notify/v2 v2.14.0
 	github.com/avast/retry-go/v4 v4.7.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
@@ -16,7 +17,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/awslabs/amazon-ecr-credential-helper/ecr-login v0.13.0
-	github.com/blakesmith/ar v0.0.0-20190502131153-809d4375e1fb
 	github.com/bluesky-social/indigo v0.0.0-20240813042137-4006c0eca043
 	github.com/caarlos0/env/v11 v11.4.2
 	github.com/caarlos0/go-reddit/v3 v3.0.1
@@ -34,7 +34,7 @@ require (
 	github.com/google/ko v0.19.1
 	github.com/goreleaser/fileglob v1.4.1
 	github.com/goreleaser/go-shellwords v1.0.13
-	github.com/goreleaser/nfpm/v2 v2.49.1
+	github.com/goreleaser/nfpm/v2 v2.49.2
 	github.com/goreleaser/quill v0.0.0-20260630015114-8310f3e9a321
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/invopop/jsonschema v0.14.0
