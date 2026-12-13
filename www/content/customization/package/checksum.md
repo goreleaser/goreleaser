@@ -91,7 +91,9 @@ For example, `app_linux.tar.gz` and `app_windows.zip` get
 `app_linux.tar.gz.sha256` and `app_windows.zip.sha256`. Each file contains
 only the checksum.
 
-If you set a custom `name_template`, make sure it produces a different filename
-for each artifact. Otherwise, later checksums overwrite earlier ones.
+If you customize `name_template`, give each checksum its own path and keep
+it separate from all artifact paths. For example, `{{ .ArtifactName }}` alone
+overwrites each archive with its checksum. The default `.{{ .Algorithm }}`
+suffix keeps the archives above intact.
 
 {{< g_templates >}}
