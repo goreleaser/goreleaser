@@ -231,8 +231,9 @@ func debArchVariant(art *artifact.Artifact) string {
 
 func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*artifact.Artifact) error {
 	// TODO: improve this.
-	infoArch := artifacts[0].Goarch + artifacts[0].Goarm + artifacts[0].Gomips                                                          // key used for the ConventionalFileName et al
-	arch := infoArch + artifacts[0].Go386 + artifacts[0].Goamd64 + artifacts[0].Goarm64 + artifacts[0].Goppc64 + artifacts[0].Goriscv64 // unique arch key
+	goarm64 := groupGoarm64(artifacts)
+	infoArch := artifacts[0].Goarch + artifacts[0].Goarm + artifacts[0].Gomips                                             // key used for the ConventionalFileName et al
+	arch := infoArch + artifacts[0].Go386 + artifacts[0].Goamd64 + goarm64 + artifacts[0].Goppc64 + artifacts[0].Goriscv64 // unique arch key
 	infoPlatform := artifacts[0].Goos
 
 	// msix is the only Windows format, and it only packages Windows binaries.
@@ -319,8 +320,11 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		return err
 	}
 
+	templateArtifact := *artifacts[0]
+	templateArtifact.Goarm64 = goarm64
+
 	t := tmpl.New(ctx).
-		WithArtifact(artifacts[0]).
+		WithArtifact(&templateArtifact).
 		WithExtraFields(tmpl.Fields{
 			"Release":     overridden.Release,
 			"Epoch":       overridden.Epoch,
@@ -675,7 +679,7 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		Goos:      artifacts[0].Goos,
 		Goarch:    artifacts[0].Goarch,
 		Goarm:     artifacts[0].Goarm,
-		Goarm64:   artifacts[0].Goarm64,
+		Goarm64:   goarm64,
 		Gomips:    artifacts[0].Gomips,
 		Goamd64:   artifacts[0].Goamd64,
 		Go386:     artifacts[0].Go386,
@@ -690,6 +694,22 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		},
 	})
 	return nil
+}
+
+// groupGoarm64 returns the single non-empty Goarm64 variant across grouped
+// artifacts, or empty if none is set or multiple distinct variants are present.
+func groupGoarm64(artifacts []*artifact.Artifact) string {
+	var variant string
+	for _, art := range artifacts {
+		if art.Goarm64 == "" {
+			continue
+		}
+		if variant != "" && variant != art.Goarm64 {
+			return ""
+		}
+		variant = art.Goarm64
+	}
+	return variant
 }
 
 func setupLintian(ctx *context.Context, lintian []string, packageName, format, arch string) (*files.Content, error) {

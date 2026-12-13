@@ -172,12 +172,86 @@ func TestContextPackageARM64Variants(t *testing.T) {
 		})
 		require.NoError(t, nfpm.Pipe{}.Default(v9Ctx))
 		require.NoError(t, nfpm.Pipe{}.Run(v9Ctx))
+		require.Len(t, v9Ctx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List(), 1)
 		selected := contextArtifacts(v9Ctx, config.DockerV2{
 			IDs:       []string{"packages"},
 			Platforms: []string{"linux/arm64"},
 		})
 		require.Empty(t, selected)
 	})
+
+	for _, tc := range []struct {
+		name     string
+		zigFirst bool
+	}{
+		{name: "mixed zig and go v9 package (zig first)", zigFirst: true},
+		{name: "mixed zig and go v9 package (go v9 first)", zigFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mixedCtx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "mybin",
+				Dist:        t.TempDir(),
+				NFPMs: []config.NFPM{{
+					ID:               "packages",
+					IDs:              []string{"zig", "go"},
+					Formats:          []string{"deb"},
+					Maintainer:       "Example <example@example.com>",
+					FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}_{{ .Arm64 }}",
+				}},
+			}, testctx.WithVersion("1.0.0"))
+
+			zigSrc := filepath.Join(t.TempDir(), "helper")
+			goSrc := filepath.Join(t.TempDir(), "mybin")
+			require.NoError(t, os.WriteFile(zigSrc, []byte("zig"), 0o755))
+			require.NoError(t, os.WriteFile(goSrc, []byte("v9.0"), 0o755))
+
+			zigArt := &artifact.Artifact{
+				Name:   "helper",
+				Path:   zigSrc,
+				Goos:   "linux",
+				Goarch: "arm64",
+				Target: "aarch64-linux-gnu",
+				Type:   artifact.Binary,
+				Extra:  artifact.Extras{artifact.ExtraID: "zig"},
+			}
+			goArt := &artifact.Artifact{
+				Name:    "mybin",
+				Path:    goSrc,
+				Goos:    "linux",
+				Goarch:  "arm64",
+				Goarm64: "v9.0",
+				Target:  "linux_arm64_v9.0",
+				Type:    artifact.Binary,
+				Extra:   artifact.Extras{artifact.ExtraID: "go"},
+			}
+			if tc.zigFirst {
+				mixedCtx.Artifacts.Add(zigArt)
+				mixedCtx.Artifacts.Add(goArt)
+			} else {
+				mixedCtx.Artifacts.Add(goArt)
+				mixedCtx.Artifacts.Add(zigArt)
+			}
+
+			require.NoError(t, nfpm.Pipe{}.Default(mixedCtx))
+			require.NoError(t, nfpm.Pipe{}.Run(mixedCtx))
+			mixedPkgs := mixedCtx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List()
+			require.Len(t, mixedPkgs, 1)
+			require.Equal(t, "v9.0", mixedPkgs[0].Goarm64)
+
+			bareSelected := contextArtifacts(mixedCtx, config.DockerV2{
+				IDs:       []string{"packages"},
+				Platforms: []string{"linux/arm64"},
+			})
+			require.Empty(t, bareSelected)
+
+			v9Selected := contextArtifacts(mixedCtx, config.DockerV2{
+				IDs:       []string{"packages"},
+				Platforms: []string{"linux/arm64/v9"},
+			})
+			require.Len(t, v9Selected, 1)
+			require.Equal(t, "mybin_arm64_v9.0.deb", v9Selected[0].Name)
+		})
+	}
 }
 
 func TestContextCPUVariants(t *testing.T) {

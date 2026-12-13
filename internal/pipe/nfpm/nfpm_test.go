@@ -2510,6 +2510,73 @@ func TestRunPreservesGoarm64AndTarget(t *testing.T) {
 	}, got)
 }
 
+func TestRunPreservesGoarm64WithMixedBinaries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		zigFirst bool
+	}{
+		{name: "zig first then go v9", zigFirst: true},
+		{name: "go v9 first then zig", zigFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dist := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "mybin",
+				Dist:        dist,
+				NFPMs: []config.NFPM{{
+					ID:               "packages",
+					IDs:              []string{"zig", "go"},
+					Maintainer:       "me@me",
+					Formats:          []string{"deb"},
+					FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}_{{ .Arm64 }}",
+				}},
+			}, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
+
+			zigPath := filepath.Join(dist, "zig", "helper")
+			goPath := filepath.Join(dist, "go", "mybin")
+			require.NoError(t, os.MkdirAll(filepath.Dir(zigPath), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Dir(goPath), 0o755))
+			require.NoError(t, os.WriteFile(zigPath, []byte("zig"), 0o755))
+			require.NoError(t, os.WriteFile(goPath, []byte("go"), 0o755))
+
+			zigArt := &artifact.Artifact{
+				Name:   "helper",
+				Path:   zigPath,
+				Goos:   "linux",
+				Goarch: "arm64",
+				Target: "aarch64-linux-gnu",
+				Type:   artifact.Binary,
+				Extra:  map[string]any{artifact.ExtraID: "zig"},
+			}
+			goArt := &artifact.Artifact{
+				Name:    "mybin",
+				Path:    goPath,
+				Goos:    "linux",
+				Goarch:  "arm64",
+				Goarm64: "v9.0",
+				Target:  "linux_arm64_v9.0",
+				Type:    artifact.Binary,
+				Extra:   map[string]any{artifact.ExtraID: "go"},
+			}
+			if tc.zigFirst {
+				ctx.Artifacts.Add(zigArt)
+				ctx.Artifacts.Add(goArt)
+			} else {
+				ctx.Artifacts.Add(goArt)
+				ctx.Artifacts.Add(zigArt)
+			}
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			pkgs := ctx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List()
+			require.Len(t, pkgs, 1)
+			require.Equal(t, "v9.0", pkgs[0].Goarm64)
+			require.Equal(t, "mybin_arm64_v9.0.deb", pkgs[0].Name)
+		})
+	}
+}
+
 func sources(contents files.Contents) []string {
 	result := make([]string, 0, len(contents))
 	for _, f := range contents {
