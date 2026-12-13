@@ -83,6 +83,103 @@ func TestContextPackageCPUVariants(t *testing.T) {
 	}
 }
 
+func TestContextPackageARM64Variants(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "mybin",
+		Dist:        t.TempDir(),
+		NFPMs: []config.NFPM{{
+			ID:               "packages",
+			IDs:              []string{"cli"},
+			Formats:          []string{"deb"},
+			Maintainer:       "Example <example@example.com>",
+			FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}_{{ .Arm64 }}",
+		}},
+	}, testctx.WithVersion("1.0.0"))
+	for _, variant := range []string{"v8.0", "v9.0"} {
+		src := filepath.Join(t.TempDir(), "mybin")
+		require.NoError(t, os.WriteFile(src, []byte(variant), 0o755))
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:    "mybin",
+			Path:    src,
+			Goos:    "linux",
+			Goarch:  "arm64",
+			Goarm64: variant,
+			Type:    artifact.Binary,
+			Extra:   artifact.Extras{artifact.ExtraID: "cli"},
+		})
+	}
+	require.NoError(t, nfpm.Pipe{}.Default(ctx))
+	require.NoError(t, nfpm.Pipe{}.Run(ctx))
+	packages := ctx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List()
+	require.Len(t, packages, 2)
+
+	for _, tc := range []struct {
+		platform, expectedDir, variant string
+	}{
+		{"linux/arm64", "linux/arm64", "v8.0"},
+		{"linux/arm64/v8", "linux/arm64", "v8.0"},
+		{"linux/arm64/v9", "linux/arm64/v9", "v9.0"},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			d := config.DockerV2{IDs: []string{"packages"}, Platforms: []string{tc.platform}}
+			selected := contextArtifacts(ctx, d)
+			require.Len(t, selected, 1)
+			require.Equal(t, "mybin_arm64_"+tc.variant+".deb", selected[0].Name)
+
+			dir, err := makeContext(d, selected, "./testdata/Dockerfile")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+			for _, pkg := range packages {
+				target := filepath.Join(dir, tc.expectedDir, pkg.Name)
+				if pkg != selected[0] {
+					require.NoFileExists(t, target)
+					continue
+				}
+				if tc.platform != tc.expectedDir {
+					require.NoFileExists(t, filepath.Join(dir, tc.platform, pkg.Name))
+				}
+				want, err := os.ReadFile(pkg.Path)
+				require.NoError(t, err)
+				got, err := os.ReadFile(target)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+		})
+	}
+
+	t.Run("bare linux/arm64 skips v9-only package", func(t *testing.T) {
+		v9Ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "mybin",
+			Dist:        t.TempDir(),
+			NFPMs: []config.NFPM{{
+				ID:               "packages",
+				IDs:              []string{"cli"},
+				Formats:          []string{"deb"},
+				Maintainer:       "Example <example@example.com>",
+				FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}_{{ .Arm64 }}",
+			}},
+		}, testctx.WithVersion("1.0.0"))
+		src := filepath.Join(t.TempDir(), "mybin")
+		require.NoError(t, os.WriteFile(src, []byte("v9.0"), 0o755))
+		v9Ctx.Artifacts.Add(&artifact.Artifact{
+			Name:    "mybin",
+			Path:    src,
+			Goos:    "linux",
+			Goarch:  "arm64",
+			Goarm64: "v9.0",
+			Type:    artifact.Binary,
+			Extra:   artifact.Extras{artifact.ExtraID: "cli"},
+		})
+		require.NoError(t, nfpm.Pipe{}.Default(v9Ctx))
+		require.NoError(t, nfpm.Pipe{}.Run(v9Ctx))
+		selected := contextArtifacts(v9Ctx, config.DockerV2{
+			IDs:       []string{"packages"},
+			Platforms: []string{"linux/arm64"},
+		})
+		require.Empty(t, selected)
+	})
+}
+
 func TestContextCPUVariants(t *testing.T) {
 	for _, arch := range []struct {
 		name, baseline, other string

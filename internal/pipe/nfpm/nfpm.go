@@ -675,11 +675,13 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		Goos:      artifacts[0].Goos,
 		Goarch:    artifacts[0].Goarch,
 		Goarm:     artifacts[0].Goarm,
+		Goarm64:   artifacts[0].Goarm64,
 		Gomips:    artifacts[0].Gomips,
 		Goamd64:   artifacts[0].Goamd64,
 		Go386:     artifacts[0].Go386,
 		Goppc64:   artifacts[0].Goppc64,
 		Goriscv64: artifacts[0].Goriscv64,
+		Target:    artifacts[0].Target,
 		Extra: map[string]any{
 			artifact.ExtraID:     fpm.ID,
 			artifact.ExtraFormat: format,
