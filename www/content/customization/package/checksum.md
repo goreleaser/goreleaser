@@ -91,9 +91,13 @@ For example, `app_linux.tar.gz` and `app_windows.zip` get
 `app_linux.tar.gz.sha256` and `app_windows.zip.sha256`. Each file contains
 only the checksum.
 
-If you customize `name_template`, give each checksum its own path and keep
-it separate from all artifact paths. For example, `{{ .ArtifactName }}` alone
-overwrites each archive with its checksum. The default `.{{ .Algorithm }}`
-suffix keeps the archives above intact.
+If you customize `name_template`, give each checksum a unique local path
+that differs from every artifact path. Each checksum must also have a
+unique name among all published release assets.
+
+For example, `{{ .ArtifactName }}` alone overwrites the archives above with
+their checksums. With `formats: [binary]`, the files can be in different
+directories but still have the same name on GitHub Releases. The default
+`.{{ .Algorithm }}` suffix avoids both collisions in these examples.
 
 {{< g_templates >}}
