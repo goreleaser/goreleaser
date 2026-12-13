@@ -7,7 +7,8 @@ weight: 150
 GoReleaser generates a `project_1.0.0_checksums.txt` file and uploads it with the
 release, so your users can validate if the downloaded files are correct.
 
-The `checksum` section allows customizations of the filename:
+By default, this file lists each checksum alongside its artifact name.
+Use the `checksum` section to customize it.
 
 ```yaml {filename=".goreleaser.yaml"}
 checksum:
@@ -40,7 +41,7 @@ checksum:
   algorithm: sha256
 
   # If true, will create one checksum file for each artifact.
-  split: true
+  split: false
 
   # IDs of artifacts to include in the checksums file.
   #
@@ -51,7 +52,7 @@ checksum:
     - bar
 
   # Disable the generation/upload of the checksum file.
-  disable: true
+  disable: false
 
   # You can add extra pre-existing files to the checksums file.
   # The filename on the checksum will be the last part of the path (base).
@@ -75,5 +76,22 @@ checksum:
     - src: LICENSE.tpl
       dst: LICENSE.txt
 ```
+
+## One checksum file per artifact
+
+To generate separate files, set `split: true` and omit `name_template` to use
+the default `{{ .ArtifactName }}.{{ .Algorithm }}`.
+
+```yaml {filename=".goreleaser.yaml"}
+checksum:
+  split: true
+```
+
+For example, `app_linux.tar.gz` and `app_windows.zip` get
+`app_linux.tar.gz.sha256` and `app_windows.zip.sha256`. Each file contains
+only the checksum.
+
+If you set a custom `name_template`, make sure it produces a different filename
+for each artifact. Otherwise, later checksums overwrite earlier ones.
 
 {{< g_templates >}}
