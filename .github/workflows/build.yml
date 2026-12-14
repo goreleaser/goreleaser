@@ -90,7 +90,7 @@ jobs:
             echo "::warning::Snapcraft installation failed; skipping tests that require Snapcraft"
             echo "SKIP_SNAP=true" >> "$GITHUB_ENV"
           fi
-      - uses: crazy-max/ghaction-upx@c83f378efc804f828e988debb88ed6116feb2368 # v4.0.0
+      - uses: crazy-max/ghaction-upx@835d1b5f38e9e1d41855ba83b41b81f380a53642 # v4.1.0
         with:
           install-only: true
       - name: install-flatpak-makeself
@@ -157,7 +157,7 @@ jobs:
         run: |
           rustup default stable
           cargo binstall cargo-zigbuild
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: setup-poetry
         # uv installs poetry into ~/.local/bin in about 2s. The dedicated
         # action built a virtualenv with pip instead, which took 13s on ubuntu
