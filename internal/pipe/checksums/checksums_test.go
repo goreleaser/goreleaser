@@ -163,6 +163,32 @@ func TestPipeSplit(t *testing.T) {
 	}
 }
 
+func TestPipeEscapesFilenames(t *testing.T) {
+	const sum = "61d034473102d7dac305902770471fd50f4c5b26f6831a56dd90b5184b3c30fc"
+	folder := t.TempDir()
+	file := filepath.Join(folder, "binary")
+	require.NoError(t, os.WriteFile(file, []byte("some string"), 0o644))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: folder,
+		Checksum: config.Checksum{
+			Algorithm:    "sha256",
+			NameTemplate: "checksums.txt",
+		},
+	})
+	for _, name := range []string{"aXb", "a\\b", "a\nb"} {
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name: name,
+			Path: file,
+			Type: artifact.UploadableBinary,
+		})
+	}
+
+	require.NoError(t, Pipe{}.Run(ctx))
+	data, err := os.ReadFile(filepath.Join(folder, "checksums.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "\\"+sum+"  a\\nb\n"+sum+"  aXb\n"+"\\"+sum+"  a\\\\b\n", string(data))
+}
+
 func TestRefreshModifying(t *testing.T) {
 	const binary = "binary"
 	folder := t.TempDir()
