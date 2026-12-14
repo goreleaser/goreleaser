@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/blakesmith/ar"
+	"github.com/anchore/ar"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
@@ -2237,7 +2237,8 @@ func debControlField(tb testing.TB, path, field string) string {
 	require.NoError(tb, err)
 	defer f.Close()
 
-	reader := ar.NewReader(f)
+	reader, err := ar.NewReader(f)
+	require.NoError(tb, err)
 	for {
 		hdr, err := reader.Next()
 		if errors.Is(err, io.EOF) {
@@ -2482,7 +2483,8 @@ func debDataFile(tb testing.TB, path, name string) string {
 	require.NoError(tb, err)
 	defer f.Close()
 
-	reader := ar.NewReader(f)
+	reader, err := ar.NewReader(f)
+	require.NoError(tb, err)
 	for {
 		hdr, err := reader.Next()
 		if errors.Is(err, io.EOF) {
