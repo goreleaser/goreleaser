@@ -4,7 +4,7 @@ linkTitle: Homebrew Bottles
 weight: 91
 ---
 
-{{< g_version "v2.21" >}}
+{{< g_version "v2.21-unreleased" >}}
 
 GoReleaser can publish a regular _Homebrew Formula_ that works the way
 `homebrew-core` formulas do:
