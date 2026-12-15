@@ -2,7 +2,10 @@ package bottle
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
+	"debug/macho"
+	"encoding/binary"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +19,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/golden"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/universalbinary"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
@@ -26,7 +30,7 @@ func TestTagsFor(t *testing.T) {
 	for in, want := range map[string][]string{
 		"darwin/arm64":  {"arm64_monterey"},
 		"darwin/amd64":  {"monterey"},
-		"darwin/all":    {"arm64_monterey", "monterey"},
+		"darwin/all":    nil,
 		"linux/arm64":   {"arm64_linux"},
 		"linux/amd64":   {"x86_64_linux"},
 		"linux/arm":     nil,
@@ -679,7 +683,7 @@ func TestFormulaReplacingUniversalBinary(t *testing.T) {
 			require.NoError(t, ctx.Artifacts.Remove(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))))
 			path := filepath.Join(ctx.Config.Dist, "foo_darwin_all", "foo")
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-			require.NoError(t, os.WriteFile(path, []byte("universal"), 0o755))
+			writeUniversal(t, path, macho.CpuAmd64, macho.CpuArm64)
 			ctx.Artifacts.Add(&artifact.Artifact{
 				Type:   artifact.UniversalBinary,
 				Name:   "foo",
@@ -723,7 +727,7 @@ func TestFormulaUniversalBinarySliceBinary(t *testing.T) {
 	require.NoError(t, ctx.Artifacts.Remove(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))))
 	path := filepath.Join(ctx.Config.Dist, "foo_darwin_all", "foo")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte("universal"), 0o755))
+	writeUniversal(t, path, macho.CpuAmd64, macho.CpuArm64)
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Type:   artifact.UniversalBinary,
 		Name:   "foo",
@@ -846,4 +850,87 @@ func TestFormulaBuildDir(t *testing.T) {
 			require.Contains(t, out, tt.want)
 		})
 	}
+}
+
+// thinMachO is the start of a 64-bit Mach-O file for cpu: the magic, the CPU
+// type and the subtype, which is all the universal binary pipe reads.
+func thinMachO(cpu macho.Cpu) []byte {
+	b := make([]byte, 32)
+	binary.LittleEndian.PutUint32(b[0:], macho.Magic64)
+	binary.LittleEndian.PutUint32(b[4:], uint32(cpu))
+	return b
+}
+
+// writeUniversal writes a fat Mach-O file at path holding one slice per cpu.
+func writeUniversal(t *testing.T, path string, cpus ...macho.Cpu) {
+	t.Helper()
+	hdr := []uint32{macho.MagicFat, uint32(len(cpus))}
+	offset := uint32(4096)
+	var body []byte
+	for _, cpu := range cpus {
+		slice := thinMachO(cpu)
+		hdr = append(hdr, uint32(cpu), 0, offset+uint32(len(body)), uint32(len(slice)), 12)
+		body = append(body, slice...)
+	}
+	var buf bytes.Buffer
+	require.NoError(t, binary.Write(&buf, binary.BigEndian, hdr))
+	buf.Write(make([]byte, int(offset)-buf.Len()))
+	buf.Write(body)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o755))
+}
+
+// TestBottleUniversalBinaryTagsItsSlices runs the universal binary pipe over
+// an arm64-only darwin build. It records the result as darwin/all like any
+// other universal binary, but it holds no Intel slice, so publishing it as
+// an Intel bottle would pour a binary that cannot run.
+func TestBottleUniversalBinaryTagsItsSlices(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	require.NoError(t, ctx.Artifacts.Remove(artifact.And(
+		artifact.ByType(artifact.Binary),
+		artifact.ByGoos("darwin"),
+		artifact.ByGoarch("amd64"),
+	)))
+	for _, a := range ctx.Artifacts.Filter(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))).List() {
+		require.NoError(t, os.WriteFile(a.Path, thinMachO(macho.CpuArm64), 0o755))
+	}
+	ctx.Config.Builds[0].Targets = []string{"darwin_arm64_v8.0", "linux_amd64_v1", "linux_arm64_v8.0"}
+	ctx.Config.UniversalBinaries = []config.UniversalBinary{{Replace: true}}
+	require.NoError(t, universalbinary.Pipe{}.Default(ctx))
+	require.NoError(t, universalbinary.Pipe{}.Run(ctx))
+	require.Len(t, ctx.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List(), 1)
+
+	require.NoError(t, Archive{}.Run(ctx))
+	var tags []string
+	for _, b := range ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottle)).List() {
+		tags = append(tags, artifact.MustExtra[string](*b, extraTag))
+	}
+	require.ElementsMatch(t, []string{"arm64_monterey", "arm64_linux", "x86_64_linux"}, tags)
+
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, "arm64_monterey:")
+	require.NotContains(t, out, " monterey:")
+}
+
+// TestBottleUniversalBinaryNotFat rejects a universal binary that is not a
+// fat Mach-O file rather than guessing which slices it holds.
+func TestBottleUniversalBinaryNotFat(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	require.NoError(t, ctx.Artifacts.Remove(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))))
+	path := filepath.Join(ctx.Config.Dist, "foo_darwin_all", "foo")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, thinMachO(macho.CpuArm64), 0o755))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Type:   artifact.UniversalBinary,
+		Name:   "foo",
+		Path:   path,
+		Goos:   "darwin",
+		Goarch: "all",
+		Extra: map[string]any{
+			artifact.ExtraID:       "foo",
+			artifact.ExtraReplaces: true,
+		},
+	})
+	require.ErrorContains(t, Archive{}.Run(ctx), "not a universal binary")
 }
