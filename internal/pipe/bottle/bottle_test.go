@@ -945,9 +945,9 @@ func TestFormulaLdflagsBuildEnv(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		"build env":                  {ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
+		"build env":                   {ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
 		"build env wins over ambient": {ambient: "1", ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
-		"target env":                 {ldflags: "-X main.os={{ .Env.GOOS }}", wantErr: "different ldflags per target"},
+		"target env":                  {ldflags: "-X main.os={{ .Env.GOOS }}", wantErr: "different ldflags per target"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := setup(t, baseConfig(), true)
