@@ -86,7 +86,9 @@ func (t Target) fullGoarm() string {
 	return t.Goarm + "," + t.Abi
 }
 
-func (t Target) env() []string {
+// Env returns the GOOS, GOARCH and related variables the Go builder sets for
+// the target, after build.env.
+func (t Target) Env() []string {
 	return []string{
 		"GOOS=" + t.Goos,
 		"GOARCH=" + t.Goarch,

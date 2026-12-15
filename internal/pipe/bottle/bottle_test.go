@@ -934,3 +934,39 @@ func TestBottleUniversalBinaryNotFat(t *testing.T) {
 	})
 	require.ErrorContains(t, Archive{}.Run(ctx), "not a universal binary")
 }
+
+// TestFormulaLdflagsBuildEnv renders ldflags with the environment the Go
+// builder renders them with: ctx.Env, then the build's rendered env, then the
+// target's GOOS, GOARCH and friends.
+func TestFormulaLdflagsBuildEnv(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ambient string
+		ldflags string
+		want    string
+		wantErr string
+	}{
+		"build env":                  {ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
+		"build env wins over ambient": {ambient: "1", ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
+		"target env":                 {ldflags: "-X main.os={{ .Env.GOOS }}", wantErr: "different ldflags per target"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			if tt.ambient != "" {
+				ctx.Env["CGO_ENABLED"] = tt.ambient
+			}
+			ctx.Config.Builds[0].Ldflags = []string{tt.ldflags}
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "set install")
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, out, tt.want)
+			if tt.ambient != "" {
+				require.Equal(t, tt.ambient, ctx.Env["CGO_ENABLED"])
+			}
+		})
+	}
+}
