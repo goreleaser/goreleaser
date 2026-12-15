@@ -378,18 +378,22 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 		return nil, err
 	}
 
-	var envs [][]string
+	var targets []targetBuild
 	for _, b := range bins {
-		e, err := artifactEnvs(ctx, id, build, b)
+		tb, err := targetBuilds(ctx, id, build, b)
 		if err != nil {
 			return nil, err
 		}
-		envs = append(envs, e...)
+		targets = append(targets, tb...)
 	}
 
+	// Render ldflags per target the way the Go builder does: with the
+	// target's binary and the environment its go build ran with, which is
+	// ctx.Env, then the rendered build.env, then GOOS, GOARCH and friends.
 	var ldflags string
-	for i, b := range bins {
-		l, err := tmpl.New(ctx).WithArtifact(b).Apply(strings.Join(build.Ldflags, " "))
+	for i, tb := range targets {
+		env := slices.Concat(ctx.Env.Strings(), tb.env, tb.target.Env())
+		l, err := tmpl.New(ctx).WithEnvS(env).WithArtifact(tb.bin).Apply(strings.Join(build.Ldflags, " "))
 		if err != nil {
 			return nil, err
 		}
@@ -451,6 +455,10 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 	}
 	cmd := fmt.Sprintf(`system "go", "build", %s, %s`, stdArgs, rubyQuote(main))
 
+	envs := make([][]string, 0, len(targets))
+	for _, tb := range targets {
+		envs = append(envs, tb.env)
+	}
 	cgo, err := cgoEnabled(id, envs)
 	if err != nil {
 		return nil, err
@@ -476,59 +484,66 @@ func block(head string, lines []string) []string {
 	return append(out, "end")
 }
 
-// artifactEnvs renders build.env for every Go build that produced b: its own
-// target for a binary, and each darwin target of the build for a universal
-// binary, which records no target because it merges the darwin slices.
-func artifactEnvs(ctx *context.Context, id string, build config.Build, b *artifact.Artifact) ([][]string, error) {
+// targetBuild is one go build that produced a bottled binary.
+type targetBuild struct {
+	bin    *artifact.Artifact // the binary that go build wrote
+	target golang.Target
+	env    []string // build.env, rendered as the Go builder rendered it
+}
+
+// targetBuilds returns every Go build that produced b: its own target for a
+// binary, and each darwin target of the build for a universal binary, which
+// records no target because it merges the darwin slices.
+func targetBuilds(ctx *context.Context, id string, build config.Build, b *artifact.Artifact) ([]targetBuild, error) {
 	if b.Type != artifact.UniversalBinary {
 		if b.Target == "" {
 			return nil, fmt.Errorf("build %q: binary %q has no build target; set install", id, b.Name)
 		}
-		env, err := targetEnv(ctx, build, b, b.Target)
+		tb, err := newTargetBuild(ctx, build, b, b.Target)
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w", id, err)
 		}
-		return [][]string{env}, nil
+		return []targetBuild{tb}, nil
 	}
-	var envs [][]string
+	var tbs []targetBuild
 	for _, target := range build.Targets {
 		if !strings.HasPrefix(target, "darwin_") {
 			continue
 		}
-		env, err := targetEnv(ctx, build, b, target)
+		tb, err := newTargetBuild(ctx, build, b, target)
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w", id, err)
 		}
-		envs = append(envs, env)
+		tbs = append(tbs, tb)
 	}
-	if len(envs) == 0 {
+	if len(tbs) == 0 {
 		return nil, fmt.Errorf("build %q: no darwin target for universal binary %q; set install", id, b.Name)
 	}
-	return envs, nil
+	return tbs, nil
 }
 
-// targetEnv renders build.env for one Go build target the way the Go builder
-// does: on a fresh copy of ctx.Env (base.TemplateEnv sets each rendered entry
+// newTargetBuild renders build.env for one Go build target the way the Go
+// builder does: on a fresh copy of ctx.Env (base.TemplateEnv sets each rendered entry
 // on the template's env, and tmpl.New shares ctx.Env, so one target's value
 // would otherwise be read back by the next), with the target's build options
 // (.Name, .Path, .Ext, .Target) and the fields of the binary that build
 // produced. For a universal binary that is the slice, rebuilt from b and the
 // target.
-func targetEnv(ctx *context.Context, build config.Build, b *artifact.Artifact, target string) ([]string, error) {
+func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifact, target string) (targetBuild, error) {
 	parsed, err := golang.Default.Parse(target)
 	if err != nil {
-		return nil, fmt.Errorf("%w; set install", err)
+		return targetBuild{}, fmt.Errorf("%w; set install", err)
 	}
+	t := parsed.(golang.Target)
 	opts, err := base.OptionsForTarget(ctx, build, parsed, artifact.ExtraOr(*b, artifact.ExtraExt, ""))
 	if err != nil {
-		return nil, err
+		return targetBuild{}, err
 	}
 	bin := b
 	if b.Type == artifact.UniversalBinary {
 		// The universal binary's Extra is a copy of one slice's, so its
 		// ExtraBinary names that slice. Rebuild Extra as the Go builder sets
 		// it for this target, so .Binary is this slice's own.
-		t := parsed.(golang.Target)
 		bin = &artifact.Artifact{
 			Type:    artifact.Binary,
 			Name:    opts.Name,
@@ -546,10 +561,14 @@ func targetEnv(ctx *context.Context, build config.Build, b *artifact.Artifact, t
 			},
 		}
 	}
-	return base.TemplateEnv(build.Env, tmpl.New(ctx).
+	env, err := base.TemplateEnv(build.Env, tmpl.New(ctx).
 		WithBuildOptions(*opts).
 		WithEnvS(ctx.Env.Strings()).
 		WithArtifact(bin))
+	if err != nil {
+		return targetBuild{}, err
+	}
+	return targetBuild{bin: bin, target: t, env: env}, nil
 }
 
 // cgoEnabled returns the CGO_ENABLED value in the build's rendered env for
