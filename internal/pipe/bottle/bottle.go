@@ -3,6 +3,8 @@ package bottle
 import (
 	"archive/tar"
 	"compress/gzip"
+	"debug/macho"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -106,7 +108,14 @@ func binaries(ctx *context.Context, cfg config.HomebrewBottle) (map[string][]*ar
 
 	byTag := map[string][]*artifact.Artifact{}
 	for _, art := range ctx.Artifacts.Filter(artifact.And(filters...)).List() {
-		for _, tag := range tagsFor(art.Goos, art.Goarch, cfg.Bottles.MacOS) {
+		tags := tagsFor(art.Goos, art.Goarch, cfg.Bottles.MacOS)
+		if art.Type == artifact.UniversalBinary {
+			var err error
+			if tags, err = universalTags(art.Path, cfg.Bottles.MacOS); err != nil {
+				return nil, err
+			}
+		}
+		for _, tag := range tags {
 			byTag[tag] = append(byTag[tag], art)
 		}
 	}
@@ -123,21 +132,52 @@ func byGoarm64(s string) artifact.Filter {
 	}
 }
 
-// tagsFor maps a GOOS/GOARCH pair to Homebrew bottle tags.
+// tagsFor maps a GOOS/GOARCH pair to Homebrew bottle tags. A universal
+// binary (darwin/all) is tagged by universalTags instead.
 func tagsFor(goos, goarch, macos string) []string {
 	switch goos + "/" + goarch {
 	case "darwin/arm64":
 		return []string{"arm64_" + macos}
 	case "darwin/amd64":
 		return []string{macos}
-	case "darwin/all":
-		return []string{"arm64_" + macos, macos}
 	case "linux/arm64":
 		return []string{"arm64_linux"}
 	case "linux/amd64":
 		return []string{"x86_64_linux"}
 	}
 	return nil
+}
+
+// universalTags returns the macOS bottle tags for the slices a universal
+// binary actually holds, read from its fat header. The artifact says only
+// darwin/all, whatever went into it: a universal binary built from an
+// arm64-only build has no Intel slice, and Homebrew on Intel would pour it.
+func universalTags(path, macos string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var hdr [2]uint32
+	if err := binary.Read(f, binary.BigEndian, &hdr); err != nil || hdr[0] != macho.MagicFat {
+		return nil, fmt.Errorf("%s is not a universal binary", path)
+	}
+	var tags []string
+	for range hdr[1] {
+		// cputype, cpusubtype, offset, size, align
+		var arch [5]uint32
+		if err := binary.Read(f, binary.BigEndian, &arch); err != nil {
+			return nil, fmt.Errorf("%s: could not read fat header: %w", path, err)
+		}
+		switch macho.Cpu(arch[0]) {
+		case macho.CpuArm64:
+			tags = append(tags, "arm64_"+macos)
+		case macho.CpuAmd64:
+			tags = append(tags, macos)
+		}
+	}
+	slices.Sort(tags)
+	return slices.Compact(tags), nil
 }
 
 // bottleFilename is the asset name Homebrew downloads from a non-GitHub
