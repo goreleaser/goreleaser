@@ -393,10 +393,13 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 	var ldflags string
 	for i, tb := range targets {
 		env := slices.Concat(ctx.Env.Strings(), tb.env, tb.target.Env())
-		l, err := tmpl.New(ctx).WithEnvS(env).WithArtifact(tb.bin).Apply(strings.Join(build.Ldflags, " "))
+		// Entries are rendered before joining, so one that renders empty on
+		// a target leaves no stray space behind.
+		rendered, err := tmpl.New(ctx).WithEnvS(env).WithArtifact(tb.bin).Slice(build.Ldflags, tmpl.NonEmpty())
 		if err != nil {
 			return nil, err
 		}
+		l := strings.Join(rendered, " ")
 		if i > 0 && l != ldflags {
 			return nil, fmt.Errorf("build %q renders different ldflags per target (%q and %q), which a single formula cannot reproduce; set install", id, ldflags, l)
 		}
