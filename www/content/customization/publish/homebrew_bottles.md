@@ -48,7 +48,8 @@ A bottle tag carries no CPU feature level, so Homebrew pours an arm64 bottle
 on any ARM64 CPU. Only binaries built for the baseline `goarm64` (`v8.0`) are
 bottled; variants such as `v8.0,lse` are left out, because they cannot run on
 every CPU the tag covers. In the same way, only amd64 binaries matching
-`goamd64` (default `v1`) are bottled.
+`goamd64` (default `v1`) are bottled. The same rules apply to each slice of a
+universal binary: it gets a macOS tag only for the slices that match.
 
 Two binaries that would land at the same path in a bottle (for example, two
 builds producing the same binary name) are an error.

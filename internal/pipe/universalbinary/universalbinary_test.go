@@ -318,6 +318,10 @@ func TestRun(t *testing.T) {
 		require.Len(t, unis, 1)
 		checkUniversalBinary(t, unis[0])
 		require.True(t, artifact.MustExtra[bool](*unis[0], artifact.ExtraReplaces))
+		require.ElementsMatch(t, []artifact.UniversalSlice{
+			{Goarch: "amd64"},
+			{Goarch: "arm64"},
+		}, artifact.MustExtra[[]artifact.UniversalSlice](*unis[0], artifact.ExtraSlices))
 	})
 
 	t.Run("keeping", func(t *testing.T) {
