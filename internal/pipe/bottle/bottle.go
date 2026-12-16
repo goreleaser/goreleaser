@@ -3,8 +3,6 @@ package bottle
 import (
 	"archive/tar"
 	"compress/gzip"
-	"debug/macho"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -95,11 +93,7 @@ func binaries(ctx *context.Context, cfg config.HomebrewBottle) (map[string][]*ar
 	filters := []artifact.Filter{
 		artifact.ByTypes(artifact.Binary, artifact.UniversalBinary),
 		artifact.Or(artifact.ByGoos("darwin"), artifact.ByGoos("linux")),
-		artifact.Or(
-			artifact.And(artifact.ByGoarch("amd64"), artifact.ByGoamd64(cfg.Goamd64)),
-			artifact.And(artifact.ByGoarch("arm64"), byGoarm64(baselineGoarm64)),
-			artifact.ByGoarch("all"),
-		),
+		artifact.Or(byCPU(cfg), artifact.ByGoarch("all")),
 		artifact.OnlyReplacingUnibins,
 	}
 	if len(cfg.IDs) > 0 {
@@ -111,7 +105,7 @@ func binaries(ctx *context.Context, cfg config.HomebrewBottle) (map[string][]*ar
 		tags := tagsFor(art.Goos, art.Goarch, cfg.Bottles.MacOS)
 		if art.Type == artifact.UniversalBinary {
 			var err error
-			if tags, err = universalTags(art.Path, cfg.Bottles.MacOS); err != nil {
+			if tags, err = universalTags(art, cfg); err != nil {
 				return nil, err
 			}
 		}
@@ -123,6 +117,14 @@ func binaries(ctx *context.Context, cfg config.HomebrewBottle) (map[string][]*ar
 		return nil, ErrNoBinaries
 	}
 	return byTag, nil
+}
+
+// byCPU filters binaries whose CPU feature level is safe for a bottle tag.
+func byCPU(cfg config.HomebrewBottle) artifact.Filter {
+	return artifact.Or(
+		artifact.And(artifact.ByGoarch("amd64"), artifact.ByGoamd64(cfg.Goamd64)),
+		artifact.And(artifact.ByGoarch("arm64"), byGoarm64(baselineGoarm64)),
+	)
 }
 
 // byGoarm64 filters by GOARM64, treating missing metadata as the baseline.
@@ -148,36 +150,28 @@ func tagsFor(goos, goarch, macos string) []string {
 	return nil
 }
 
-// universalTags returns the macOS bottle tags for the slices a universal
-// binary actually holds, read from its fat header. The artifact says only
-// darwin/all, whatever went into it: a universal binary built from an
-// arm64-only build has no Intel slice, and Homebrew on Intel would pour it.
-func universalTags(path, macos string) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// universalTags returns the macOS bottle tags for the slices of a universal
+// binary that cfg can bottle, by the same rules as a thin binary. The
+// artifact itself says only darwin/all, whatever went into it: it may have no
+// Intel slice, or one built for a newer CPU than the tag promises.
+func universalTags(art *artifact.Artifact, cfg config.HomebrewBottle) ([]string, error) {
+	merged := artifact.ExtraOr(*art, artifact.ExtraSlices, []artifact.UniversalSlice{})
+	if len(merged) == 0 {
+		return nil, fmt.Errorf("universal binary %s does not record its slices", art.Path)
 	}
-	defer f.Close()
-	var hdr [2]uint32
-	if err := binary.Read(f, binary.BigEndian, &hdr); err != nil || hdr[0] != macho.MagicFat {
-		return nil, fmt.Errorf("%s is not a universal binary", path)
-	}
+	eligible := byCPU(cfg)
 	var tags []string
-	for range hdr[1] {
-		// cputype, cpusubtype, offset, size, align
-		var arch [5]uint32
-		if err := binary.Read(f, binary.BigEndian, &arch); err != nil {
-			return nil, fmt.Errorf("%s: could not read fat header: %w", path, err)
-		}
-		switch macho.Cpu(arch[0]) {
-		case macho.CpuArm64:
-			tags = append(tags, "arm64_"+macos)
-		case macho.CpuAmd64:
-			tags = append(tags, macos)
+	for _, s := range merged {
+		if eligible(&artifact.Artifact{
+			Goos:    art.Goos,
+			Goarch:  s.Goarch,
+			Goamd64: s.Goamd64,
+			Goarm64: s.Goarm64,
+		}) {
+			tags = append(tags, tagsFor(art.Goos, s.Goarch, cfg.Bottles.MacOS)...)
 		}
 	}
-	slices.Sort(tags)
-	return slices.Compact(tags), nil
+	return tags, nil
 }
 
 // bottleFilename is the asset name Homebrew downloads from a non-GitHub

@@ -266,11 +266,21 @@ const (
 	ExtraChecksum   = "Checksum"
 	ExtraChecksumOf = "ChecksumOf"
 	ExtraBuilder    = "Builder"
+	ExtraSlices     = "Slices" // []UniversalSlice of a UniversalBinary
 	ExtranDynLink   = "DynamicallyLinked"
 )
 
 // Extras represents the extra fields in an artifact.
 type Extras map[string]any
+
+// UniversalSlice is one of the binaries merged into a [UniversalBinary],
+// whose own Goarch is only "all".
+type UniversalSlice struct {
+	Goarch  string `json:"goarch"`
+	Goamd64 string `json:"goamd64,omitempty"`
+	Goarm64 string `json:"goarm64,omitempty"`
+	Target  string `json:"target,omitempty"`
+}
 
 func (e Extras) MarshalJSON() ([]byte, error) {
 	m := map[string]any{}

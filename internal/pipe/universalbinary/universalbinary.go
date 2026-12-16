@@ -170,6 +170,7 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 		Infof("creating from %d binaries", len(binaries))
 
 	var inputs []input
+	var merged []artifact.UniversalSlice
 	slices := map[sliceKey]string{}
 	offset := int64(align)
 	for _, f := range binaries {
@@ -184,6 +185,12 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 			return fmt.Errorf("duplicate darwin binary slice for cpu %d subtype %d: %s and %s", cpu, subcpu, previous, f.Path)
 		}
 		slices[key] = f.Path
+		merged = append(merged, artifact.UniversalSlice{
+			Goarch:  f.Goarch,
+			Goamd64: f.Goamd64,
+			Goarm64: f.Goarm64,
+			Target:  f.Target,
+		})
 		inputs = append(inputs, input{
 			data:   data,
 			cpu:    cpu,
@@ -251,6 +258,7 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 	maps.Copy(extra, binaries[0].Extra)
 	extra[artifact.ExtraReplaces] = unibin.Replace
 	extra[artifact.ExtraID] = unibin.ID
+	extra[artifact.ExtraSlices] = merged
 
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Type:   artifact.UniversalBinary,
