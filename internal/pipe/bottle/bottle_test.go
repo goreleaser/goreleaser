@@ -960,20 +960,27 @@ func TestBottleUniversalBinaryWithoutSlices(t *testing.T) {
 func TestFormulaLdflagsBuildEnv(t *testing.T) {
 	for name, tt := range map[string]struct {
 		ambient string
-		ldflags string
+		ldflags []string
 		want    string
 		wantErr string
 	}{
-		"build env":                   {ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
-		"build env wins over ambient": {ambient: "1", ldflags: "-X main.mode={{ .Env.CGO_ENABLED }}", want: `ldflags = "-X main.mode=0"`},
-		"target env":                  {ldflags: "-X main.os={{ .Env.GOOS }}", wantErr: "different ldflags per target"},
+		"build env":                   {ldflags: []string{"-X main.mode={{ .Env.CGO_ENABLED }}"}, want: `ldflags = "-X main.mode=0"`},
+		"build env wins over ambient": {ambient: "1", ldflags: []string{"-X main.mode={{ .Env.CGO_ENABLED }}"}, want: `ldflags = "-X main.mode=0"`},
+		"one entry per target": {
+			ldflags: []string{
+				`{{ if eq .Env.GOOS "darwin" }}-X main.mode=release{{ end }}`,
+				`{{ if eq .Env.GOOS "linux" }}-X main.mode=release{{ end }}`,
+			},
+			want: `ldflags = "-X main.mode=release"`,
+		},
+		"target env": {ldflags: []string{"-X main.os={{ .Env.GOOS }}"}, wantErr: "different ldflags per target"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := setup(t, baseConfig(), true)
 			if tt.ambient != "" {
 				ctx.Env["CGO_ENABLED"] = tt.ambient
 			}
-			ctx.Config.Builds[0].Ldflags = []string{tt.ldflags}
+			ctx.Config.Builds[0].Ldflags = tt.ldflags
 			require.NoError(t, Archive{}.Run(ctx))
 			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
 			if tt.wantErr != "" {
