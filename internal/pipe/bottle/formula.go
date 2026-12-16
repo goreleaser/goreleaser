@@ -120,6 +120,10 @@ func doRun(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseURL
 		return err
 	}
 
+	if cfg.Bottles.GitHubPackages, err = packagesRepo(ctx, cfg); err != nil {
+		return err
+	}
+
 	content, err := buildFormula(ctx, cfg, cl)
 	if err != nil {
 		return err
@@ -176,16 +180,10 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 		return data, err
 	}
 
-	bottles := ctx.Artifacts.Filter(artifact.And(
-		artifact.ByType(artifact.HomebrewBottle),
-		artifact.ByIDs(cfg.Name),
-	)).List()
+	bottles := bottlesOf(ctx, cfg)
 	if len(bottles) == 0 {
 		return data, ErrNoBinaries
 	}
-	slices.SortFunc(bottles, func(a, b *artifact.Artifact) int {
-		return cmp.Compare(bottleOrder(a), bottleOrder(b))
-	})
 
 	var rootURL string
 	for _, b := range bottles {
@@ -209,6 +207,10 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 			Key:    artifact.MustExtra[string](*b, extraTag) + ":",
 			SHA256: sum,
 		})
+	}
+
+	if cfg.Bottles.GitHubPackages != "" {
+		rootURL = "https://" + packagesRegistry + "/v2/" + cfg.Bottles.GitHubPackages
 	}
 
 	width := 0
@@ -294,6 +296,18 @@ func explicitVersion(sourceURL, version string) string {
 }
 
 var plainVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+$`)
+
+// bottlesOf returns cfg's bottles in the order Homebrew lists them.
+func bottlesOf(ctx *context.Context, cfg config.HomebrewBottle) []*artifact.Artifact {
+	bottles := ctx.Artifacts.Filter(artifact.And(
+		artifact.ByType(artifact.HomebrewBottle),
+		artifact.ByIDs(cfg.Name),
+	)).List()
+	slices.SortFunc(bottles, func(a, b *artifact.Artifact) int {
+		return cmp.Compare(bottleOrder(a), bottleOrder(b))
+	})
+	return bottles
+}
 
 // bottleOrder sorts bottles the way Homebrew writes them: macOS ARM, macOS
 // Intel, then Linux.
@@ -769,6 +783,13 @@ func doPublish(ctx *context.Context, formula *artifact.Artifact, cl client.Clien
 	case "auto":
 		if ctx.Semver.Prerelease != "" {
 			return pipe.Skip("prerelease detected with 'auto' upload, skipping homebrew publish")
+		}
+	}
+
+	if cfg.Bottles.GitHubPackages != "" {
+		// The formula points at these images, so they go up before it does.
+		if err := pushBottles(ctx, cfg, packagesRegistry); err != nil {
+			return fmt.Errorf("could not push bottles to GitHub Packages: %w", err)
 		}
 	}
 

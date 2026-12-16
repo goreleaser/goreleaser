@@ -1911,6 +1911,9 @@
 							"$ref": "#/$defs/HomebrewBottleFile"
 						},
 						"type": "array"
+					},
+					"github_packages": {
+						"type": "string"
 					}
 				},
 				"additionalProperties": false,

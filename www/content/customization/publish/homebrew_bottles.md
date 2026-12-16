@@ -57,6 +57,34 @@ builds producing the same binary name) are an error.
 Bottles are named `<name>-<version>.<tag>.bottle.tar.gz`, which is the name
 Homebrew downloads from the formula's `root_url`.
 
+## GitHub Packages
+
+By default Homebrew downloads the bottles from the release. Set
+`bottles.github_packages` to host them on GitHub Packages (`ghcr.io`) instead,
+as homebrew-core does:
+
+```yaml {filename=".goreleaser.yaml"}
+homebrew_bottles:
+  - bottles:
+      github_packages: user/homebrew-tap
+```
+
+The bottles of a release are pushed as one OCI image index,
+`ghcr.io/user/tap/<name>:<version>`, right before the formula is published, and
+the formula's `root_url` points there. As Homebrew does, the repository is
+lowercased and loses its `homebrew-` prefix. The index carries the metadata
+Homebrew reads before it pours a bottle: its download and installed size, the
+executables in it, and what it was built for. The bottles are still uploaded to
+the release.
+
+GoReleaser logs in with your Docker credentials (`docker login ghcr.io`), or
+with `GITHUB_TOKEN` when there are none. The token needs the `packages: write`
+permission.
+
+> [!WARNING]
+> GitHub creates new packages as private, and Homebrew cannot pour a private
+> bottle without credentials. Make the package public after the first release.
+
 ## Building from source
 
 By default the formula's `install` block rebuilds each bottled binary with
@@ -140,6 +168,11 @@ homebrew_bottles:
       files:
         - src: completions/myproject.zsh
           dst: share/zsh/site-functions/_myproject
+
+      # Host the bottles on GitHub Packages, in this owner/repository,
+      # instead of downloading them from the release.
+      # Templates: allowed.
+      github_packages: user/homebrew-tap
 
     # Replaces the default `go build` install block (source builds only).
     install: |

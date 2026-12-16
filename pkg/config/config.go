@@ -252,6 +252,10 @@ type HomebrewBottleSpec struct {
 	MacOS string `yaml:"macos,omitempty" json:"macos,omitempty"`
 	// Files are extra files to put in the bottle, relative to the keg.
 	Files []HomebrewBottleFile `yaml:"files,omitempty" json:"files,omitempty"`
+	// GitHubPackages is the owner/repository on ghcr.io to push the bottles
+	// to, usually the tap's. When empty, Homebrew downloads them from the
+	// release.
+	GitHubPackages string `yaml:"github_packages,omitempty" json:"github_packages,omitempty"`
 }
 
 // HomebrewBottleFile is an extra file packed into a bottle.
