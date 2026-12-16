@@ -4,11 +4,13 @@ import (
 	stdctx "context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,4 +271,97 @@ func TestPublishSkipsPush(t *testing.T) {
 	ctx.Context = canceled
 	formula := ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottleFormula)).List()[0]
 	require.ErrorContains(t, doPublish(ctx, formula, client.NewMock()), "skip_upload is set")
+}
+
+// ghcrLike serves a registry that refuses, as GitHub Packages did, a
+// manifest pushed while another one is still creating the repository, and
+// optionally refuses the first denyFirst manifest pushes outright.
+type ghcrLike struct {
+	next      http.Handler
+	denyFirst int
+
+	mu       sync.Mutex
+	created  map[string]bool
+	creating map[string]bool
+	puts     int
+}
+
+func newGHCRLike(denyFirst int) *ghcrLike {
+	return &ghcrLike{next: registry.New(), denyFirst: denyFirst, created: map[string]bool{}, creating: map[string]bool{}}
+}
+
+func (g *ghcrLike) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	repo, _, isManifest := strings.Cut(r.URL.Path, "/manifests/")
+	if r.Method != http.MethodPut || !isManifest {
+		g.next.ServeHTTP(w, r)
+		return
+	}
+	g.mu.Lock()
+	g.puts++
+	deny := g.puts <= g.denyFirst || (!g.created[repo] && g.creating[repo])
+	first := !deny && !g.created[repo]
+	if first {
+		g.creating[repo] = true
+	}
+	g.mu.Unlock()
+	if deny {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errors":[{"code":"DENIED","message":"requested access to the resource is denied"}]}`)
+		return
+	}
+	if first {
+		time.Sleep(200 * time.Millisecond) // creating the package takes a while
+	}
+	g.next.ServeHTTP(w, r)
+	if first {
+		g.mu.Lock()
+		g.created[repo], g.creating[repo] = true, false
+		g.mu.Unlock()
+	}
+}
+
+func pushToGHCRLike(t *testing.T, g *ghcrLike) (string, *context.Context, error) {
+	t.Helper()
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	packagesRetryWait = time.Millisecond
+	t.Cleanup(func() { packagesRetryWait = 5 * time.Second })
+	srv := httptest.NewServer(g)
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ctx := setup(t, packagesConfig("blairham/tap"), true)
+	cfg, _ := runPackages(t, ctx)
+	return host, ctx, pushBottles(ctx, cfg, host)
+}
+
+// TestPushBottlesNewPackage pushes to a repository that does not exist yet,
+// which GitHub Packages refused when several images went up at once.
+func TestPushBottlesNewPackage(t *testing.T) {
+	host, _, err := pushToGHCRLike(t, newGHCRLike(0))
+	require.NoError(t, err)
+	ref, err := name.ParseReference(host + "/blairham/tap/foo:1.2.3")
+	require.NoError(t, err)
+	index, err := remote.Index(ref)
+	require.NoError(t, err)
+	manifest, err := index.IndexManifest()
+	require.NoError(t, err)
+	require.Len(t, manifest.Manifests, 4)
+	for _, m := range manifest.Manifests {
+		_, err := index.Image(m.Digest)
+		require.NoError(t, err)
+	}
+}
+
+// TestPushBottlesRetriesDenied retries a push the registry refuses while a
+// new package settles.
+func TestPushBottlesRetriesDenied(t *testing.T) {
+	_, _, err := pushToGHCRLike(t, newGHCRLike(2))
+	require.NoError(t, err)
+}
+
+// TestPushBottlesGivesUp stops retrying a registry that keeps refusing.
+func TestPushBottlesGivesUp(t *testing.T) {
+	g := newGHCRLike(1000)
+	_, _, err := pushToGHCRLike(t, g)
+	require.ErrorContains(t, err, "DENIED")
+	require.Equal(t, 4, g.puts)
 }

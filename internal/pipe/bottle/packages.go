@@ -3,16 +3,19 @@ package bottle
 import (
 	"archive/tar"
 	"compress/gzip"
+	stdctx "context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/caarlos0/log"
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -22,6 +25,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -104,11 +108,56 @@ func pushBottles(ctx *context.Context, cfg config.HomebrewBottle, registry strin
 		return err
 	}
 	log.WithField("image", ref.Name()).Info("pushing bottles")
-	if err := remote.WriteIndex(ref, index, remote.WithContext(ctx), remote.WithAuthFromKeychain(packagesKeychain)); err != nil {
+	opts := []remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(packagesKeychain)}
+
+	// GitHub Packages creates the package on the first manifest pushed to it
+	// and refuses others pushed while it does, and WriteIndex pushes several
+	// images at once. So one image goes first, alone, and a refusal is
+	// retried while the new package settles. Pushing again is harmless: what
+	// the registry already has is skipped.
+	manifest, err := index.IndexManifest()
+	if err != nil {
 		return err
 	}
-	summary.Appendf("Pushed homebrew bottles `%s`", ref.Name())
-	return nil
+	first, err := index.Image(manifest.Manifests[0].Digest)
+	if err != nil {
+		return err
+	}
+	return retryDenied(ctx, func() error {
+		if err := remote.Write(ref.Context().Digest(manifest.Manifests[0].Digest.String()), first, opts...); err != nil {
+			return err
+		}
+		if err := remote.WriteIndex(ref, index, opts...); err != nil {
+			return err
+		}
+		summary.Appendf("Pushed homebrew bottles `%s`", ref.Name())
+		return nil
+	})
+}
+
+// packagesRetryWait is how long the first retry of a refused push waits;
+// each further one waits twice as long.
+var packagesRetryWait = 5 * time.Second
+
+// retryDenied runs push, and again while the registry refuses it, at most
+// four times in all.
+func retryDenied(ctx stdctx.Context, push func() error) error {
+	wait := packagesRetryWait
+	for attempt := 1; ; attempt++ {
+		err := push()
+		var terr *transport.Error
+		if err == nil || attempt == 4 || !errors.As(err, &terr) ||
+			(terr.StatusCode != http.StatusUnauthorized && terr.StatusCode != http.StatusForbidden) {
+			return err
+		}
+		log.WithError(err).Warnf("registry refused the push, retrying in %s", wait)
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // bottleIndex returns the image index of every bottle of cfg.
