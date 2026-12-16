@@ -73,7 +73,9 @@ func TestToAPKVersion(t *testing.T) {
 		"1.2.3-beta9":       "1.2.3_beta9",
 		"1.2.3-alpha1":      "1.2.3_alpha1",
 		"1.2.3-pre":         "1.2.3_pre",
-		"1.2.3-rc1+build.1": "1.2.3_rc1_p" + toAPKVersionNumber("build.1"),
+		"1.2.3-rc1+build.1": "1.2.3_rc1",
+		"1.2.3-rc+build.1":  "1.2.3_rc",
+		"1.2.3+build.1":     "1.2.3",
 	} {
 		t.Run(input, func(t *testing.T) {
 			got, err := toAPKVersion(input)
@@ -172,6 +174,7 @@ func TestToAPKVersionOrder(t *testing.T) {
 		{"1.2.3-alpha1", "1.2.3-beta1", "1.2.3-rc1", "1.2.3"},
 		{"1.2.3-beta1", "1.2.3-beta2", "1.2.3-beta9", "1.2.3"},
 		{"1.2.3-rc", "1.2.3-rc1", "1.2.3"},
+		{"1.2.3-rc+build.1", "1.2.3-rc1"},
 	} {
 		requireAPKVersionOrder(t, versions)
 	}
@@ -253,7 +256,7 @@ func TestDefaultPackage(t *testing.T) {
 					artifact.ExtraBinary: "bin/foo",
 				},
 			},
-			expect: `install -Dm755 "$srcdir/$_source" "$pkgdir/usr/bin/foo"`,
+			expect: `install -Dm755 "$srcdir/$_source" "$pkgdir"/usr/bin/'foo'`,
 		},
 		"archive path": {
 			artifact: artifact.Artifact{
@@ -263,7 +266,7 @@ func TestDefaultPackage(t *testing.T) {
 					artifact.ExtraBinaries:  []string{"bin/foo"},
 				},
 			},
-			expect: `install -Dm755 "$srcdir/wrapped/bin/foo" "$pkgdir/usr/bin/foo"`,
+			expect: `install -Dm755 "$srcdir"/'wrapped/bin/foo' "$pkgdir"/usr/bin/'foo'`,
 		},
 		"stripped archive path": {
 			artifact: artifact.Artifact{
@@ -273,7 +276,7 @@ func TestDefaultPackage(t *testing.T) {
 					artifact.ExtraBinaries:  []string{"foo"},
 				},
 			},
-			expect: `install -Dm755 "$srcdir/wrapped/foo" "$pkgdir/usr/bin/foo"`,
+			expect: `install -Dm755 "$srcdir"/'wrapped/foo' "$pkgdir"/usr/bin/'foo'`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -401,7 +404,7 @@ func TestRunAllArchitectures(t *testing.T) {
 	require.Contains(t, string(content), `pkgdesc='It'"'"'s "$HOME"'`)
 	require.Contains(t, string(content), `arch='aarch64 armhf armv7 ppc64le riscv64 s390x x86 x86_64'`)
 	require.Contains(t, string(content), `options='!check' # prebuilt binaries`)
-	require.Contains(t, string(content), `install -Dm755 "$srcdir/wrapped-x86_64/foo" "$pkgdir/usr/bin/foo"`)
+	require.Contains(t, string(content), `install -Dm755 "$srcdir"/'wrapped-x86_64/foo' "$pkgdir"/usr/bin/'foo'`)
 	require.Contains(t, string(content), "\t\tx86_64)\n\t\t\tinstall -Dm755")
 	require.NotContains(t, string(content), "ignored_v3")
 
@@ -489,7 +492,7 @@ func TestRunAndPublish(t *testing.T) {
 	require.FileExists(t, published)
 	content, err := os.ReadFile(published)
 	require.NoError(t, err)
-	require.Contains(t, string(content), `install -Dm755 "$srcdir/$_source" "$pkgdir/usr/bin/foo"`)
+	require.Contains(t, string(content), `install -Dm755 "$srcdir/$_source" "$pkgdir"/usr/bin/'foo'`)
 	summary, err := os.ReadFile(summaryFile)
 	require.NoError(t, err)
 	require.Contains(t, string(summary), "Pushed Alpine Linux package `foo` to `"+repoURL+"`")
@@ -722,6 +725,36 @@ func TestArchivePreferredOverAllBinariesForSameID(t *testing.T) {
 	}, strings.Split(strings.TrimSpace(string(out)), "\n"))
 }
 
+func TestDefaultPackageQuotesLiteralPaths(t *testing.T) {
+	dist := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        dist,
+		ProjectName: "foo",
+		APKBuilds: []config.APKBuild{{
+			Description: "Foo",
+			Homepage:    "https://example.com",
+			License:     "MIT",
+			URLTemplate: "https://example.com/{{ .ArtifactName }}",
+		}},
+	}, testctx.WithVersion("1.0.0"))
+	addArtifact(t, ctx, artifact.Artifact{
+		Name: "foo_linux_amd64.tar.gz", Goos: "linux", Goarch: "amd64", Goamd64: "v1", Type: artifact.UploadableArchive,
+		Extra: map[string]any{artifact.ExtraID: "default", artifact.ExtraFormat: "tar.gz", artifact.ExtraWrappedIn: "release-$channel", artifact.ExtraBinaries: []string{"foo"}},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, runAll(ctx, client.NewMock()))
+	file := filepath.Join(dist, "apkbuild", "foo.apkbuild")
+
+	testlib.SkipIfWindows(t, "APKBUILD is a POSIX shell script")
+	testlib.CheckPath(t, "sh")
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", `. "$1"; install() { printf '%s\n' "$@"; }; package`, "sh", file)
+	cmd.Env = append(os.Environ(), "CARCH=x86_64", "srcdir=/src", "pkgdir=/pkg", "channel=wrong")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Equal(t, []string{"-Dm755", "/src/release-$channel/foo", "/pkg/usr/bin/foo"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
+}
+
 func TestCustomPackageIsEmittedVerbatim(t *testing.T) {
 	dist := t.TempDir()
 	payload := "[main]\n  indented = true  \n   \n\ttabbed = true\n"
@@ -811,7 +844,7 @@ func TestWhitespacePackageUsesInferredInstructions(t *testing.T) {
 	require.NoError(t, runAll(ctx, client.NewMock()))
 	content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "apkbuild", "foo.apkbuild"))
 	require.NoError(t, err)
-	require.Contains(t, string(content), `install -Dm755 "$srcdir/$_source" "$pkgdir/usr/bin/foo"`)
+	require.Contains(t, string(content), `install -Dm755 "$srcdir/$_source" "$pkgdir"/usr/bin/'foo'`)
 }
 
 func TestRequiredMetadata(t *testing.T) {

@@ -25,6 +25,9 @@ generate package versions that can collide or prevent upgrades: SemVer orders
 every `rc.N` before every `rcN`, `RC1` before `rc1`, and `rc10` before `rc2`,
 and `apk` cannot express these.
 
+SemVer build metadata does not affect precedence, so it is dropped from
+`pkgver` (e.g. `1.2.3-rc1+build.1` becomes `1.2.3_rc1`).
+
 The default snapshot version template is supported for stable and prerelease
 tags. Its `-SNAPSHOT-<commit>` suffix becomes an `_git` suffix with a numeric
 hash. Snapshot versions are deterministic, but are not chronologically ordered.

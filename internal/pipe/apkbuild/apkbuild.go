@@ -241,7 +241,7 @@ func defaultPackage(art *artifact.Artifact) (string, error) {
 	switch art.Type {
 	case artifact.UploadableBinary:
 		bin := artifact.MustExtra[string](*art, artifact.ExtraBinary)
-		return fmt.Sprintf("install -Dm755 %q %q", "$srcdir/$_source", "$pkgdir/usr/bin/"+filepath.Base(bin)), nil
+		return `install -Dm755 "$srcdir/$_source" "$pkgdir"/usr/bin/` + shellQuote(filepath.Base(bin)), nil
 	case artifact.UploadableArchive:
 		folder := artifact.ExtraOr(*art, artifact.ExtraWrappedIn, ".")
 		var commands []string
@@ -252,8 +252,8 @@ func defaultPackage(art *artifact.Artifact) (string, error) {
 				return "", fmt.Errorf("binaries %q and %q would both be installed as %q: set apkbuild.package to install them", previous, bin, name)
 			}
 			installed[name] = bin
-			src := filepath.ToSlash(filepath.Clean(filepath.Join("$srcdir", folder, bin)))
-			commands = append(commands, fmt.Sprintf("install -Dm755 %q %q", src, "$pkgdir/usr/bin/"+name))
+			src := filepath.ToSlash(filepath.Clean(filepath.Join(folder, bin)))
+			commands = append(commands, `install -Dm755 "$srcdir"/`+shellQuote(src)+` "$pkgdir"/usr/bin/`+shellQuote(name))
 		}
 		return strings.Join(commands, "\n"), nil
 	default:
@@ -345,7 +345,7 @@ func toAPKArch(goarch, goarm string) string {
 
 func toAPKVersion(version string) (string, error) {
 	version, snapshot, hasSnapshot := strings.Cut(version, "-SNAPSHOT-")
-	version, metadata, hasMetadata := strings.Cut(version, "+")
+	version, _, _ = strings.Cut(version, "+")
 	base, prerelease, hasPrerelease := strings.Cut(version, "-")
 	result := base
 	if hasPrerelease {
@@ -354,9 +354,6 @@ func toAPKVersion(version string) (string, error) {
 			return "", err
 		}
 		result += suffix
-	}
-	if hasMetadata {
-		result += "_p" + toAPKVersionNumber(metadata)
 	}
 	if hasSnapshot {
 		result += "_git" + toAPKVersionNumber("snapshot-"+strings.ToLower(snapshot))
