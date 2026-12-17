@@ -65,7 +65,10 @@ func splitChecksum(ctx *context.Context) error {
 		return err
 	}
 
-	for _, art := range artifactList {
+	// Validate all destinations before writing any split checksums.
+	names := make([]string, len(artifactList))
+	paths := make(map[string]string, len(artifactList))
+	for i, art := range artifactList {
 		filename, err := tmpl.New(ctx).
 			WithArtifact(art).
 			WithExtraFields(tmpl.Fields{
@@ -75,19 +78,34 @@ func splitChecksum(ctx *context.Context) error {
 		if err != nil {
 			return fmt.Errorf("name template: %w", err)
 		}
-		filepath := filepath.Join(ctx.Config.Dist, filename)
-		if err := refreshOne(ctx, *art, filepath); err != nil {
+		path := filepath.Join(ctx.Config.Dist, filename)
+		if previous, ok := paths[path]; ok {
+			return fmt.Errorf("checksum path %q is shared by %q and %q, check checksum.name_template", path, previous, art.Path)
+		}
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("checksum path %q already exists, check checksum.name_template", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		paths[path] = art.Path
+		names[i] = filename
+	}
+
+	for i, art := range artifactList {
+		filename := names[i]
+		path := filepath.Join(ctx.Config.Dist, filename)
+		if err := refreshOne(ctx, *art, path); err != nil {
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.Checksum,
-			Path: filepath,
+			Path: path,
 			Name: filename,
 			Extra: map[string]any{
 				artifact.ExtraChecksumOf: art.Path,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
-					return refreshOne(ctx, *art, filepath)
+					return refreshOne(ctx, *art, path)
 				},
 			},
 		})

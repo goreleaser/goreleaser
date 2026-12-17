@@ -163,6 +163,43 @@ func TestPipeSplit(t *testing.T) {
 	}
 }
 
+func TestPipeSplitPathCollision(t *testing.T) {
+	for name, template := range map[string]string{
+		"archive":         "{{ .ArtifactName }}",
+		"another archive": "second.zip",
+		"shared checksum": "checksums.txt",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:     dir,
+				Checksum: config.Checksum{Split: true, NameTemplate: template},
+			})
+			archives := []string{"first.tar.gz", "second.zip"}
+			for _, filename := range archives {
+				path := filepath.Join(dir, filename)
+				require.NoError(t, os.WriteFile(path, []byte(filename), 0o644))
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Type: artifact.UploadableArchive,
+					Name: filename,
+					Path: path,
+				})
+			}
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			err := Pipe{}.Run(ctx)
+			require.ErrorContains(t, err, "checksum path")
+			for _, filename := range archives {
+				data, err := os.ReadFile(filepath.Join(dir, filename))
+				require.NoError(t, err)
+				require.Equal(t, filename, string(data))
+			}
+			require.NoFileExists(t, filepath.Join(dir, "checksums.txt"))
+			require.Empty(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List())
+		})
+	}
+}
+
 func TestRefreshModifying(t *testing.T) {
 	const binary = "binary"
 	folder := t.TempDir()
