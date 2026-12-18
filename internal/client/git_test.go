@@ -521,6 +521,47 @@ func TestGitClientUsesRepositorySpecificCheckout(t *testing.T) {
 	require.Equal(t, "second.rb", gitInBare(t, second, "ls-tree", "--name-only", "-r", "main"))
 }
 
+func TestGitClientDoesNotWriteThroughSymlinks(t *testing.T) {
+	sshKey := testlib.MakeNewSSHKey(t, "")
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+
+	for _, tt := range []struct {
+		name string
+		link string // symlink created inside the clone
+		file bool   // link points to the outside file instead of its dir
+		path string // path given to CreateFile
+	}{
+		{name: "file", link: "file.rb", file: true, path: "file.rb"},
+		{name: "directory", link: "Formula", path: "Formula/file.rb"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			url := testlib.GitMakeBareRepository(t)
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+			repo := Repo{GitURL: url, PrivateKey: sshKey, Name: "symlinks"}
+			cli := NewGitUploadClient(repo.Branch)
+			require.NoError(t, cli.CreateFile(ctx, author, repo, []byte("seed"), "seed.txt", "seed"))
+
+			outside := t.TempDir()
+			target := filepath.Join(outside, "file.rb")
+			require.NoError(t, os.WriteFile(target, []byte("outside"), 0o644))
+			if tt.file {
+				outside = target
+			}
+			cwd := filepath.Join(ctx.Config.Dist, "git", checkoutDirName(repo.Name, url, repo.Branch))
+			if err := os.Symlink(outside, filepath.Join(cwd, tt.link)); err != nil {
+				t.Skipf("cannot create symlinks: %v", err)
+			}
+
+			err := cli.CreateFile(ctx, author, repo, []byte("changed"), tt.path, "write")
+			require.ErrorContains(t, err, tt.path)
+
+			bts, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, "outside", string(bts))
+		})
+	}
+}
+
 func TestGitClientWithSigning(t *testing.T) {
 	t.Parallel()
 

@@ -108,13 +108,27 @@ func (g *gitClient) CreateFiles(
 		}
 	}
 
+	// The clone may contain symlinks. Writing through the root makes sure
+	// they cannot redirect the writes outside of the clone.
+	root, err := os.OpenRoot(cwd)
+	if err != nil {
+		return fmt.Errorf("git: failed to open %s: %w", cwd, err)
+	}
+	defer func() {
+		err = errors.Join(err, root.Close())
+	}()
+
 	for _, file := range files {
 		location := filepath.Join(cwd, file.Path)
 		log.WithField("path", location).Info("writing")
-		if err := os.MkdirAll(filepath.Dir(location), 0o755); err != nil {
+		rel, err := filepath.Rel(cwd, location)
+		if err != nil {
+			return fmt.Errorf("failed to write %s: %w", file.Path, err)
+		}
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 			return fmt.Errorf("failed to create parent dirs for %s: %w", file.Path, err)
 		}
-		if err := os.WriteFile(location, file.Content, 0o644); err != nil {
+		if err := root.WriteFile(rel, file.Content, 0o644); err != nil {
 			return fmt.Errorf("failed to write %s: %w", file.Path, err)
 		}
 		log.
