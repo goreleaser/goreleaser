@@ -95,6 +95,8 @@ krews:
 - Only one binary per archive is allowed;
 - Binary releases (when `archives.format` is set to `binary`) are not allowed;
 - Only one `GOARM` build is allowed;
-- Only one archive per OS/Arch combination is allowed (including `GOARM64` variants): use `ids` to choose which archives go into each manifest, and split an archives entry with several formats into separate entries with distinct ids;
+- Only one archive per OS/Arch combination is allowed {{< g_inline_version "v2.21-unreleased" >}}: otherwise GoReleaser stops with an error before writing the manifest, even with `skip_upload: true`. Use `ids` to pick one archive per OS/Arch:
+  - if one archives entry produces several formats, split it into separate entries with distinct ids;
+  - one archives entry puts all `goarm64` variants under the same id, so either build only one `goarm64` variant, or put each variant in its own build and archives entry with a distinct id and select one of those ids;
 
 {{% g_include file="includes/prs.md" %}}
