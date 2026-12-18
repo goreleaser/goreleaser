@@ -62,3 +62,21 @@ func TestIsPoetry(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, proj.IsPoetry())
 }
+
+func TestIsPoetryWithoutPackages(t *testing.T) {
+	proj, err := Open("../builders/poetry/testdata/pyproject.toml")
+	require.NoError(t, err)
+	require.True(t, proj.IsPoetry())
+}
+
+func TestIsPoetryWithProjectMetadata(t *testing.T) {
+	proj, err := Open("./testdata/project-and-poetry-pyproject.toml")
+	require.NoError(t, err)
+	require.True(t, proj.IsPoetry())
+}
+
+func TestIsPoetryPEP621(t *testing.T) {
+	proj, err := Open("../builders/uv/testdata/pyproject.toml")
+	require.NoError(t, err)
+	require.False(t, proj.IsPoetry())
+}
