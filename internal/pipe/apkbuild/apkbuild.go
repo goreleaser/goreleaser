@@ -29,8 +29,9 @@ import (
 )
 
 const (
-	apkbuildExtra    = "APKBuildConfig"
-	defaultCommitMsg = "Update to {{ .Tag }}"
+	apkbuildIndexExtra = "APKBuildIndex"
+	defaultCommitMsg   = "Update to {{ .Tag }}"
+	snapshotMarker     = "-SNAPSHOT-"
 )
 
 var ErrNoArchivesFound = errors.New("no linux binaries or archives found")
@@ -81,7 +82,7 @@ func (Pipe) Run(ctx *context.Context) error {
 func runAll(ctx *context.Context, cli client.ReleaseURLTemplater) error {
 	skipped := pipe.SkipMemento{}
 	generated := map[string]int{}
-	for _, apk := range ctx.Config.APKBuilds {
+	for i, apk := range ctx.Config.APKBuilds {
 		disable, err := tmpl.New(ctx).Bool(apk.Disable)
 		if err != nil {
 			return err
@@ -90,14 +91,14 @@ func runAll(ctx *context.Context, cli client.ReleaseURLTemplater) error {
 			skipped.Remember(pipe.Skip("configuration is disabled"))
 			continue
 		}
-		if err := doRun(ctx, apk, cli, generated); err != nil {
+		if err := doRun(ctx, i, apk, cli, generated); err != nil {
 			return err
 		}
 	}
 	return skipped.Evaluate()
 }
 
-func doRun(ctx *context.Context, apk config.APKBuild, cli client.ReleaseURLTemplater, generated map[string]int) error {
+func doRun(ctx *context.Context, index int, apk config.APKBuild, cli client.ReleaseURLTemplater, generated map[string]int) error {
 	if err := tmpl.New(ctx).ApplyAll(
 		&apk.Name,
 		&apk.Directory,
@@ -202,8 +203,8 @@ func doRun(ctx *context.Context, apk config.APKBuild, cli client.ReleaseURLTempl
 		Path: file,
 		Type: artifact.APKBuild,
 		Extra: map[string]any{
-			apkbuildExtra:    apk,
-			artifact.ExtraID: id,
+			apkbuildIndexExtra: index,
+			artifact.ExtraID:   id,
 		},
 	})
 	return nil
@@ -343,8 +344,13 @@ func toAPKArch(goarch, goarm string) string {
 	return ""
 }
 
-func toAPKVersion(version string) (string, error) {
-	version, snapshot, hasSnapshot := strings.Cut(version, "-SNAPSHOT-")
+func toAPKVersion(version string, isSnapshot bool) (string, error) {
+	var snapshot string
+	i := strings.LastIndex(version, snapshotMarker)
+	hasSnapshot := isSnapshot && i >= 0
+	if hasSnapshot {
+		version, snapshot = version[:i], version[i+len(snapshotMarker):]
+	}
 	version, _, _ = strings.Cut(version, "+")
 	base, prerelease, hasPrerelease := strings.Cut(version, "-")
 	result := base
@@ -386,7 +392,7 @@ func toAPKVersionNumber(value string) string {
 }
 
 func dataFor(ctx *context.Context, cfg config.APKBuild, cli client.ReleaseURLTemplater, artifacts []*artifact.Artifact) (templateData, error) {
-	version, err := toAPKVersion(ctx.Version)
+	version, err := toAPKVersion(ctx.Version, ctx.Snapshot)
 	if err != nil {
 		return templateData{}, err
 	}
@@ -481,7 +487,10 @@ func (Pipe) Publish(ctx *context.Context) error {
 }
 
 func doPublish(ctx *context.Context, file *artifact.Artifact) error {
-	cfg := artifact.MustExtra[config.APKBuild](*file, apkbuildExtra)
+	cfg := ctx.Config.APKBuilds[artifact.MustExtra[int](*file, apkbuildIndexExtra)]
+	if err := tmpl.New(ctx).ApplyAll(&cfg.Name, &cfg.Directory, &cfg.SkipUpload); err != nil {
+		return err
+	}
 	if strings.TrimSpace(cfg.SkipUpload) == "true" {
 		return pipe.Skip("apkbuild.skip_upload is set")
 	}

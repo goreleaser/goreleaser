@@ -13,6 +13,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/git"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/metadata"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe/snapshot"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
@@ -66,19 +67,20 @@ func TestToAPKArch(t *testing.T) {
 
 func TestToAPKVersion(t *testing.T) {
 	for input, expected := range map[string]string{
-		"1.2.3":             "1.2.3",
-		"1.2.3-rc":          "1.2.3_rc",
-		"1.2.3-rc1":         "1.2.3_rc1",
-		"1.2.3-beta2":       "1.2.3_beta2",
-		"1.2.3-beta9":       "1.2.3_beta9",
-		"1.2.3-alpha1":      "1.2.3_alpha1",
-		"1.2.3-pre":         "1.2.3_pre",
-		"1.2.3-rc1+build.1": "1.2.3_rc1",
-		"1.2.3-rc+build.1":  "1.2.3_rc",
-		"1.2.3+build.1":     "1.2.3",
+		"1.2.3":                "1.2.3",
+		"1.2.3-rc":             "1.2.3_rc",
+		"1.2.3-rc1":            "1.2.3_rc1",
+		"1.2.3-beta2":          "1.2.3_beta2",
+		"1.2.3-beta9":          "1.2.3_beta9",
+		"1.2.3-alpha1":         "1.2.3_alpha1",
+		"1.2.3-pre":            "1.2.3_pre",
+		"1.2.3-rc1+build.1":    "1.2.3_rc1",
+		"1.2.3-rc+build.1":     "1.2.3_rc",
+		"1.2.3+build.1":        "1.2.3",
+		"1.2.3+ci-SNAPSHOT-42": "1.2.3",
 	} {
 		t.Run(input, func(t *testing.T) {
-			got, err := toAPKVersion(input)
+			got, err := toAPKVersion(input, false)
 			require.NoError(t, err)
 			require.Equal(t, expected, got)
 		})
@@ -89,7 +91,6 @@ func TestToAPKVersion(t *testing.T) {
 		"1.2.3-dev.1",
 		"1.2.3-dev.2",
 		"1.2.3-dev.10",
-		"1.2.3-dev.1-SNAPSHOT-deadbeef",
 		"1.2.3-nightly.1",
 		"1.2.3-nightly.2",
 		"1.2.3-preview.1",
@@ -97,7 +98,7 @@ func TestToAPKVersion(t *testing.T) {
 		"1.2.3-1",
 	} {
 		t.Run(input+" has an unsupported label", func(t *testing.T) {
-			_, err := toAPKVersion(input)
+			_, err := toAPKVersion(input, false)
 			require.ErrorContains(t, err, "supported labels are alpha, beta, pre, and rc")
 		})
 	}
@@ -125,28 +126,28 @@ func TestToAPKVersion(t *testing.T) {
 		"1.2.3-Beta1",
 	} {
 		t.Run(input+" is rejected", func(t *testing.T) {
-			_, err := toAPKVersion(input)
+			_, err := toAPKVersion(input, false)
 			require.ErrorContains(t, err, "cannot be converted to an ordered apk version")
 		})
 	}
 
 	for _, input := range []string{"1.2.3-beta10", "1.2.3-rc10"} {
 		t.Run(input+" requires a single digit", func(t *testing.T) {
-			_, err := toAPKVersion(input)
+			_, err := toAPKVersion(input, false)
 			require.ErrorContains(t, err, "use at most one digit after the label")
 		})
 	}
 
 	for _, input := range []string{"1.2.3-RC1", "1.2.3-Beta1"} {
 		t.Run(input+" requires a lowercase label", func(t *testing.T) {
-			_, err := toAPKVersion(input)
+			_, err := toAPKVersion(input, false)
 			require.ErrorContains(t, err, "use a lowercase label")
 		})
 	}
 
 	for _, input := range []string{"1.2.3-beta.1", "1.2.3-rc-1", "1.2.3-rc1.1"} {
 		t.Run(input+" suggests the undotted form", func(t *testing.T) {
-			_, err := toAPKVersion(input)
+			_, err := toAPKVersion(input, false)
 			require.ErrorContains(t, err, `"rc1"`)
 		})
 	}
@@ -158,11 +159,16 @@ func TestToAPKVersion(t *testing.T) {
 		"1.2.3-rc1-SNAPSHOT-deadbeef",
 	} {
 		t.Run(version+" is valid", func(t *testing.T) {
-			got, err := toAPKVersion(version)
+			got, err := toAPKVersion(version, true)
 			require.NoError(t, err)
 			require.Regexp(t, valid, got)
 		})
 	}
+
+	t.Run("snapshot with an unsupported label", func(t *testing.T) {
+		_, err := toAPKVersion("1.2.3-dev.1-SNAPSHOT-deadbeef", true)
+		require.ErrorContains(t, err, "supported labels are alpha, beta, pre, and rc")
+	})
 
 	require.LessOrEqual(t, len(toAPKVersionNumber("SNAPSHOT-deadbeef")), 20)
 }
@@ -188,14 +194,18 @@ func TestToAPKVersionRejectsUnorderedSuffixes(t *testing.T) {
 	} {
 		t.Run(versions[0]+" before "+versions[1], func(t *testing.T) {
 			require.True(t, semver.MustParse(versions[0]).LessThan(semver.MustParse(versions[1])))
-			_, err := toAPKVersion(versions[0])
+			_, err := toAPKVersion(versions[0], false)
 			require.Error(t, err)
 		})
 	}
 }
 
 func TestRunDefaultSnapshot(t *testing.T) {
-	for _, version := range []string{"1.2.3", "1.2.3-rc1"} {
+	for version, prefix := range map[string]string{
+		"1.2.3":                "1.2.3",
+		"1.2.3-rc1":            "1.2.3_rc1",
+		"1.2.3+ci-SNAPSHOT-42": "1.2.3",
+	} {
 		t.Run(version, func(t *testing.T) {
 			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 				Dist:        t.TempDir(),
@@ -221,10 +231,6 @@ func TestRunDefaultSnapshot(t *testing.T) {
 
 			content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "apkbuild", "foo.apkbuild"))
 			require.NoError(t, err)
-			prefix := "1.2.3"
-			if version == "1.2.3-rc1" {
-				prefix += "_rc1"
-			}
 			require.Contains(t, string(content), "pkgver='"+prefix+"_git"+toAPKVersionNumber("snapshot-deadbeef")+"'")
 		})
 	}
@@ -234,9 +240,9 @@ func requireAPKVersionOrder(t *testing.T, versions []string) {
 	t.Helper()
 	for i := 1; i < len(versions); i++ {
 		require.Truef(t, semver.MustParse(versions[i-1]).LessThan(semver.MustParse(versions[i])), "%s should sort before %s", versions[i-1], versions[i])
-		older, err := toAPKVersion(versions[i-1])
+		older, err := toAPKVersion(versions[i-1], false)
 		require.NoError(t, err)
-		newer, err := toAPKVersion(versions[i])
+		newer, err := toAPKVersion(versions[i], false)
 		require.NoError(t, err)
 		output, err := exec.CommandContext(t.Context(), "apk", "version", "--test", older, newer).CombinedOutput()
 		require.NoError(t, err, string(output))
@@ -1009,6 +1015,34 @@ func TestPublishSkip(t *testing.T) {
 			testlib.AssertSkipped(t, Pipe{}.Publish(ctx))
 		})
 	}
+}
+
+func TestArtifactsManifestOmitsPrivateKey(t *testing.T) {
+	const key = "fake-inline-private-key-marker"
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        t.TempDir(),
+		ProjectName: "foo",
+		APKBuilds: []config.APKBuild{{
+			Description: "Foo",
+			Homepage:    "https://example.com",
+			License:     "MIT",
+			URLTemplate: "https://example.com/{{ .ArtifactName }}",
+			PrivateKey:  key,
+			SkipUpload:  "true",
+		}},
+	}, testctx.WithVersion("1.0.0"), testctx.WithSemver(1, 0, 0, ""))
+	addArtifact(t, ctx, artifact.Artifact{
+		Name: "foo", Goos: "linux", Goarch: "amd64", Goamd64: "v1", Type: artifact.UploadableBinary,
+		Extra: map[string]any{artifact.ExtraFormat: "binary", artifact.ExtraBinary: "foo"},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, runAll(ctx, client.NewMock()))
+	require.NoError(t, metadata.ArtifactsPipe{}.Run(ctx))
+
+	manifest, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "artifacts.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(manifest), `"type":"APKBUILD"`)
+	require.NotContains(t, string(manifest), key)
 }
 
 func TestPartialSkip(t *testing.T) {
