@@ -95,5 +95,6 @@ krews:
 - Only one binary per archive is allowed;
 - Binary releases (when `archives.format` is set to `binary`) are not allowed;
 - Only one `GOARM` build is allowed;
+- Only one archive per OS/Arch combination is allowed (including `GOARM64` variants): use `ids` to choose which archives go into each manifest, and split an archives entry with several formats into separate entries with distinct ids;
 
 {{% g_include file="includes/prs.md" %}}
