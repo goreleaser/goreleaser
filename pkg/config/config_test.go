@@ -211,12 +211,34 @@ packslips:
 			{Disable: "{{ .IsNightly }}"},
 		}, project.Packslips)
 	})
+	t.Run("project and ids", func(t *testing.T) {
+		project, err := LoadReader(strings.NewReader(`
+version: 2
+packslips:
+  - project: github.com/acme/tools/foo
+    ids:
+      - foo
+      - foo-alt
+  - project: github.com/acme/tools/bar
+    ids: []
+`))
+		require.NoError(t, err)
+		require.Equal(t, []Packslip{
+			{
+				Project: "github.com/acme/tools/foo",
+				IDs:     []string{"foo", "foo-alt"},
+			},
+			{
+				Project: "github.com/acme/tools/bar",
+				IDs:     []string{},
+			},
+		}, project.Packslips)
+	})
 	t.Run("rejects unknown fields", func(t *testing.T) {
 		for name, raw := range map[string]string{
-			"project":       "version: 2\npackslips:\n  - project: github.com/acme/tool\n",
-			"ids":           "version: 2\npackslips:\n  - ids: [foo]\n",
 			"name_template": "version: 2\npackslips:\n  - name_template: packslip.sigstore.json\n",
 			"url_template":  "version: 2\npackslips:\n  - url_template: https://example.com/{{ .ArtifactName }}\n",
+			"extra_files":   "version: 2\npackslips:\n  - extra_files: [{glob: foo}]\n",
 		} {
 			t.Run(name, func(t *testing.T) {
 				_, err := LoadReader(strings.NewReader(raw))

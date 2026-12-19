@@ -1218,7 +1218,12 @@ type Checksum struct {
 
 // Packslip config.
 type Packslip struct {
+	// Disable skips creating this manifest when true.
 	Disable string `yaml:"disable,omitempty" json:"disable,omitempty" jsonschema:"oneof_type=string;boolean"`
+	// Project is the Packslip project. It defaults to the GitHub release repository.
+	Project string `yaml:"project,omitempty" json:"project,omitempty"`
+	// IDs selects archive IDs from the release upload plan. An empty list selects all eligible artifacts.
+	IDs []string `yaml:"ids,omitempty" json:"ids,omitempty"`
 }
 
 // Retry config for operations that support retries.
