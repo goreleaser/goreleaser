@@ -98,30 +98,49 @@ nfpms:
     umask: 0o002
 
     # Packages your package depends on. (overridable)
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+    # Empty rendered entries are skipped.
     dependencies:
       - git
       - zsh
+      - '{{ if eq .Major 6 }}some-v6-dep{{ end }}'
 
     # Packages it provides. (overridable)
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+    # Empty rendered entries are skipped.
     provides:
       - bar
 
     # Packages your package recommends installing. (overridable)
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+    # Empty rendered entries are skipped.
     recommends:
       - bzr
       - gtk
 
     # Packages your package suggests installing. (overridable)
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+    # Empty rendered entries are skipped.
     suggests:
       - cvs
       - ksh
 
     # Packages that conflict with your package. (overridable)
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+    # Empty rendered entries are skipped.
     conflicts:
       - svn
       - bash
 
     # Packages it replaces. (overridable)
+    #
+    # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+    # Empty rendered entries are skipped.
     replaces:
       - fish
 
@@ -384,18 +403,28 @@ nfpms:
 
     # All fields above marked as `overridable` can be overridden for a given
     # package format in this section.
+    # Relationship templates (`dependencies`, `provides`, `recommends`,
+    # `suggests`, `conflicts`, `replaces`, `deb.predepends`, `deb.breaks`,
+    # `ipk.predepends`) are evaluated after overrides are merged and `.Format`
+    # is set; entries that render to an empty string are skipped.
+    # Only relationships used by the selected format are evaluated: `apk`
+    # evaluates `dependencies`, `provides`, and `replaces`; `msix` ignores
+    # the top-level Linux relationship lists; `deb.predepends` and `deb.breaks`
+    # apply to `deb`/`termux.deb`; and `ipk.predepends` applies to `ipk`.
+    # Note: GoReleaser's `.Version` does not use Debian's tilde (`~`) separator
+    # for prereleases.
     overrides:
       # The dependencies override can for example be used to provide version
-      # constraints for dependencies where  different package formats use
+      # constraints for dependencies where different package formats use
       # different versions or for dependencies that are named differently.
       deb:
         dependencies:
-          - baz (>= 1.2.3-0)
+          - baz (>= {{ .Version }})
           - some-lib-dev
         # ...
       rpm:
         dependencies:
-          - baz >= 1.2.3-0
+          - baz >= {{ .Version }}
           - some-lib-devel
         # ...
       apk:
@@ -497,6 +526,9 @@ nfpms:
       # Packages which would break if this package would be installed.
       # The installation of this package is blocked if `some-package`
       # is already installed.
+      #
+      # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+      # Empty rendered entries are skipped.
       breaks:
         - some-package
 
@@ -528,6 +560,9 @@ nfpms:
       # The Debian-specific "predepends" field can be used to ensure the complete installation of a list of
       # packages (including unpacking, pre- and post installation scripts) prior to the installation of the
       # built package.
+      #
+      # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+      # Empty rendered entries are skipped.
       predepends:
         - baz (>= 1.2.3-0)
 
@@ -618,6 +653,8 @@ nfpms:
       # built package.
       #
       # Default: none
+      # Templates: allowed. {{< g_inline_version "v2.21-unreleased" >}}
+      # Empty rendered entries are skipped.
       predepends:
         - baz
 
