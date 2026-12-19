@@ -56,7 +56,7 @@ func (Pipe) Run(ctx *context.Context) error {
 	return singleChecksum(ctx)
 }
 
-func splitChecksum(ctx *context.Context) error {
+func splitChecksum(ctx *context.Context) (err error) {
 	artifactList, err := buildArtifactList(ctx)
 	if err != nil {
 		if errors.Is(err, errNoArtifacts) {
@@ -65,10 +65,30 @@ func splitChecksum(ctx *context.Context) error {
 		return err
 	}
 
-	// Validate all destinations before writing any split checksums.
-	names := make([]string, len(artifactList))
-	paths := make(map[string]string, len(artifactList))
-	for i, art := range artifactList {
+	// Let the filesystem detect aliases before writing any digests.
+	type destination struct {
+		name string
+		file *os.File
+	}
+	outputs := make([]destination, 0, len(artifactList))
+	closed := 0
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, out := range outputs[closed:] {
+			if closeErr := out.file.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}
+		for _, out := range outputs {
+			if removeErr := os.Remove(out.file.Name()); removeErr != nil {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
+
+	for _, art := range artifactList {
 		filename, err := tmpl.New(ctx).
 			WithArtifact(art).
 			WithExtraFields(tmpl.Fields{
@@ -79,24 +99,33 @@ func splitChecksum(ctx *context.Context) error {
 			return fmt.Errorf("name template: %w", err)
 		}
 		path := filepath.Join(ctx.Config.Dist, filename)
-		if previous, ok := paths[path]; ok {
-			return fmt.Errorf("checksum path %q is shared by %q and %q, check checksum.name_template", path, previous, art.Path)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("checksum path %q already exists, check checksum.name_template: %w", path, err)
 		}
-		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("checksum path %q already exists, check checksum.name_template", path)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			return err
 		}
-		paths[path] = art.Path
-		names[i] = filename
+		outputs = append(outputs, destination{filename, file})
 	}
 
-	for i, art := range artifactList {
-		filename := names[i]
-		path := filepath.Join(ctx.Config.Dist, filename)
-		if err := refreshOne(ctx, *art, path); err != nil {
+	for i, out := range outputs {
+		art := artifactList[i]
+		check, err := art.Checksum(ctx.Config.Checksum.Algorithm)
+		if err != nil {
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
+		_, writeErr := out.file.WriteString(check)
+		closeErr := out.file.Close()
+		closed++
+		if err := errors.Join(writeErr, closeErr); err != nil {
+			return err
+		}
+	}
+
+	for i, out := range outputs {
+		art := artifactList[i]
+		filename, path := out.name, out.file.Name()
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.Checksum,
 			Path: path,

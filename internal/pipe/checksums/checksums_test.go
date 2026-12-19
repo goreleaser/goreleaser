@@ -200,6 +200,55 @@ func TestPipeSplitPathCollision(t *testing.T) {
 	}
 }
 
+func TestPipeSplitSymlinkCollision(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "first")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	if err := os.Symlink(target, filepath.Join(dir, "second")); err != nil {
+		if testlib.IsWindows() {
+			t.Skipf("cannot create directory symlink: %v", err)
+		}
+		require.NoError(t, err)
+	}
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:     dir,
+		Checksum: config.Checksum{Split: true, NameTemplate: "{{ .ArtifactName }}/app.sha256"},
+	})
+	for _, name := range []string{"first", "second"} {
+		path := filepath.Join(dir, name+".zip")
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o644))
+		ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.UploadableArchive, Name: name, Path: path})
+	}
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.ErrorIs(t, Pipe{}.Run(ctx), os.ErrExist)
+	require.NoFileExists(t, filepath.Join(target, "app.sha256"))
+	require.Empty(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List())
+}
+
+func TestPipeSplitRollbackOnReadError(t *testing.T) {
+	dir := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:     dir,
+		Checksum: config.Checksum{Split: true},
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "first.zip"), []byte("first"), 0o644))
+	for _, name := range []string{"first.zip", "missing.zip"} {
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Type: artifact.UploadableArchive,
+			Name: name,
+			Path: filepath.Join(dir, name),
+		})
+	}
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.ErrorIs(t, Pipe{}.Run(ctx), os.ErrNotExist)
+	require.NoFileExists(t, filepath.Join(dir, "first.zip.sha256"))
+	require.NoFileExists(t, filepath.Join(dir, "missing.zip.sha256"))
+	require.Empty(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List())
+}
+
 func TestRefreshModifying(t *testing.T) {
 	const binary = "binary"
 	folder := t.TempDir()
