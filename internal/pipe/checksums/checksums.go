@@ -56,7 +56,7 @@ func (Pipe) Run(ctx *context.Context) error {
 	return singleChecksum(ctx)
 }
 
-func splitChecksum(ctx *context.Context) error {
+func splitChecksum(ctx *context.Context) (err error) {
 	artifactList, err := buildArtifactList(ctx)
 	if err != nil {
 		if errors.Is(err, errNoArtifacts) {
@@ -64,6 +64,31 @@ func splitChecksum(ctx *context.Context) error {
 		}
 		return err
 	}
+
+	// A reservation must never create a missing input, even for a later artifact.
+	for _, art := range artifactList {
+		if _, err := os.Stat(art.Path); err != nil {
+			return err
+		}
+	}
+
+	// Let the filesystem detect aliases before writing any digests.
+	type destination struct {
+		name string
+		path string
+		mode os.FileMode
+	}
+	outputs := make([]destination, 0, len(artifactList))
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, out := range outputs {
+			if removeErr := os.Remove(out.path); removeErr != nil {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
 
 	for _, art := range artifactList {
 		filename, err := tmpl.New(ctx).
@@ -75,24 +100,73 @@ func splitChecksum(ctx *context.Context) error {
 		if err != nil {
 			return fmt.Errorf("name template: %w", err)
 		}
-		filepath := filepath.Join(ctx.Config.Dist, filename)
-		if err := refreshOne(ctx, *art, filepath); err != nil {
+		path := filepath.Join(ctx.Config.Dist, filename)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("checksum path %q already exists, check checksum.name_template: %w", path, err)
+		}
+		if err != nil {
+			return err
+		}
+		mode, modeErr := prepareReservation(file)
+		outputs = append(outputs, destination{name: filename, path: path, mode: mode})
+		if err := errors.Join(modeErr, file.Close()); err != nil {
+			return err
+		}
+	}
+
+	for i, out := range outputs {
+		art := artifactList[i]
+		check, err := art.Checksum(ctx.Config.Checksum.Algorithm)
+		if err != nil {
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
+		file, err := os.OpenFile(out.path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, writeErr := file.WriteString(check)
+		var modeErr error
+		if out.mode&0o200 == 0 {
+			modeErr = file.Chmod(out.mode)
+		}
+		closeErr := file.Close()
+		if err := errors.Join(writeErr, modeErr, closeErr); err != nil {
+			return err
+		}
+	}
+
+	for i, out := range outputs {
+		art := artifactList[i]
+		filename, path := out.name, out.path
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.Checksum,
-			Path: filepath,
+			Path: path,
 			Name: filename,
 			Extra: map[string]any{
 				artifact.ExtraChecksumOf: art.Path,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
-					return refreshOne(ctx, *art, filepath)
+					return refreshOne(ctx, *art, path)
 				},
 			},
 		})
 	}
 	return nil
+}
+
+// A restrictive umask can prevent reopening a reservation for writing.
+// Return the original permissions so the writer can restore them.
+func prepareReservation(file *os.File) (os.FileMode, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	mode := info.Mode().Perm()
+	if mode&0o200 == 0 {
+		return mode, file.Chmod(mode | 0o200)
+	}
+	return mode, nil
 }
 
 func singleChecksum(ctx *context.Context) error {

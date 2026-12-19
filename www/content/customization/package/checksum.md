@@ -95,8 +95,9 @@ If you customize `name_template`, give each checksum a unique local path
 that differs from every artifact path. Each checksum must also have a
 unique name among all published release assets.
 
-For example, `{{ .ArtifactName }}` alone overwrites the archives above with
-their checksums. With `formats: [binary]`, the files can be in different
+GoReleaser rejects split checksum paths that already exist or that multiple
+artifacts share. For example, `{{ .ArtifactName }}` alone would overwrite the
+archives above. With `formats: [binary]`, the files can be in different
 directories but still have the same name on GitHub Releases. The default
 `.{{ .Algorithm }}` suffix avoids both collisions in these examples.
 
