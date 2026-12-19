@@ -274,23 +274,66 @@ func (e Extras) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// GoOutputKind identifies the effective output kind produced by the Go builder.
+type GoOutputKind string
+
+const (
+	// GoOutputExecutable is a runnable Go executable (default, exe, or pie buildmode).
+	GoOutputExecutable GoOutputKind = "executable"
+	// GoOutputLibrary is a non-executable Go library or plugin (c-archive, c-shared,
+	// shared, archive, or plugin buildmode).
+	GoOutputLibrary GoOutputKind = "library"
+)
+
+// GoBuildOutput holds producer-recorded metadata for a Go builder output.
+// It stays internal to the process and is excluded from artifacts.json.
+type GoBuildOutput struct {
+	OutputKind GoOutputKind
+	Buildmode  string
+}
+
+// ArchiveOutput holds producer-recorded metadata for an archive or raw binary
+// output. It stays internal to the process and is excluded from artifacts.json.
+type ArchiveOutput struct {
+	EntryName         string
+	RawBasename       string
+	GOOS              string
+	Target            GoTarget
+	UnsupportedReason string
+}
+
+// GoTarget records the Go build target settings of an executable artifact.
+type GoTarget struct {
+	GOARCH    string
+	GOARM     string
+	GOAMD64   string
+	GO386     string
+	GOARM64   string
+	GOMIPS    string
+	GOPPC64   string
+	GORISCV64 string
+	FloatABI  string
+}
+
 // Artifact represents an artifact and its relevant info.
 type Artifact struct {
-	Name      string `json:"name,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Goos      string `json:"goos,omitempty"`
-	Goarch    string `json:"goarch,omitempty"`
-	Goamd64   string `json:"goamd64,omitempty"`
-	Go386     string `json:"go386,omitempty"`
-	Goarm     string `json:"goarm,omitempty"`
-	Goarm64   string `json:"goarm64,omitempty"`
-	Gomips    string `json:"gomips,omitempty"`
-	Goppc64   string `json:"goppc64,omitempty"`
-	Goriscv64 string `json:"goriscv64,omitempty"`
-	Target    string `json:"target,omitempty"`
-	Type      Type   `json:"internal_type,omitempty"`
-	TypeS     string `json:"type,omitempty"`
-	Extra     Extras `json:"extra,omitempty"`
+	Name          string         `json:"name,omitempty"`
+	Path          string         `json:"path,omitempty"`
+	Goos          string         `json:"goos,omitempty"`
+	Goarch        string         `json:"goarch,omitempty"`
+	Goamd64       string         `json:"goamd64,omitempty"`
+	Go386         string         `json:"go386,omitempty"`
+	Goarm         string         `json:"goarm,omitempty"`
+	Goarm64       string         `json:"goarm64,omitempty"`
+	Gomips        string         `json:"gomips,omitempty"`
+	Goppc64       string         `json:"goppc64,omitempty"`
+	Goriscv64     string         `json:"goriscv64,omitempty"`
+	Target        string         `json:"target,omitempty"`
+	Type          Type           `json:"internal_type,omitempty"`
+	TypeS         string         `json:"type,omitempty"`
+	Extra         Extras         `json:"extra,omitempty"`
+	GoBuild       *GoBuildOutput `json:"-"`
+	ArchiveOutput *ArchiveOutput `json:"-"`
 }
 
 func (a Artifact) String() string {
