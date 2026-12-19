@@ -264,6 +264,16 @@ nfpms:
       - src: path/{{ .Os }}-{{ .Arch }}/bar.conf
         dst: /etc/foo/bar-{{ .ProjectName }}.conf
 
+      # Expand $VAR and ${VAR} in src and dst using the GoReleaser environment
+      # (the same values as {{ .Env.VAR }}).
+      # Expansion runs after templating.
+      #
+      # Default: false.
+      # {{< g_inline_version "v2.21-unreleased" >}}
+      - src: ./README.md
+        dst: /usr/share/doc/${DOC_NAME}
+        expand: true
+
     # Additional templated contents to add to the archive.
     # Those files will have their contents pass through the template engine,
     # and its results will be added to the package.
