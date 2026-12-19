@@ -25,6 +25,10 @@ func Goarch(s string) string {
 		return "s390x"
 	case "arm", "armv7":
 		return "arm"
+	case "mipsel":
+		return "mipsle"
+	case "mips64el":
+		return "mips64le"
 	case "wasm32":
 		return "wasm"
 	default:

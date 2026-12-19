@@ -86,6 +86,7 @@ var validLicenses = []string{
 	"cc-by-sa-30",
 	"cc-by-40",
 	"cc-by-sa-40",
+	"cc-pddc",
 	"cc-sa-10",
 	"cddl",
 	"cecill20",
