@@ -305,7 +305,7 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		}
 	}
 	env = append(env, tenv...)
-	env = append(env, t.env()...)
+	env = append(env, t.Env()...)
 	if v := os.Getenv("GOCACHEPROG"); v != "" {
 		env = append(env, "GOCACHEPROG="+v)
 	}
