@@ -227,6 +227,22 @@ func TestPipeSplitSymlinkCollision(t *testing.T) {
 	require.Empty(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List())
 }
 
+func TestPipeSplitMissingInputMatchesDestination(t *testing.T) {
+	dir := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:     dir,
+		Checksum: config.Checksum{Split: true, NameTemplate: "{{ .ArtifactName }}"},
+	})
+	const name = "app.tar.gz"
+	path := filepath.Join(dir, name)
+	ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.UploadableArchive, Name: name, Path: path})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.ErrorIs(t, Pipe{}.Run(ctx), os.ErrNotExist)
+	require.NoFileExists(t, path)
+	require.Empty(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List())
+}
+
 func TestPipeSplitRollbackOnReadError(t *testing.T) {
 	dir := t.TempDir()
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
@@ -234,7 +250,9 @@ func TestPipeSplitRollbackOnReadError(t *testing.T) {
 		Checksum: config.Checksum{Split: true},
 	})
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "first.zip"), []byte("first"), 0o644))
-	for _, name := range []string{"first.zip", "missing.zip"} {
+	// A directory passes the existence check but fails when read as an archive.
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "second.zip"), 0o755))
+	for _, name := range []string{"first.zip", "second.zip"} {
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.UploadableArchive,
 			Name: name,
@@ -243,9 +261,9 @@ func TestPipeSplitRollbackOnReadError(t *testing.T) {
 	}
 
 	require.NoError(t, Pipe{}.Default(ctx))
-	require.ErrorIs(t, Pipe{}.Run(ctx), os.ErrNotExist)
+	require.ErrorContains(t, Pipe{}.Run(ctx), "second.zip")
 	require.NoFileExists(t, filepath.Join(dir, "first.zip.sha256"))
-	require.NoFileExists(t, filepath.Join(dir, "missing.zip.sha256"))
+	require.NoFileExists(t, filepath.Join(dir, "second.zip.sha256"))
 	require.Empty(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List())
 }
 

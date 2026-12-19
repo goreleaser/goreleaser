@@ -65,24 +65,25 @@ func splitChecksum(ctx *context.Context) (err error) {
 		return err
 	}
 
+	// A reservation must never create a missing input, even for a later artifact.
+	for _, art := range artifactList {
+		if _, err := os.Stat(art.Path); err != nil {
+			return err
+		}
+	}
+
 	// Let the filesystem detect aliases before writing any digests.
 	type destination struct {
 		name string
-		file *os.File
+		path string
 	}
 	outputs := make([]destination, 0, len(artifactList))
-	closed := 0
 	defer func() {
 		if err == nil {
 			return
 		}
-		for _, out := range outputs[closed:] {
-			if closeErr := out.file.Close(); closeErr != nil {
-				err = errors.Join(err, closeErr)
-			}
-		}
 		for _, out := range outputs {
-			if removeErr := os.Remove(out.file.Name()); removeErr != nil {
+			if removeErr := os.Remove(out.path); removeErr != nil {
 				err = errors.Join(err, removeErr)
 			}
 		}
@@ -106,7 +107,10 @@ func splitChecksum(ctx *context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		outputs = append(outputs, destination{filename, file})
+		outputs = append(outputs, destination{filename, path})
+		if err := file.Close(); err != nil {
+			return err
+		}
 	}
 
 	for i, out := range outputs {
@@ -115,9 +119,12 @@ func splitChecksum(ctx *context.Context) (err error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
-		_, writeErr := out.file.WriteString(check)
-		closeErr := out.file.Close()
-		closed++
+		file, err := os.OpenFile(out.path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, writeErr := file.WriteString(check)
+		closeErr := file.Close()
 		if err := errors.Join(writeErr, closeErr); err != nil {
 			return err
 		}
@@ -125,7 +132,7 @@ func splitChecksum(ctx *context.Context) (err error) {
 
 	for i, out := range outputs {
 		art := artifactList[i]
-		filename, path := out.name, out.file.Name()
+		filename, path := out.name, out.path
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.Checksum,
 			Path: path,
