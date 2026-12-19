@@ -196,7 +196,7 @@ func TestContextPackageARM64Variants(t *testing.T) {
 					IDs:              []string{"zig", "go"},
 					Formats:          []string{"deb"},
 					Maintainer:       "Example <example@example.com>",
-					FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}_{{ .Arm64 }}",
+					FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}",
 				}},
 			}, testctx.WithVersion("1.0.0"))
 
@@ -249,7 +249,7 @@ func TestContextPackageARM64Variants(t *testing.T) {
 				Platforms: []string{"linux/arm64/v9"},
 			})
 			require.Len(t, v9Selected, 1)
-			require.Equal(t, "mybin_arm64_v9.0.deb", v9Selected[0].Name)
+			require.Equal(t, "mybin_arm64.deb", v9Selected[0].Name)
 		})
 	}
 }

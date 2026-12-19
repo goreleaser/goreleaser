@@ -231,9 +231,8 @@ func debArchVariant(art *artifact.Artifact) string {
 
 func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*artifact.Artifact) error {
 	// TODO: improve this.
-	goarm64 := groupGoarm64(artifacts)
-	infoArch := artifacts[0].Goarch + artifacts[0].Goarm + artifacts[0].Gomips                                             // key used for the ConventionalFileName et al
-	arch := infoArch + artifacts[0].Go386 + artifacts[0].Goamd64 + goarm64 + artifacts[0].Goppc64 + artifacts[0].Goriscv64 // unique arch key
+	infoArch := artifacts[0].Goarch + artifacts[0].Goarm + artifacts[0].Gomips                                                          // key used for the ConventionalFileName et al
+	arch := infoArch + artifacts[0].Go386 + artifacts[0].Goamd64 + artifacts[0].Goarm64 + artifacts[0].Goppc64 + artifacts[0].Goriscv64 // unique arch key
 	infoPlatform := artifacts[0].Goos
 
 	// msix is the only Windows format, and it only packages Windows binaries.
@@ -320,11 +319,8 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		return err
 	}
 
-	templateArtifact := *artifacts[0]
-	templateArtifact.Goarm64 = goarm64
-
 	t := tmpl.New(ctx).
-		WithArtifact(&templateArtifact).
+		WithArtifact(artifacts[0]).
 		WithExtraFields(tmpl.Fields{
 			"Release":     overridden.Release,
 			"Epoch":       overridden.Epoch,
@@ -679,13 +675,13 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		Goos:      artifacts[0].Goos,
 		Goarch:    artifacts[0].Goarch,
 		Goarm:     artifacts[0].Goarm,
-		Goarm64:   goarm64,
+		Goarm64:   groupGoarm64(artifacts),
 		Gomips:    artifacts[0].Gomips,
 		Goamd64:   artifacts[0].Goamd64,
 		Go386:     artifacts[0].Go386,
 		Goppc64:   artifacts[0].Goppc64,
 		Goriscv64: artifacts[0].Goriscv64,
-		Target:    artifacts[0].Target,
+		Target:    groupTarget(artifacts),
 		Extra: map[string]any{
 			artifact.ExtraID:     fpm.ID,
 			artifact.ExtraFormat: format,
@@ -710,6 +706,18 @@ func groupGoarm64(artifacts []*artifact.Artifact) string {
 		variant = art.Goarm64
 	}
 	return variant
+}
+
+// groupTarget returns the Target shared by all grouped artifacts, or empty if
+// they differ.
+func groupTarget(artifacts []*artifact.Artifact) string {
+	target := artifacts[0].Target
+	for _, art := range artifacts[1:] {
+		if art.Target != target {
+			return ""
+		}
+	}
+	return target
 }
 
 func setupLintian(ctx *context.Context, lintian []string, packageName, format, arch string) (*files.Content, error) {

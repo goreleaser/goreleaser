@@ -2514,12 +2514,17 @@ func TestRunPreservesGoarm64WithMixedBinaries(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		zigFirst bool
+		assetDir string
 	}{
-		{name: "zig first then go v9", zigFirst: true},
-		{name: "go v9 first then zig", zigFirst: false},
+		{name: "zig first then go v9", zigFirst: true, assetDir: "common"},
+		{name: "go v9 first then zig", zigFirst: false, assetDir: "v9.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dist := t.TempDir()
+			// the template context still comes from the first grouped binary
+			asset := filepath.Join(dist, "assets", tc.assetDir, "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(asset), 0o755))
+			require.NoError(t, os.WriteFile(asset, []byte("config"), 0o644))
 			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 				ProjectName: "mybin",
 				Dist:        dist,
@@ -2528,7 +2533,11 @@ func TestRunPreservesGoarm64WithMixedBinaries(t *testing.T) {
 					IDs:              []string{"zig", "go"},
 					Maintainer:       "me@me",
 					Formats:          []string{"deb"},
-					FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}_{{ .Arm64 }}",
+					FileNameTemplate: "{{ .PackageName }}_{{ .Arch }}",
+					Contents: []config.NFPMContent{{
+						Source:      filepath.Join(dist, "assets", `{{ or .Arm64 "common" }}`, "config"),
+						Destination: "/etc/mybin/config",
+					}},
 				}},
 			}, testctx.WithVersion("1.0.0"), testctx.WithCurrentTag("v1.0.0"))
 
@@ -2572,7 +2581,8 @@ func TestRunPreservesGoarm64WithMixedBinaries(t *testing.T) {
 			pkgs := ctx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List()
 			require.Len(t, pkgs, 1)
 			require.Equal(t, "v9.0", pkgs[0].Goarm64)
-			require.Equal(t, "mybin_arm64_v9.0.deb", pkgs[0].Name)
+			require.Empty(t, pkgs[0].Target)
+			require.Equal(t, "mybin_arm64.deb", pkgs[0].Name)
 		})
 	}
 }
