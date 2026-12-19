@@ -866,9 +866,11 @@ func makePackslipArchive(t *testing.T, dir, name, id string, data []byte) *artif
 			artifact.ExtraFormat: "tar.gz",
 		},
 		ArchiveOutput: &artifact.ArchiveOutput{
-			GOOS:      "linux",
-			Target:    artifact.GoTarget{GOARCH: "amd64"},
-			EntryName: "tool",
+			Members: []artifact.ArchiveMember{{
+				GOOS:      "linux",
+				Target:    artifact.GoTarget{GOARCH: "amd64"},
+				EntryName: "tool",
+			}},
 		},
 	}
 }
@@ -1757,4 +1759,109 @@ func TestDoPublishPackslipResolvesDisableOnce(t *testing.T) {
 	require.ErrorContains(t, err, `packslips[0]`)
 	require.ErrorContains(t, err, `match no eligible release archives`)
 	require.False(t, cl.CreatedRelease)
+}
+
+func TestDoPublishPackslipLayer4PreOIDCAndIsolation(t *testing.T) {
+	makeFormatArchive := func(t *testing.T, dist, name, id, format string) *artifact.Artifact {
+		t.Helper()
+		a := makePackslipArchive(t, dist, name, id, []byte(name))
+		a.Extra[artifact.ExtraFormat] = format
+		return a
+	}
+
+	t.Run("duplicate canonical format aliases fail before OIDC and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		tarGz := makeFormatArchive(t, dist, "tool_linux_amd64.tar.gz", "cli", "tar.gz")
+		tgz := makeFormatArchive(t, dist, "tool_linux_amd64.tgz", "cli", "tgz")
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(tarGz)
+		ctx.Artifacts.Add(tgz)
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "duplicate install selector")
+		require.ErrorContains(t, err, "format tar.gz")
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("unsupported selected archive fails before OIDC and CreateRelease", func(t *testing.T) {
+		dist := t.TempDir()
+		bad := makeFormatArchive(t, dist, "tool_linux_amd64.tar.bz2", "cli", "tar.bz2")
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tool"},
+			},
+			Packslips: []config.Packslip{{}},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(bad)
+
+		cl := &client.Mock{}
+		err := doPublish(ctx, cl)
+		require.ErrorContains(t, err, "unsupported archive format")
+		require.False(t, cl.CreatedRelease)
+	})
+
+	t.Run("filtered unsupported sibling does not fail selected alias archive", func(t *testing.T) {
+		dist := t.TempDir()
+		good := makeFormatArchive(t, dist, "foo_linux_amd64.tgz", "foo", "tgz")
+		badSibling := makeFormatArchive(t, dist, "bar_linux_amd64.tar.bz2", "bar", "tar.bz2")
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Release: config.Release{
+				GitHub: config.Repo{Owner: "acme", Name: "tools"},
+			},
+			Packslips: []config.Packslip{
+				{Project: "github.com/acme/tools/foo", IDs: []string{"foo"}},
+			},
+		}, testctx.GitHubTokenType, testctx.WithVersion("1.2.3"), testctx.WithCurrentTag("v1.2.3"))
+		ctx.Artifacts.Add(good)
+		ctx.Artifacts.Add(badSibling)
+
+		// Verify statement preparation succeeds for the selected entry while preserving the .tgz upload name.
+		var preparedName, preparedFormat string
+		cl := &client.Mock{}
+		err := doPublishWithPackslip(ctx, cl, func(ctx *context.Context, _ []packslip.ActiveEntry, uploads []*artifact.Artifact) ([]*artifact.Artifact, error) {
+			var candidates []packslip.StatementCandidate
+			for _, u := range uploads {
+				if u.Extra[artifact.ExtraID] != "foo" {
+					continue
+				}
+				candidates = append(candidates, packslip.StatementCandidate{
+					Artifact:    u,
+					UploadName:  u.Name,
+					DownloadURL: "https://github.com/acme/tools/releases/download/v1.2.3/" + u.Name,
+				})
+			}
+			prepared, err := packslip.PrepareStatement(candidates)
+			require.NoError(t, err)
+			require.False(t, prepared.Empty())
+			preparedName = candidates[0].UploadName
+			preparedFormat = candidates[0].Artifact.Format()
+			p := filepath.Join(ctx.Config.Dist, "packslip.foo.sigstore.json")
+			require.NoError(t, os.WriteFile(p, []byte(`{"bundle":"foo"}`), 0o644))
+			return []*artifact.Artifact{{
+				Type: artifact.UploadableFile,
+				Name: "packslip.foo.sigstore.json",
+				Path: p,
+			}}, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, "foo_linux_amd64.tgz", preparedName)
+		require.Equal(t, "tgz", preparedFormat)
+		require.ElementsMatch(t, []string{
+			"foo_linux_amd64.tgz",
+			"bar_linux_amd64.tar.bz2",
+			"packslip.foo.sigstore.json",
+		}, cl.UploadedFileNames)
+	})
 }

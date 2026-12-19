@@ -729,9 +729,11 @@ func makePublishBinaryWithID(t *testing.T, dir, name, id, bin string, data []byt
 			artifact.ExtraFormat: "binary",
 		},
 		ArchiveOutput: &artifact.ArchiveOutput{
-			GOOS:        "linux",
-			Target:      artifact.GoTarget{GOARCH: "amd64"},
-			RawBasename: bin,
+			Members: []artifact.ArchiveMember{{
+				GOOS:        "linux",
+				Target:      artifact.GoTarget{GOARCH: "amd64"},
+				RawBasename: bin,
+			}},
 		},
 	}
 }

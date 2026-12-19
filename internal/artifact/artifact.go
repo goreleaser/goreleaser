@@ -292,13 +292,38 @@ type GoBuildOutput struct {
 	Buildmode  string
 }
 
+// UniversalSlice records producer-recorded facts for one Mach-O slice inside a
+// universal binary.
+type UniversalSlice struct {
+	Name              string
+	CPU               uint32
+	SubCPU            uint32
+	GOOS              string
+	Target            GoTarget
+	UnsupportedReason string
+}
+
+// UniversalBinaryOutput holds producer-recorded per-slice facts for a universal
+// binary artifact. It stays internal to the process and is excluded from
+// artifacts.json.
+type UniversalBinaryOutput struct {
+	Slices []UniversalSlice
+}
+
+// ArchiveMember records producer-recorded metadata for one executable inside an
+// archive or raw binary output.
+type ArchiveMember struct {
+	EntryName       string
+	RawBasename     string
+	GOOS            string
+	Target          GoTarget
+	UniversalSlices []UniversalSlice
+}
+
 // ArchiveOutput holds producer-recorded metadata for an archive or raw binary
 // output. It stays internal to the process and is excluded from artifacts.json.
 type ArchiveOutput struct {
-	EntryName         string
-	RawBasename       string
-	GOOS              string
-	Target            GoTarget
+	Members           []ArchiveMember
 	UnsupportedReason string
 }
 
@@ -315,25 +340,41 @@ type GoTarget struct {
 	FloatABI  string
 }
 
+// GoTargetFrom builds a GoTarget from an artifact's Go target fields.
+func GoTargetFrom(a *Artifact) GoTarget {
+	return GoTarget{
+		GOARCH:    a.Goarch,
+		GOARM:     a.Goarm,
+		GOAMD64:   a.Goamd64,
+		GO386:     a.Go386,
+		GOARM64:   a.Goarm64,
+		GOMIPS:    a.Gomips,
+		GOPPC64:   a.Goppc64,
+		GORISCV64: a.Goriscv64,
+		FloatABI:  ExtraOr(*a, "Abi", ""),
+	}
+}
+
 // Artifact represents an artifact and its relevant info.
 type Artifact struct {
-	Name          string         `json:"name,omitempty"`
-	Path          string         `json:"path,omitempty"`
-	Goos          string         `json:"goos,omitempty"`
-	Goarch        string         `json:"goarch,omitempty"`
-	Goamd64       string         `json:"goamd64,omitempty"`
-	Go386         string         `json:"go386,omitempty"`
-	Goarm         string         `json:"goarm,omitempty"`
-	Goarm64       string         `json:"goarm64,omitempty"`
-	Gomips        string         `json:"gomips,omitempty"`
-	Goppc64       string         `json:"goppc64,omitempty"`
-	Goriscv64     string         `json:"goriscv64,omitempty"`
-	Target        string         `json:"target,omitempty"`
-	Type          Type           `json:"internal_type,omitempty"`
-	TypeS         string         `json:"type,omitempty"`
-	Extra         Extras         `json:"extra,omitempty"`
-	GoBuild       *GoBuildOutput `json:"-"`
-	ArchiveOutput *ArchiveOutput `json:"-"`
+	Name            string                 `json:"name,omitempty"`
+	Path            string                 `json:"path,omitempty"`
+	Goos            string                 `json:"goos,omitempty"`
+	Goarch          string                 `json:"goarch,omitempty"`
+	Goamd64         string                 `json:"goamd64,omitempty"`
+	Go386           string                 `json:"go386,omitempty"`
+	Goarm           string                 `json:"goarm,omitempty"`
+	Goarm64         string                 `json:"goarm64,omitempty"`
+	Gomips          string                 `json:"gomips,omitempty"`
+	Goppc64         string                 `json:"goppc64,omitempty"`
+	Goriscv64       string                 `json:"goriscv64,omitempty"`
+	Target          string                 `json:"target,omitempty"`
+	Type            Type                   `json:"internal_type,omitempty"`
+	TypeS           string                 `json:"type,omitempty"`
+	Extra           Extras                 `json:"extra,omitempty"`
+	GoBuild         *GoBuildOutput         `json:"-"`
+	UniversalOutput *UniversalBinaryOutput `json:"-"`
+	ArchiveOutput   *ArchiveOutput         `json:"-"`
 }
 
 func (a Artifact) String() string {
