@@ -447,6 +447,53 @@ func TestRunPipeDifferentBinaryCount(t *testing.T) {
 	})
 }
 
+func TestRunPipeBinaryOrder(t *testing.T) {
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			dist := filepath.Join(t.TempDir(), "dist")
+			require.NoError(t, os.Mkdir(dist, 0o755))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        dist,
+				ProjectName: "foobar",
+				Archives: []config.Archive{
+					{
+						ID:           "myid",
+						Formats:      []string{format},
+						NameTemplate: defaultNameTemplate,
+					},
+				},
+			})
+			// Built in the reverse of name order: a GUI and a CLI build with the
+			// same file name, kept in their own directories.
+			for _, bin := range []string{"z-gui/tool.exe", "a-cli/tool.exe"} {
+				createFakeBinary(t, dist, "windowsamd64", bin)
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Goos:   "windows",
+					Goarch: "amd64",
+					Name:   bin,
+					Path:   filepath.Join(dist, "windowsamd64", bin),
+					Type:   artifact.Binary,
+					Extra: map[string]any{
+						artifact.ExtraBinary: bin,
+						artifact.ExtraID:     "default",
+					},
+				})
+			}
+			ctx.Version = "0.0.1"
+			ctx.Git.CurrentTag = "v0.0.1"
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, archives, 1)
+			// The archive entries are sorted, so the archive is the same on every run.
+			require.Equal(t, []string{"a-cli/tool.exe", "z-gui/tool.exe"}, testlib.LsArchive(t, archives[0].Path, format))
+			// The binaries list keeps the artifact order: Scoop takes it in order
+			// for its shims, so reordering it would change which tool.exe "tool" runs.
+			require.Equal(t, []string{"z-gui/tool.exe", "a-cli/tool.exe"}, artifact.MustExtra[[]string](*archives[0], artifact.ExtraBinaries))
+		})
+	}
+}
+
 func TestRunPipeBuildsInfoMTime(t *testing.T) {
 	for _, format := range []string{"tar.gz", "zip"} {
 		t.Run(format, func(t *testing.T) {
