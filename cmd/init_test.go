@@ -112,6 +112,38 @@ packages = [{include = "proj", from = "src"}]
 	require.Equal(t, string(static.PoetryExampleConfig), string(bts))
 }
 
+func TestDetectLanguagePyprojectTOMLPoetry(t *testing.T) {
+	folder := setupInitTest(t)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(folder, "pyproject.toml"),
+		[]byte(`
+[tool.poetry]
+name = "proj"
+version = "0.1.0"
+description = ""
+authors = ["Jane Doe <jane@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.12"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+`),
+		0o644,
+	))
+
+	cmd := newInitCmd().cmd
+	config := "poetryreleaser.yaml"
+	cmd.SetArgs([]string{"-f", config})
+	require.NoError(t, cmd.Execute())
+	require.FileExists(t, filepath.Join(folder, config))
+
+	bts, err := os.ReadFile(filepath.Join(folder, config))
+	require.NoError(t, err)
+	require.Equal(t, string(static.PoetryExampleConfig), string(bts))
+}
+
 func TestInitConfigAlreadyExist(t *testing.T) {
 	folder := setupInitTest(t)
 	config := "foo.yaml"

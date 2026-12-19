@@ -21,10 +21,16 @@ type PyProject struct {
 			Packages []any
 		}
 	}
+
+	// hasPoetry is true when the file defines a [tool.poetry] table.
+	// Poetry projects usually don't set Tool.Poetry.Packages, so the table
+	// itself is what identifies them.
+	hasPoetry bool
 }
 
+// IsPoetry reports whether the file defines a [tool.poetry] table.
 func (p PyProject) IsPoetry() bool {
-	return len(p.Tool.Poetry.Packages) > 0
+	return p.hasPoetry
 }
 
 // Name returns the project name.
@@ -57,9 +63,11 @@ func Open(name string) (PyProject, error) {
 	if err != nil {
 		return proj, err
 	}
-	if err := toml.Unmarshal(data, &proj); err != nil {
+	md, err := toml.Decode(string(data), &proj)
+	if err != nil {
 		return proj, err
 	}
+	proj.hasPoetry = md.IsDefined("tool", "poetry")
 	if proj.Project.Name == "" {
 		proj.Project.Name = proj.Tool.Poetry.Name
 	}
