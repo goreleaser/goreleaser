@@ -1,6 +1,6 @@
 module github.com/goreleaser/goreleaser/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	charm.land/lipgloss/v2 v2.1.1
