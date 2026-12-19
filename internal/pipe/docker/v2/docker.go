@@ -689,7 +689,7 @@ func toPlatform(a *artifact.Artifact) (string, error) {
 		parts = append(parts, a.Goarch)
 		// buildx drops a trailing `.0` and the baseline v8, but keeps
 		// anything above it, so v9.0 becomes v9 and v8.2 stays v8.2.
-		if variant := strings.TrimSuffix(a.Goarm64, ".0"); variant != "" && variant != "v8" {
+		if variant := strings.TrimSuffix(dockerGoarm64(a.Goarm64), ".0"); variant != "" && variant != "v8" {
 			parts = append(parts, variant)
 		}
 	case "amd64":
@@ -787,9 +787,26 @@ func toGoarm64(variant string) string {
 
 func byGoarm64(s string) artifact.Filter {
 	return func(a *artifact.Artifact) bool {
-		return s == a.Goarm64 ||
+		return s == dockerGoarm64(a.Goarm64) ||
 			(a.Goarch == "arm64" && a.Goarm64 == "" && s == "v8.0")
 	}
+}
+
+// dockerGoarm64 drops the ",lse" feature from a GOARM64 value when its
+// version already requires LSE (v8.1 and above), so that e.g. "v8.1,lse"
+// matches the linux/arm64/v8.1 platform.
+func dockerGoarm64(goarm64 string) string {
+	version, features, ok := strings.Cut(goarm64, ",")
+	if !ok || version == "v8.0" {
+		return goarm64
+	}
+	kept := []string{version}
+	for feature := range strings.SplitSeq(features, ",") {
+		if feature != "lse" {
+			kept = append(kept, feature)
+		}
+	}
+	return strings.Join(kept, ",")
 }
 
 // annotationScopes are the annotation types buildx accepts, optionally

@@ -180,6 +180,48 @@ func TestContextPackageARM64Variants(t *testing.T) {
 		require.Empty(t, selected)
 	})
 
+	t.Run("v8.1,lse package uses linux/arm64/v8.1", func(t *testing.T) {
+		lseCtx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "mybin",
+			Dist:        t.TempDir(),
+			NFPMs: []config.NFPM{{
+				ID:         "packages",
+				IDs:        []string{"cli"},
+				Formats:    []string{"deb"},
+				Maintainer: "Example <example@example.com>",
+			}},
+		}, testctx.WithVersion("1.0.0"))
+		src := filepath.Join(t.TempDir(), "mybin")
+		require.NoError(t, os.WriteFile(src, []byte("v8.1,lse"), 0o755))
+		lseCtx.Artifacts.Add(&artifact.Artifact{
+			Name:    "mybin",
+			Path:    src,
+			Goos:    "linux",
+			Goarch:  "arm64",
+			Goarm64: "v8.1,lse",
+			Type:    artifact.Binary,
+			Extra:   artifact.Extras{artifact.ExtraID: "cli"},
+		})
+		require.NoError(t, nfpm.Pipe{}.Default(lseCtx))
+		require.NoError(t, nfpm.Pipe{}.Run(lseCtx))
+		pkgs := lseCtx.Artifacts.Filter(artifact.ByType(artifact.LinuxPackage)).List()
+		require.Len(t, pkgs, 1)
+		require.Equal(t, "v8.1,lse", pkgs[0].Goarm64)
+
+		require.Empty(t, contextArtifacts(lseCtx, config.DockerV2{
+			IDs:       []string{"packages"},
+			Platforms: []string{"linux/arm64"},
+		}))
+
+		d := config.DockerV2{IDs: []string{"packages"}, Platforms: []string{"linux/arm64/v8.1"}}
+		selected := contextArtifacts(lseCtx, d)
+		require.Len(t, selected, 1)
+		dir, err := makeContext(d, selected, "./testdata/Dockerfile")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+		require.FileExists(t, filepath.Join(dir, "linux/arm64/v8.1", pkgs[0].Name))
+	})
+
 	for _, tc := range []struct {
 		name     string
 		zigFirst bool
