@@ -187,23 +187,124 @@ func TestBranch(t *testing.T) {
 	}
 }
 
-func TestNoRemote(t *testing.T) {
+func TestNoRemoteNamedOrigin(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
+	testlib.GitRemoteAddWithName(t, "fork", "https://github.com/foo/bar.git")
+	testlib.GitRemoteAddWithName(t, "origi'n", "https://github.com/foo/baz.git")
+	testlib.GitRemoteAddWithName(t, "upstream", "https://github.com/upstream/bar.git")
 	testlib.GitCommit(t, "commit1")
 	testlib.GitTag(t, "v0.0.1")
-
-	var logs bytes.Buffer
-	previousLog := log.Log
-	log.Log = log.New(&logs)
-	t.Cleanup(func() { log.Log = previousLog })
+	// Git translates the "fatal: " prefix where translations are installed.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
 
 	ctx := testctx.Wrap(t.Context())
 	require.NoError(t, Pipe{}.Run(ctx))
 	require.Empty(t, ctx.Git.URL)
-	require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
-	require.NotEmpty(t, ctx.Git.FullCommit)
-	require.Contains(t, logs.String(), "git repository has no remotes")
+}
+
+func TestSelectedRemoteError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		remotes []string
+		setup   [][]string
+		raw     string
+	}{
+		"branch remote": {
+			remotes: []string{"fork", "upstream"},
+			setup:   [][]string{{"config", "branch.main.remote", "fork"}},
+		},
+		"branch remote with tag named like the branch": {
+			remotes: []string{"fork", "upstream"},
+			setup:   [][]string{{"config", "branch.main.remote", "fork"}, {"tag", "main"}},
+		},
+		"only remote": {
+			remotes: []string{"fork"},
+		},
+		"only remote with a nonbreaking space": {
+			remotes: []string{"fork\u00a0mirror"},
+		},
+		"branch remote without a value": {
+			remotes: []string{"fork", "upstream"},
+			raw:     "[branch \"main\"]\n\tremote\n",
+		},
+		"branch remote without a value, then empty": {
+			remotes: []string{"fork", "upstream"},
+			raw:     "[branch \"main\"]\n\tremote\n\tremote = \n",
+		},
+		"empty branch remote rewritten by insteadOf": {
+			remotes: []string{"fork"},
+			setup: [][]string{
+				{"config", "branch.main.remote", ""},
+				{"config", "url.https://example.invalid/rewritten.insteadOf", ""},
+			},
+		},
+		"empty branch remote with a config error": {
+			remotes: []string{"fork"},
+			raw:     "[branch \"main\"]\n\tremote = \n[remote \"fork\"]\n\tpushurl\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testlib.Mktmp(t)
+			testlib.GitInit(t)
+			for _, remote := range tc.remotes {
+				testlib.GitRemoteAddWithName(t, remote, "https://github.com/foo/"+remote+".git")
+			}
+			testlib.GitCommit(t, "commit1")
+			testlib.GitTag(t, "v0.0.1")
+
+			ctx := testctx.Wrap(t.Context())
+			for _, args := range append(tc.setup, []string{"config", "transfer.credentialsInUrl", "bogus"}) {
+				_, err := git.Run(ctx, args...)
+				require.NoError(t, err)
+			}
+			f, err := os.OpenFile(filepath.Join(".git", "config"), os.O_APPEND|os.O_WRONLY, 0o644)
+			require.NoError(t, err)
+			_, err = f.WriteString(tc.raw)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			require.ErrorContains(t, Pipe{}.Run(ctx), "couldn't get remote URL")
+		})
+	}
+}
+
+func TestNoRemote(t *testing.T) {
+	for name, setup := range map[string][][]string{
+		"no branch remote":    nil,
+		"empty branch remote": {{"config", "branch.main.remote", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Tracing must not hide Git's last error line.
+			t.Setenv("GIT_TRACE", "1")
+			t.Setenv("GIT_TRACE2", "1")
+			t.Setenv("GIT_TRACE_PERFORMANCE", "1")
+			testlib.Mktmp(t)
+			testlib.GitInit(t)
+			testlib.GitCommit(t, "commit1")
+			testlib.GitTag(t, "v0.0.1")
+
+			var logs bytes.Buffer
+			previousLog := log.Log
+			log.Log = log.New(&logs)
+			t.Cleanup(func() { log.Log = previousLog })
+
+			ctx := testctx.Wrap(t.Context())
+			for _, args := range setup {
+				_, err := git.Run(ctx, args...)
+				require.NoError(t, err)
+			}
+			// Redaction must not hide the diagnostic: Git's message contains "remote".
+			t.Setenv("REVIEW_TOKEN", "remote")
+			require.NoError(t, Pipe{}.Run(ctx))
+			require.Empty(t, ctx.Git.URL)
+			require.Equal(t, "v0.0.1", ctx.Git.CurrentTag)
+			require.NotEmpty(t, ctx.Git.FullCommit)
+			if setup == nil {
+				// Git < 2.46 resolves an empty branch remote to an empty URL instead.
+				require.Contains(t, logs.String(), "git has no default remote")
+			}
+		})
+	}
 }
 
 func TestNewRepository(t *testing.T) {
