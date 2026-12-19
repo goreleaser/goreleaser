@@ -178,3 +178,50 @@ func TestGitPrivateKeyTemplateJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestPackslipsConfig(t *testing.T) {
+	t.Run("absent", func(t *testing.T) {
+		project, err := LoadReader(strings.NewReader("version: 2\n"))
+		require.NoError(t, err)
+		require.Nil(t, project.Packslips)
+	})
+	t.Run("empty list", func(t *testing.T) {
+		project, err := LoadReader(strings.NewReader("version: 2\npackslips: []\n"))
+		require.NoError(t, err)
+		require.NotNil(t, project.Packslips)
+		require.Empty(t, project.Packslips)
+	})
+	t.Run("default empty entry", func(t *testing.T) {
+		project, err := LoadReader(strings.NewReader("version: 2\npackslips:\n  - {}\n"))
+		require.NoError(t, err)
+		require.Equal(t, []Packslip{{}}, project.Packslips)
+	})
+	t.Run("bool and templated disable", func(t *testing.T) {
+		project, err := LoadReader(strings.NewReader(`
+version: 2
+packslips:
+  - disable: true
+  - disable: false
+  - disable: "{{ .IsNightly }}"
+`))
+		require.NoError(t, err)
+		require.Equal(t, []Packslip{
+			{Disable: "true"},
+			{Disable: "false"},
+			{Disable: "{{ .IsNightly }}"},
+		}, project.Packslips)
+	})
+	t.Run("rejects unknown fields", func(t *testing.T) {
+		for name, raw := range map[string]string{
+			"project":       "version: 2\npackslips:\n  - project: github.com/acme/tool\n",
+			"ids":           "version: 2\npackslips:\n  - ids: [foo]\n",
+			"name_template": "version: 2\npackslips:\n  - name_template: packslip.sigstore.json\n",
+			"url_template":  "version: 2\npackslips:\n  - url_template: https://example.com/{{ .ArtifactName }}\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := LoadReader(strings.NewReader(raw))
+				require.Error(t, err)
+			})
+		}
+	})
+}

@@ -3859,6 +3859,22 @@
 				"additionalProperties": false,
 				"type": "object"
 			},
+			"Packslip": {
+				"properties": {
+					"disable": {
+						"oneOf": [
+							{
+								"type": "string"
+							},
+							{
+								"type": "boolean"
+							}
+						]
+					}
+				},
+				"additionalProperties": false,
+				"type": "object"
+			},
 			"Project": {
 				"properties": {
 					"version": {
@@ -3975,6 +3991,12 @@
 					},
 					"checksum": {
 						"$ref": "#/$defs/Checksum"
+					},
+					"packslips": {
+						"items": {
+							"$ref": "#/$defs/Packslip"
+						},
+						"type": "array"
 					},
 					"dockers_v2": {
 						"items": {

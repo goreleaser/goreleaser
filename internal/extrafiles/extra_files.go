@@ -13,10 +13,29 @@ import (
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
+// Entry is a resolved extra file name and path.
+type Entry struct {
+	Name string
+	Path string
+}
+
 // Find resolves extra files globs et al into a map of names/paths or an error.
 func Find(ctx *context.Context, files []config.ExtraFile) (map[string]string, error) {
+	entries, err := FindAll(ctx, files)
+	result := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if old, ok := result[entry.Name]; ok {
+			log.Warnf("overriding %s with %s for name %s", old, entry.Path, entry.Name)
+		}
+		result[entry.Name] = entry.Path
+	}
+	return result, err
+}
+
+// FindAll resolves extra files globs et al into an ordered slice of entries without collapsing duplicate names.
+func FindAll(ctx *context.Context, files []config.ExtraFile) ([]Entry, error) {
 	t := tmpl.New(ctx)
-	result := map[string]string{}
+	var result []Entry
 	for _, extra := range files {
 		glob, err := t.Apply(extra.Glob)
 		if err != nil {
@@ -47,10 +66,10 @@ func Find(ctx *context.Context, files []config.ExtraFile) (map[string]string, er
 			if n != "" {
 				name = n
 			}
-			if old, ok := result[name]; ok {
-				log.Warnf("overriding %s with %s for name %s", old, file, name)
-			}
-			result[name] = file
+			result = append(result, Entry{
+				Name: name,
+				Path: file,
+			})
 		}
 	}
 	return result, nil
