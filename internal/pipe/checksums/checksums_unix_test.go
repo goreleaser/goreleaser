@@ -17,14 +17,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Isolate process-wide settings from other tests.
+func inSubprocess(t *testing.T) bool {
+	t.Helper()
+	const helper = "GORELEASER_CHECKSUM_TEST"
+	if os.Getenv(helper) == t.Name() {
+		return true
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), helper+"="+t.Name())
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	return false
+}
+
+func TestPipeSplitReadOnlyUmask(t *testing.T) {
+	if !inSubprocess(t) {
+		return
+	}
+
+	dir := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:     dir,
+		Checksum: config.Checksum{Split: true},
+	})
+	const name = "app.zip"
+	path := filepath.Join(dir, name)
+	data := []byte("archive")
+	require.NoError(t, os.WriteFile(path, data, 0o644))
+	ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.UploadableArchive, Name: name, Path: path})
+	require.NoError(t, Pipe{}.Default(ctx))
+
+	old := syscall.Umask(0o222)
+	defer syscall.Umask(old)
+	require.NoError(t, Pipe{}.Run(ctx))
+
+	sum := path + ".sha256"
+	info, err := os.Stat(sum)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o444), info.Mode().Perm())
+	got, err := os.ReadFile(sum)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(data)), string(got))
+}
+
 func TestPipeSplitLowFileLimit(t *testing.T) {
-	// Keep the process-wide descriptor limit isolated from other tests.
-	const helper = "GORELEASER_TEST_LOW_FILE_LIMIT"
-	if os.Getenv(helper) != "1" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPipeSplitLowFileLimit$")
-		cmd.Env = append(os.Environ(), helper+"=1")
-		output, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", output)
+	if !inSubprocess(t) {
 		return
 	}
 

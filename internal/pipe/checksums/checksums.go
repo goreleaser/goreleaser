@@ -76,6 +76,7 @@ func splitChecksum(ctx *context.Context) (err error) {
 	type destination struct {
 		name string
 		path string
+		mode os.FileMode
 	}
 	outputs := make([]destination, 0, len(artifactList))
 	defer func() {
@@ -107,8 +108,9 @@ func splitChecksum(ctx *context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		outputs = append(outputs, destination{filename, path})
-		if err := file.Close(); err != nil {
+		mode, modeErr := prepareReservation(file)
+		outputs = append(outputs, destination{name: filename, path: path, mode: mode})
+		if err := errors.Join(modeErr, file.Close()); err != nil {
 			return err
 		}
 	}
@@ -124,8 +126,12 @@ func splitChecksum(ctx *context.Context) (err error) {
 			return err
 		}
 		_, writeErr := file.WriteString(check)
+		var modeErr error
+		if out.mode&0o200 == 0 {
+			modeErr = file.Chmod(out.mode)
+		}
 		closeErr := file.Close()
-		if err := errors.Join(writeErr, closeErr); err != nil {
+		if err := errors.Join(writeErr, modeErr, closeErr); err != nil {
 			return err
 		}
 	}
@@ -147,6 +153,20 @@ func splitChecksum(ctx *context.Context) (err error) {
 		})
 	}
 	return nil
+}
+
+// A restrictive umask can prevent reopening a reservation for writing.
+// Return the original permissions so the writer can restore them.
+func prepareReservation(file *os.File) (os.FileMode, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	mode := info.Mode().Perm()
+	if mode&0o200 == 0 {
+		return mode, file.Chmod(mode | 0o200)
+	}
+	return mode, nil
 }
 
 func singleChecksum(ctx *context.Context) error {
