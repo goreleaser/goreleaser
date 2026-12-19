@@ -526,13 +526,16 @@ func TestGitClientDoesNotWriteThroughSymlinks(t *testing.T) {
 	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
 
 	for _, tt := range []struct {
-		name string
-		link string // symlink created inside the clone
-		file bool   // link points to the outside file instead of its dir
-		path string // path given to CreateFile
+		name     string
+		link     string // symlink created inside the clone
+		file     bool   // link points to the outside file instead of its dir
+		relative bool   // link target is relative to the clone
+		path     string // path given to CreateFile
 	}{
 		{name: "file", link: "file.rb", file: true, path: "file.rb"},
 		{name: "directory", link: "Formula", path: "Formula/file.rb"},
+		{name: "relative file", link: "file.rb", file: true, relative: true, path: "file.rb"},
+		{name: "relative directory", link: "Formula", relative: true, path: "Formula/file.rb"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			url := testlib.GitMakeBareRepository(t)
@@ -548,6 +551,11 @@ func TestGitClientDoesNotWriteThroughSymlinks(t *testing.T) {
 				outside = target
 			}
 			cwd := filepath.Join(ctx.Config.Dist, "git", checkoutDirName(repo.Name, url, repo.Branch))
+			if tt.relative {
+				rel, err := filepath.Rel(cwd, outside)
+				require.NoError(t, err)
+				outside = rel
+			}
 			if err := os.Symlink(outside, filepath.Join(cwd, tt.link)); err != nil {
 				t.Skipf("cannot create symlinks: %v", err)
 			}
