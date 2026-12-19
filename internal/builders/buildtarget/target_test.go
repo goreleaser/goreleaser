@@ -63,6 +63,26 @@ func TestCanonicalArchitectures(t *testing.T) {
 			command:    "build",
 			flags:      []string{"-Doptimize=ReleaseSafe"},
 		},
+		"zig mipsel": {
+			builder:    zig.Default,
+			builderID:  "zig",
+			target:     "mipsel-linux-musl",
+			sourceArch: "mipsel",
+			wantGoos:   "linux",
+			wantGoarch: "mipsle",
+			command:    "build",
+			flags:      []string{"-Doptimize=ReleaseSafe"},
+		},
+		"zig mips64el": {
+			builder:    zig.Default,
+			builderID:  "zig",
+			target:     "mips64el-linux-musl",
+			sourceArch: "mips64el",
+			wantGoos:   "linux",
+			wantGoarch: "mips64le",
+			command:    "build",
+			flags:      []string{"-Doptimize=ReleaseSafe"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, tt.wantGoarch, buildtarget.Goarch(tt.sourceArch))
