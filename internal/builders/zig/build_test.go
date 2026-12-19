@@ -50,6 +50,23 @@ func TestParse(t *testing.T) {
 			Os:     "darwin",
 			Arch:   "arm64",
 		},
+		"mipsel-linux-musl": {
+			Target: "mipsel-linux-musl",
+			Os:     "linux",
+			Arch:   "mipsle",
+			Abi:    "musl",
+		},
+		"mips64el-linux-musl": {
+			Target: "mips64el-linux-musl",
+			Os:     "linux",
+			Arch:   "mips64le",
+			Abi:    "musl",
+		},
+		"wasm32-wasi": {
+			Target: "wasm32-wasi",
+			Os:     "wasip1",
+			Arch:   "wasm",
+		},
 	} {
 		t.Run(target, func(t *testing.T) {
 			got, err := Default.Parse(target)

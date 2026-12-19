@@ -52,6 +52,8 @@ func convertToGoos(s string) string {
 	switch s {
 	case "macos":
 		return "darwin"
+	case "wasi":
+		return "wasip1"
 	default:
 		return s
 	}
