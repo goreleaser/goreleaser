@@ -88,6 +88,23 @@ subfolder/
 				)
 			})
 
+			t.Run("filename prefix", func(t *testing.T) {
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					Dist: "dist",
+					Source: config.Source{
+						Format:         format,
+						NameTemplate:   "source",
+						PrefixTemplate: "src-",
+						Files:          []config.File{{Source: "added-later.txt"}},
+					},
+				}, testctx.WithCommit("HEAD"))
+				require.NoError(t, Pipe{}.Run(ctx))
+
+				files := testlib.LsArchive(t, filepath.Join(tmp, "dist", "source."+format), format)
+				require.Contains(t, files, "src-README.md")
+				require.Contains(t, files, "src-added-later.txt")
+			})
+
 			t.Run("simple", func(t *testing.T) {
 				doVerifyTestArchive(
 					t,

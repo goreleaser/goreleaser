@@ -4,7 +4,6 @@ package sourcearchive
 import (
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/caarlos0/log"
@@ -108,7 +107,7 @@ func appendExtraFilesToArchive(ctx *context.Context, prefix, name, format string
 		return err
 	}
 	for _, f := range files {
-		f.Destination = path.Join(prefix, f.Destination)
+		f.Destination = prefix + f.Destination
 		if err := arch.Add(f); err != nil {
 			return fmt.Errorf("could not add %q to archive: %w", f.Source, err)
 		}
