@@ -36,6 +36,9 @@ const (
 
 var ErrNoArchivesFound = errors.New("no archives found")
 
+// ErrMultipleArchivesSamePlatform happens when multiple archives match the same OS/Arch.
+var ErrMultipleArchivesSamePlatform = errors.New("one krew manifest can handle only one archive of an OS/Arch combination. Consider using ids in the krews section; if a single archives entry produces multiple formats, split it into separate archives with distinct ids")
+
 // Pipe for krew manifest deployment.
 type Pipe struct{}
 
@@ -219,6 +222,7 @@ func manifestFor(
 		},
 	}
 
+	platforms := map[string]bool{}
 	for _, art := range artifacts {
 		sum, err := art.Checksum("sha256")
 		if err != nil {
@@ -243,6 +247,10 @@ func manifestFor(
 		}
 
 		for _, arch := range goarch {
+			if platforms[art.Goos+arch] {
+				return result, ErrMultipleArchivesSamePlatform
+			}
+			platforms[art.Goos+arch] = true
 			bins := artifact.MustExtra[[]string](*art, artifact.ExtraBinaries)
 			if len(bins) != 1 {
 				return result, fmt.Errorf("only one binary per archive allowed, got %d on %q", len(bins), art.Name)

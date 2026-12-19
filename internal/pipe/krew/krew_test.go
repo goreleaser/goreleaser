@@ -821,6 +821,122 @@ func TestRunPipeNoBuilds(t *testing.T) {
 	require.False(t, client.CreatedFile)
 }
 
+func TestRunPipeMultipleArchivesSamePlatform(t *testing.T) {
+	for name, tt := range map[string]struct {
+		archives []artifact.Artifact
+		err      error
+	}{
+		"one_archive_per_platform": {archives: []artifact.Artifact{
+			{Name: "foo_darwin_amd64.tar.gz", Goos: "darwin", Goarch: "amd64", Goamd64: "v1"},
+			{Name: "foo_linux_amd64.tar.gz", Goos: "linux", Goarch: "amd64", Goamd64: "v1"},
+		}},
+		"multiple_goarm64_variants": {err: ErrMultipleArchivesSamePlatform, archives: []artifact.Artifact{
+			{Name: "foo_linux_amd64.tar.gz", Goos: "linux", Goarch: "amd64", Goamd64: "v1"},
+			{Name: "foo_linux_arm64v8.0.tar.gz", Goos: "linux", Goarch: "arm64", Goarm64: "v8.0"},
+			{Name: "foo_linux_arm64v9.0.tar.gz", Goos: "linux", Goarch: "arm64", Goarm64: "v9.0"},
+		}},
+		"multiple_archives_same_platform": {err: ErrMultipleArchivesSamePlatform, archives: []artifact.Artifact{
+			{Name: "foo_linux_amd64.tar.gz", Goos: "linux", Goarch: "amd64", Goamd64: "v1"},
+			{Name: "foo_linux_amd64.zip", Goos: "linux", Goarch: "amd64", Goamd64: "v1"},
+		}},
+		"universal_binary_and_single_arch": {err: ErrMultipleArchivesSamePlatform, archives: []artifact.Artifact{
+			{Name: "foo_darwin_all.tar.gz", Goos: "darwin", Goarch: "all"},
+			{Name: "foo_darwin_amd64.tar.gz", Goos: "darwin", Goarch: "amd64", Goamd64: "v1"},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					Krews: []config.Krew{{
+						Name:             "foo",
+						Description:      "Some desc",
+						ShortDescription: "Short desc",
+						Repository: config.RepoRef{
+							Owner: "test",
+							Name:  "test",
+						},
+					}},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.0.1"),
+				testctx.WithCurrentTag("v1.0.1"))
+
+			for _, a := range tt.archives {
+				a.Path = filepath.Join(folder, a.Name)
+				a.Type = artifact.UploadableArchive
+				a.Extra = map[string]any{
+					artifact.ExtraID:       "foo",
+					artifact.ExtraBinaries: []string{"foo"},
+				}
+				require.NoError(t, os.WriteFile(a.Path, []byte(a.Name), 0o644))
+				ctx.Artifacts.Add(&a)
+			}
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.ErrorIs(t, runAll(ctx, client.NewMock()), tt.err)
+		})
+	}
+}
+
+func TestRunPipeGoarm64VariantsSelectedByID(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ids []string
+		err error
+	}{
+		"no_ids":        {err: ErrMultipleArchivesSamePlatform},
+		"select_one_id": {ids: []string{"default"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					Krews: []config.Krew{{
+						Name:             "foo",
+						IDs:              tt.ids,
+						Description:      "Some desc",
+						ShortDescription: "Short desc",
+						Repository: config.RepoRef{
+							Owner: "test",
+							Name:  "test",
+						},
+					}},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.0.1"),
+				testctx.WithCurrentTag("v1.0.1"))
+
+			for id, a := range map[string]artifact.Artifact{
+				"default":  {Name: "foo_linux_arm64v8.0.tar.gz", Goos: "linux", Goarch: "arm64", Goarm64: "v8.0"},
+				"arm64-v9": {Name: "foo_linux_arm64v9.0.tar.gz", Goos: "linux", Goarch: "arm64", Goarm64: "v9.0"},
+			} {
+				a.Path = filepath.Join(folder, a.Name)
+				a.Type = artifact.UploadableArchive
+				a.Extra = map[string]any{
+					artifact.ExtraID:       id,
+					artifact.ExtraBinaries: []string{"foo"},
+				}
+				require.NoError(t, os.WriteFile(a.Path, []byte(a.Name), 0o644))
+				ctx.Artifacts.Add(&a)
+			}
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.ErrorIs(t, runAll(ctx, client.NewMock()), tt.err)
+			if tt.err != nil {
+				return
+			}
+			manifest, err := os.ReadFile(filepath.Join(folder, "krew", "foo.yaml"))
+			require.NoError(t, err)
+			require.Contains(t, string(manifest), "foo_linux_arm64v8.0.tar.gz")
+			require.NotContains(t, string(manifest), "v9.0")
+		})
+	}
+}
+
 func TestRunPipeNoUpload(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
