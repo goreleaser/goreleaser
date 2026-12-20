@@ -455,6 +455,31 @@ func TestExecuteCommandRedactsDebugArgs(t *testing.T) {
 	require.Contains(t, logs.String(), "$API_KEY")
 }
 
+func TestExecuteCommandRedactsContextEnvAndStartupError(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh")
+
+	var logs bytes.Buffer
+	previousLog := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previousLog })
+
+	const secret = "render-only-secret-987654"
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Env: []string{"RENDER_SECRET=" + secret},
+	})
+	dir := filepath.Join(t.TempDir(), "missing-"+secret)
+	err := executeCommand(&command{
+		Ctx:  ctx,
+		Dir:  dir,
+		Args: []string{"missing-bin-" + secret, "--token=" + secret},
+	}, &artifact.Artifact{Name: "artifact"})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), "$RENDER_SECRET")
+}
+
 func assertEnv(kvs map[string]string) string {
 	var (
 		format string

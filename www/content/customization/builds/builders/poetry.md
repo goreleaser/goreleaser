@@ -1,5 +1,6 @@
 ---
 title: Poetry
+description: "Build Python wheel and sdist packages with poetry build using GoReleaser's Poetry builder."
 weight: 80
 ---
 

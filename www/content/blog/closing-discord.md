@@ -1,5 +1,6 @@
 ---
 title: We're closing our Discord server
+description: "GoReleaser is closing its Discord server and moving community questions and discussions to GitHub Discussions."
 date: 2026-06-11
 slug: closing-discord
 tags: [announcements]

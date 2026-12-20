@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/logext"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -136,8 +138,9 @@ const goModTpl = `module {{ .BuildID }}`
 
 // ErrProxy happens when something goes wrong while proxying the current go module.
 type ErrProxy struct {
-	err     error
-	details string
+	err       error
+	details   string
+	retriable bool
 }
 
 func newErrProxy(err error) error {
@@ -146,8 +149,9 @@ func newErrProxy(err error) error {
 
 func newDetailedErrProxy(err error, details string) error {
 	return ErrProxy{
-		err:     err,
-		details: details,
+		err:       err,
+		details:   details,
+		retriable: isRetriableProxyOutput(details),
 	}
 }
 
@@ -207,7 +211,13 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 			cmd.Dir = dir
 			cmd.Env = append(ctx.Env.Strings(), ctx.Config.GoMod.Env...)
 			if out, err := cmd.CombinedOutput(); err != nil {
-				return newDetailedErrProxy(err, string(out))
+				rawOut := string(out)
+				redactEnv := slices.Concat(os.Environ(), cmd.Env)
+				return ErrProxy{
+					err:       redact.Error(err, redactEnv),
+					details:   redact.String(rawOut, redactEnv),
+					retriable: isRetriableProxyOutput(rawOut),
+				}
 			}
 			return nil
 		},
@@ -245,5 +255,27 @@ func copyGoSum(src, dst string) error {
 
 func isProxyRetriable(err error) bool {
 	var e ErrProxy
-	return errors.As(err, &e) && strings.Contains(e.details, "404 Not Found")
+	return errors.As(err, &e) && e.retriable
+}
+
+func isRetriableProxyOutput(out string) bool {
+	if strings.Contains(out, "404 Not Found") {
+		return true
+	}
+	if retryx.IsNetworkError(errors.New(out)) {
+		return true
+	}
+	if strings.Contains(out, "stream error:") && strings.Contains(out, "INTERNAL_ERROR") {
+		return true
+	}
+	return strings.Contains(out, "http2: server sent GOAWAY") ||
+		strings.Contains(out, "http2: client connection lost") ||
+		strings.Contains(out, "unexpected EOF") ||
+		strings.Contains(out, ": EOF") ||
+		strings.Contains(out, "429 Too Many Requests") ||
+		strings.Contains(out, "500 Internal Server Error") ||
+		strings.Contains(out, "502 Bad Gateway") ||
+		strings.Contains(out, "503 Service Unavailable") ||
+		strings.Contains(out, "504 Gateway Timeout") ||
+		strings.Contains(out, "wsarecv: an existing connection was forcibly closed")
 }

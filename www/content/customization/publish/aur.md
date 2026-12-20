@@ -1,5 +1,6 @@
 ---
 title: "Arch User Repositories"
+description: "Generate and publish binary PKGBUILD packages to the Arch User Repository (AUR) with GoReleaser."
 linkTitle: AUR
 weight: 120
 ---

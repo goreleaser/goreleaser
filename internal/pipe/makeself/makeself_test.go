@@ -1,6 +1,8 @@
 package makeself
 
 import (
+	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/gerrors"
 	"github.com/goreleaser/goreleaser/v2/internal/golden"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
@@ -201,4 +204,112 @@ func requireRunMakeself(tb testing.TB, path string) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(tb, err, string(out))
 	require.Contains(tb, string(out), "hello world, from the binary")
+}
+
+func TestRunEnvPrecedence(t *testing.T) {
+	testlib.SkipIfWindows(t, "fake makeself is a shell script")
+
+	for name, tt := range map[string]struct {
+		ambient string
+		project string
+		want    string
+	}{
+		"conflicting": {
+			ambient: "ambient-config",
+			project: "project-config",
+			want:    "project-config",
+		},
+		"configured-only": {
+			project: "project-config",
+			want:    "project-config",
+		},
+		"inherited-only": {
+			ambient: "ambient-config",
+			want:    "ambient-config",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const key = "GORELEASER_TEST_MAKESELF_ENV"
+			t.Setenv(key, "")
+			require.NoError(t, os.Unsetenv(key))
+			if tt.ambient != "" {
+				t.Setenv(key, tt.ambient)
+			}
+
+			// a fake makeself that records the value it received.
+			record := filepath.Join(t.TempDir(), "record")
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(
+				filepath.Join(bin, "makeself"),
+				[]byte("#!/bin/sh\nprintf '%s' \"$"+key+"\" > '"+record+"'\n"),
+				0o755,
+			))
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			ctx := makeContext(t)
+			if tt.project != "" {
+				// same as the env pipe does with the configured env.
+				ctx.Env[key] = tt.project
+			}
+			ctx.Config.Makeselfs = append(ctx.Config.Makeselfs, config.Makeself{
+				ID:     "env",
+				Script: "./testdata/setup.sh",
+				Goos:   []string{"linux"},
+				Goarch: []string{"amd64"},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			bts, err := os.ReadFile(record)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(bts))
+		})
+	}
+}
+
+func TestRunRedactsExtraArgsOnFailure(t *testing.T) {
+	testlib.SkipIfWindows(t, "fake makeself is a shell script")
+
+	const (
+		secret = "synthetic-makeself-sign-passphrase"
+		plain  = "public-makeself-label"
+	)
+
+	record := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(bin, "makeself"),
+		[]byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+record+"'\necho 'makeself failed' >&2\nexit 1\n"),
+		0o755,
+	))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := makeContext(t)
+	ctx.Env["MAKESELF_SIGN_PASSPHRASE"] = secret
+	ctx.Env["MAKESELF_PUBLIC_LABEL"] = plain
+	ctx.Config.Makeselfs = append(ctx.Config.Makeselfs, config.Makeself{
+		ID:        "signed",
+		Script:    "./testdata/setup.sh",
+		Goos:      []string{"linux"},
+		Goarch:    []string{"amd64"},
+		ExtraArgs: []string{"--sign", "{{ .Env.MAKESELF_SIGN_PASSPHRASE }}", "--label", "{{ .Env.MAKESELF_PUBLIC_LABEL }}"},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+
+	err := Pipe{}.Run(ctx)
+	require.Error(t, err)
+
+	received, readErr := os.ReadFile(record)
+	require.NoError(t, readErr)
+	require.Contains(t, string(received), secret)
+	require.Contains(t, string(received), plain)
+
+	de, ok := errors.AsType[gerrors.ErrDetailed](err)
+	require.True(t, ok)
+	args, ok := maps.Collect(de.Details())["args"].(string)
+	require.True(t, ok)
+	require.Contains(t, args, "--sign $MAKESELF_SIGN_PASSPHRASE")
+	require.Contains(t, args, "--label "+plain)
+	require.NotContains(t, args, secret)
+	require.NotContains(t, err.Error(), secret)
 }

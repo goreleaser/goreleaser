@@ -1,5 +1,6 @@
 ---
 title: Fast and Furious Building OCI compatible Container Images with GoReleaser and ko
+description: "Build and release OCI-compatible Go container images quickly using GoReleaser's built-in ko integration."
 date: 2023-01-30
 slug: goreleaser-ko
 tags:

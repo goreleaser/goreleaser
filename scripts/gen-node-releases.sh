@@ -4,9 +4,10 @@
 # Output schema:
 #   { "vX.Y.Z": { "<name>": "<sha256>" } }
 #
-# Only releases satisfying the SEA min-version constraint are kept,
-# and only file names matching the supported targets list are included
-# for each release. Keep this list in sync with `supportedTargets` in
+# Only canonical stable releases (vX.Y.Z, excluding prereleases)
+# satisfying the SEA min-version constraint are kept, and only file
+# names matching the supported targets list are included for each
+# release. Keep this list in sync with `supportedTargets` in
 # internal/builders/node/targets.go.
 set -euo pipefail
 
@@ -22,10 +23,12 @@ targets=(
 )
 targets_json=$(printf '%s\n' "${targets[@]}" | jq -R . | jq -s .)
 
-# Pull the upstream index, keep only Node releases that ship `--build-sea`
-# (v25.5.0+ where LIEF is bundled into the official builds).
+# Pull the upstream index, keep only canonical stable Node releases (vX.Y.Z)
+# that ship `--build-sea` (v25.5.0+ where LIEF is bundled into the official
+# builds).
 versions=$(curl -fsSL https://nodejs.org/dist/index.json | jq -r '
   map(select(
+    select(.version | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) |
     (.version | ltrimstr("v") | split(".") | .[:2] | map(tonumber)) as $v |
       ($v[0] > 25)
       or ($v[0] == 25 and $v[1] >= 5)

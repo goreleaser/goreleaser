@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.17
+description: "GoReleaser v2.17 adds Windows MSIX packages, RISC-V 64 packaging, post-release verification, and templated Dockerfiles."
 date: 2026-07-04
 slug: goreleaser-v2.17
 tags: [announcements]

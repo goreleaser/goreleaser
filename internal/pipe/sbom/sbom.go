@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
@@ -210,31 +211,35 @@ func catalogArtifact(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact
 	cmd.Env = append(cmd.Env, envs...)
 	cmd.Dir = ctx.Config.Dist
 
-	log.WithField("dir", cmd.Dir).
-		WithField("cmd", cmd.Args).
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Env)
+	redactedArgs := redact.Strings(cmd.Args, redactEnv)
+	cmdName := redact.String(cfg.Cmd, redactEnv)
+	redactedNames := redact.Strings(names, redactEnv)
+	log.WithField("dir", redact.String(cmd.Dir, redactEnv)).
+		WithField("cmd", redactedArgs).
 		Debug("running")
 
 	var b bytes.Buffer
 	w := gio.Safe(&b)
-	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
-	stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
+	stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), redactEnv)
+	stdout := redact.Writer(io.MultiWriter(logext.NewWriter(), w), redactEnv)
 	cmd.Stderr = stderr
 	cmd.Stdout = stdout
 
-	log.WithField("cmd", cfg.Cmd).
-		WithField("sbom", strings.Join(names, "\n")).
+	log.WithField("cmd", cmdName).
+		WithField("sbom", strings.Join(redactedNames, "\n")).
 		Info("cataloging")
 	runErr := cmd.Run()
 	stderrErr := stderr.Close()
 	stdoutErr := stdout.Close()
 	if runErr != nil {
 		return nil, gerrors.Wrap(
-			runErr,
+			redact.Error(runErr, redactEnv),
 			gerrors.WithMessage("could not catalog artifact"),
 			gerrors.WithDetails(
-				"cmd", cfg.Cmd,
-				"artifact", artifactDisplayName,
-				"sbom", names,
+				"cmd", cmdName,
+				"artifact", redact.String(artifactDisplayName, redactEnv),
+				"sbom", redactedNames,
 			),
 			gerrors.WithOutput(b.String()),
 		)
@@ -294,7 +299,7 @@ func applyTemplate(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact) 
 	for _, keyValue := range cfg.Env {
 		renderedKeyValue, err := templater.Apply(expand(keyValue, env))
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("env %q: invalid template: %w", keyValue, err)
+			return nil, nil, nil, fmt.Errorf("env %q: invalid template: %w", keyValue, redact.Error(err, env.Strings()))
 		}
 		extraEnvs = append(extraEnvs, renderedKeyValue)
 
@@ -313,7 +318,12 @@ func applyTemplate(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact) 
 
 		path, err := templater.Apply(input)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("input %q: invalid template: %w", input, err)
+			redactEnv := env.Strings()
+			return nil, nil, nil, fmt.Errorf(
+				"input %q: invalid template: %w",
+				redact.String(input, redactEnv),
+				redact.Error(err, redactEnv),
+			)
 		}
 
 		path, err = filepath.Abs(path)
@@ -323,7 +333,7 @@ func applyTemplate(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact) 
 
 		procPath, err := subprocessDistPath(ctx.Config.Dist, path)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("cannot determine document path for %q: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("cannot determine document path for %q: %w", redact.String(path, env.Strings()), err)
 		}
 
 		extraEnvs = appendExtraEnv(fmt.Sprintf("document%d", idx), procPath, extraEnvs, env)
@@ -339,7 +349,7 @@ func applyTemplate(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact) 
 	for _, arg := range cfg.Args {
 		renderedArg, err := templater.Apply(expand(arg, env))
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("arg %q: invalid template: %w", arg, err)
+			return nil, nil, nil, fmt.Errorf("arg %q: invalid template: %w", arg, redact.Error(err, env.Strings()))
 		}
 		args = append(args, renderedArg)
 	}

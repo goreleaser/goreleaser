@@ -1,5 +1,6 @@
 ---
 title: "Retries"
+description: "Configure GoReleaser's automatic exponential backoff retries for Git providers, announcements, and uploads."
 weight: 115
 ---
 

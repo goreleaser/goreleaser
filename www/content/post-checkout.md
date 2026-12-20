@@ -1,5 +1,6 @@
 ---
 title: "Thanks for subscribing to GoReleaser Pro! 🥳"
+description: "Getting started checklist after subscribing to GoReleaser Pro: install goreleaser-pro, set GORELEASER_KEY, and configure CI."
 breadcrumbs: false
 sidebar:
   hide: true

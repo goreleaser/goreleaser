@@ -16,6 +16,7 @@ import (
 	"github.com/caarlos0/log"
 	"github.com/charmbracelet/fang"
 	"github.com/goreleaser/goreleaser/v2/internal/gerrors"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/spf13/cobra"
 )
@@ -61,23 +62,24 @@ func errorHandler(_ io.Writer, _ fang.Styles, err error) {
 	if logger, ok := log.Log.(*log.Logger); ok && logger.Level > log.ErrorLevel {
 		logger.Level = log.ErrorLevel
 	}
-	log := log.WithError(err)
+	env := os.Environ()
+	log := log.WithError(redact.Error(err, env))
 	var message string
 	if de, ok := errors.AsType[gerrors.ErrDetailed](err); ok {
 		if len(de.Messages()) > 0 {
-			message = de.Messages()[0]
+			message = redact.String(de.Messages()[0], env)
 		}
 		if len(de.Messages()) > 1 {
 			log = log.WithField(
 				"message",
-				strings.Join(de.Messages()[1:], ": "),
+				strings.Join(redact.Strings(de.Messages()[1:], env), ": "),
 			)
 		}
 		for k, v := range de.Details() {
-			log = log.WithField(k, v)
+			log = log.WithField(k, redact.Any(v, env))
 		}
 		if out := de.Output(); out != "" {
-			log = log.WithField("output", out)
+			log = log.WithField("output", redact.String(out, env))
 		}
 	}
 	log.Error(cmp.Or(

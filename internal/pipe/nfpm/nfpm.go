@@ -405,6 +405,12 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		return err
 	}
 
+	// expandEnv expands $VAR and ${VAR} using the goreleaser environment, for
+	// contents that set `expand: true`.
+	expandEnv := func(s string) string {
+		return os.Expand(s, func(key string) string { return ctx.Env[key] })
+	}
+
 	contents := files.Contents{}
 	for _, content := range overridden.Contents {
 		if err := t.ApplyAll(
@@ -415,6 +421,10 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 			&content.FileInfo.MTime,
 		); err != nil {
 			return err
+		}
+		if content.Expand {
+			content.Source = expandEnv(content.Source)
+			content.Destination = expandEnv(content.Destination)
 		}
 		if content.FileInfo.MTime != "" {
 			var err error
@@ -675,11 +685,13 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		Goos:      artifacts[0].Goos,
 		Goarch:    artifacts[0].Goarch,
 		Goarm:     artifacts[0].Goarm,
+		Goarm64:   groupGoarm64(artifacts),
 		Gomips:    artifacts[0].Gomips,
 		Goamd64:   artifacts[0].Goamd64,
 		Go386:     artifacts[0].Go386,
 		Goppc64:   artifacts[0].Goppc64,
 		Goriscv64: artifacts[0].Goriscv64,
+		Target:    groupTarget(artifacts),
 		Extra: map[string]any{
 			artifact.ExtraID:     fpm.ID,
 			artifact.ExtraFormat: format,
@@ -688,6 +700,34 @@ func create(ctx *context.Context, fpm config.NFPM, format string, artifacts []*a
 		},
 	})
 	return nil
+}
+
+// groupGoarm64 returns the single non-empty Goarm64 variant across grouped
+// artifacts, or empty if none is set or multiple distinct variants are present.
+func groupGoarm64(artifacts []*artifact.Artifact) string {
+	var variant string
+	for _, art := range artifacts {
+		if art.Goarm64 == "" {
+			continue
+		}
+		if variant != "" && variant != art.Goarm64 {
+			return ""
+		}
+		variant = art.Goarm64
+	}
+	return variant
+}
+
+// groupTarget returns the Target shared by all grouped artifacts, or empty if
+// they differ.
+func groupTarget(artifacts []*artifact.Artifact) string {
+	target := artifacts[0].Target
+	for _, art := range artifacts[1:] {
+		if art.Target != target {
+			return ""
+		}
+	}
+	return target
 }
 
 func setupLintian(ctx *context.Context, lintian []string, packageName, format, arch string) (*files.Content, error) {

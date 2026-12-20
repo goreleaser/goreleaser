@@ -1,5 +1,6 @@
 ---
 title: "CircleCI"
+description: "Configure a CircleCI workflow to build and publish releases with GoReleaser on Git tags."
 weight: 30
 ---
 

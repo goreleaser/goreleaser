@@ -1,5 +1,6 @@
 ---
 title: "CGO"
+description: "Why cross-compiling CGO binaries is not supported out of the box in GoReleaser and how to handle CGO builds."
 weight: 10
 ---
 

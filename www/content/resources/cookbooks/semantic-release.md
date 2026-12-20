@@ -1,5 +1,6 @@
 ---
 title: "Semantic Release"
+description: "Pair GoReleaser with svu or semantic-release to automate semantic version tagging before releasing."
 weight: 110
 ---
 

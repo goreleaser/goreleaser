@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.7 — The Go 1.18 release
+description: "GoReleaser v1.7 updates to Go 1.18, adds Homebrew service blocks, HTTP upload extension filters, and cleanups."
 date: 2022-03-20
 slug: goreleaser-v1.7
 tags:

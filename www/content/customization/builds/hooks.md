@@ -1,5 +1,6 @@
 ---
 title: Build Hooks
+description: "Run pre and post build hooks for each target across any GoReleaser language builder."
 weight: 100
 ---
 

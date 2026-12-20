@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +59,7 @@ func (g *gitClient) CreateFiles(
 	if url == "" {
 		return pipe.Skip("url is empty")
 	}
+	safeURL := redact.String(git.RedactURLCredentials(url), ctx.Env.Strings())
 
 	repo.Name = cmp.Or(repo.Name, nameFromURL(url))
 
@@ -106,34 +108,48 @@ func (g *gitClient) CreateFiles(
 		}
 	}
 
+	// The clone may contain symlinks. Writing through the root makes sure
+	// they cannot redirect the writes outside of the clone.
+	root, err := os.OpenRoot(cwd)
+	if err != nil {
+		return fmt.Errorf("git: failed to open %s: %w", cwd, err)
+	}
+	defer func() {
+		err = errors.Join(err, root.Close())
+	}()
+
 	for _, file := range files {
 		location := filepath.Join(cwd, file.Path)
 		log.WithField("path", location).Info("writing")
-		if err := os.MkdirAll(filepath.Dir(location), 0o755); err != nil {
+		rel, err := filepath.Rel(cwd, location)
+		if err != nil {
+			return fmt.Errorf("failed to write %s: %w", file.Path, err)
+		}
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 			return fmt.Errorf("failed to create parent dirs for %s: %w", file.Path, err)
 		}
-		if err := os.WriteFile(location, file.Content, 0o644); err != nil {
+		if err := root.WriteFile(rel, file.Content, 0o644); err != nil {
 			return fmt.Errorf("failed to write %s: %w", file.Path, err)
 		}
 		log.
-			WithField("repository", url).
+			WithField("repository", safeURL).
 			WithField("name", repo.Name).
 			WithField("file", file.Path).
 			Info("pushing")
 	}
 
 	if err := runGitCmd(ctx, cwd, env, "add", "-A", "."); err != nil {
-		return fmt.Errorf("git: failed to add files %q (%q): %w", repo.Name, url, err)
+		return fmt.Errorf("git: failed to add files %q (%q): %w", repo.Name, safeURL, err)
 	}
 	if err := runGitCmdWith(
 		ctx, cwd, env,
 		commitConfigFlags(commitAuthor),
 		"commit", "-m", message,
 	); err != nil {
-		return fmt.Errorf("git: failed to commit %q (%q): %w", repo.Name, url, err)
+		return fmt.Errorf("git: failed to commit %q (%q): %w", repo.Name, safeURL, err)
 	}
 	if err := pushRepo(ctx, cwd, env); err != nil {
-		return fmt.Errorf("git: failed to push %q (%q): %w", repo.Name, url, err)
+		return fmt.Errorf("git: failed to push %q (%q): %w", repo.Name, safeURL, err)
 	}
 
 	return nil
@@ -230,8 +246,8 @@ func cloneRepo(ctx *context.Context, parent, url, name string, env []string) err
 			if err := os.RemoveAll(dir); err != nil {
 				return fmt.Errorf("failed to remove partial clone directory %q: %w", dir, err)
 			}
-			log.WithField("url", redact.String(url, ctx.Env.Strings())).
-				WithField("dir", dir).
+			log.WithField("url", redact.String(git.RedactURLCredentials(url), ctx.Env.Strings())).
+				WithField("dir", redact.String(dir, ctx.Env.Strings())).
 				Info("cloning")
 			return runGitCmd(ctx, parent, env, "clone", url, name)
 		},
@@ -269,7 +285,9 @@ func runGitCmdWith(ctx *context.Context, cwd string, env []string, globals []str
 	args := append([]string{"-C", cwd}, globals...)
 	args = append(args, cmd...)
 	if _, err := git.Clean(git.RunWithEnv(ctx, env, args...)); err != nil {
-		return fmt.Errorf("%q failed: %w", strings.Join(cmd, " "), err)
+		redactEnv := slices.Concat(ctx.Env.Strings(), env)
+		command := redact.String(git.RedactURLCredentials(strings.Join(cmd, " ")), redactEnv)
+		return fmt.Errorf("%q failed: %w", command, redact.Error(err, redactEnv))
 	}
 	return nil
 }

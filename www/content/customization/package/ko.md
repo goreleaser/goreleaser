@@ -1,5 +1,6 @@
 ---
 title: "Docker Images with Ko"
+description: "Build and publish container images for Go projects directly with ko in GoReleaser."
 linkTitle: Ko
 weight: 140
 ---
@@ -44,7 +45,8 @@ kos:
 
     # Base image to publish to use.
     #
-    # Local images will take priority over fetching remote images. {{< g_inline_version "v2.13" >}}
+    # The image is fetched from its registry first. If that fails, the image
+    # from the local Docker daemon is used instead. {{< g_inline_version "v2.13" >}}
     #
     # Default: 'cgr.dev/chainguard/static'.
     # Templates: allowed.
@@ -70,6 +72,9 @@ kos:
     # First one will be used on Ko build, the other ones will be copied from the
     # first one using crane.
     #
+    # If the '$KO_DOCKER_REPO' environment variable is set, it replaces this
+    # list (and 'repository') for every ko build, like it does on the ko CLI.
+    #
     # Default: [ '$KO_DOCKER_REPO' ].
     # Templates: allowed.
     repositories:
@@ -78,7 +83,8 @@ kos:
 
     # Repository to push to.
     #
-    # Default: '$KO_DOCKER_REPO'.
+    # Replaced by '$KO_DOCKER_REPO' when it is set.
+    #
     # Deprecated: use 'repositories' instead.
     # Templates: allowed.
     repository: ghcr.io/foo/bar
@@ -93,7 +99,10 @@ kos:
       - linux/arm64
 
     # Tag to build and push.
-    # Empty tags are ignored.
+    # Empty tags are ignored, but at least one tag must be non-empty when
+    # publishing {{< g_inline_version "v2.21-unreleased" >}}.
+    # Snapshots do not need any tag, as the image is loaded into the local
+    # daemon tagged with its digest.
     #
     # Default: 'latest'.
     # Templates: allowed.

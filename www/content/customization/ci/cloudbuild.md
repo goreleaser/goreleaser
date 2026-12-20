@@ -1,5 +1,6 @@
 ---
 title: "Google CloudBuild"
+description: "Run GoReleaser in Google Cloud Build with repository overrides for mirrored GitHub clones."
 weight: 50
 ---
 

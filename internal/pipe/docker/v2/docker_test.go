@@ -1,18 +1,23 @@
 package docker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gerrors"
+	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -603,19 +608,104 @@ func writeDockerV2TestCommand(t *testing.T, dir string) {
 	}
 }
 
+func TestDoBuildRedactsArgs(t *testing.T) {
+	// The helper is synchronous, so keep its race checks but skip the exit sleep.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
+
+	const secret = "synthetic-docker-v2-build-token"
+	const plain = "public-build-value"
+
+	for name, shouldFail := range map[string]bool{
+		"success": false,
+		"failure": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			binDir := t.TempDir()
+			writeDockerV2TestCommand(t, binDir)
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			argsRecord := filepath.Join(t.TempDir(), "args")
+			t.Setenv("GO_WANT_DOCKER_V2_COMMAND_HELPER", "1")
+			t.Setenv("DOCKER_V2_ARGS_HELPER_RECORD", argsRecord)
+			if shouldFail {
+				t.Setenv("DOCKER_V2_HELPER_EXIT", "1")
+			}
+
+			var logs bytes.Buffer
+			previous := log.Log
+			log.Log = log.New(gio.Safe(&logs))
+			log.SetLevel(log.DebugLevel)
+			t.Cleanup(func() { log.Log = previous })
+
+			ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+				"API_TOKEN":   secret,
+				"PUBLIC_NAME": plain,
+			}))
+			buildArgs := []string{
+				"buildx",
+				"build",
+				"--build-arg", "TOKEN=" + secret,
+				"--build-arg", "NAME=" + plain,
+				".",
+			}
+
+			_, err := doBuild(ctx, config.DockerV2{ID: "my-img"}, t.TempDir(), buildArgs)
+
+			received, readErr := os.ReadFile(argsRecord)
+			require.NoError(t, readErr)
+			require.Equal(t, strings.Join(buildArgs, "\n"), string(received))
+
+			require.Contains(t, logs.String(), "running docker build")
+			require.Contains(t, logs.String(), "TOKEN=$API_TOKEN")
+			require.Contains(t, logs.String(), "NAME="+plain)
+			require.NotContains(t, logs.String(), secret)
+
+			if shouldFail {
+				require.Error(t, err)
+				de, ok := errors.AsType[gerrors.ErrDetailed](err)
+				require.True(t, ok)
+				details := maps.Collect(de.Details())
+				argsDetail, ok := details["args"].(string)
+				require.True(t, ok)
+				require.Contains(t, argsDetail, "TOKEN=$API_TOKEN")
+				require.Contains(t, argsDetail, "NAME="+plain)
+				require.NotContains(t, argsDetail, secret)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestDockerV2CommandHelper(_ *testing.T) {
 	if os.Getenv("GO_WANT_DOCKER_V2_COMMAND_HELPER") != "1" {
 		return
 	}
 
+	if record := os.Getenv("DOCKER_V2_ARGS_HELPER_RECORD"); record != "" {
+		var forwarded []string
+		if idx := slices.Index(os.Args, "--"); idx >= 0 {
+			forwarded = os.Args[idx+1:]
+		}
+		if err := os.WriteFile(record, []byte(strings.Join(forwarded, "\n")), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "write args record: %v\n", err)
+			os.Exit(2)
+		}
+	}
+	if os.Getenv("DOCKER_V2_HELPER_EXIT") == "1" {
+		fmt.Fprintln(os.Stderr, "build failed")
+		os.Exit(1)
+	}
 	if err := os.WriteFile("id.txt", []byte("sha256:test"), 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "write id: %v\n", err)
 		os.Exit(2)
 	}
-	value := os.Getenv(os.Getenv("DOCKER_V2_ENV_HELPER_KEY"))
-	if err := os.WriteFile(os.Getenv("DOCKER_V2_ENV_HELPER_RECORD"), []byte(value), 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "write record: %v\n", err)
-		os.Exit(2)
+	if record := os.Getenv("DOCKER_V2_ENV_HELPER_RECORD"); record != "" {
+		value := os.Getenv(os.Getenv("DOCKER_V2_ENV_HELPER_KEY"))
+		if err := os.WriteFile(record, []byte(value), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "write record: %v\n", err)
+			os.Exit(2)
+		}
 	}
 	os.Exit(0)
 }
@@ -665,6 +755,11 @@ func TestToPlatform(t *testing.T) {
 			Goos:    "linux",
 			Goarch:  "arm64",
 			Goarm64: "v8.2",
+		},
+		"linux/arm64/v8.1": {
+			Goos:    "linux",
+			Goarch:  "arm64",
+			Goarm64: "v8.1,lse",
 		},
 		"linux/arm64/v9.2": {
 			Goos:    "linux",
@@ -986,6 +1081,7 @@ func TestIsRetriableBuild(t *testing.T) {
 			"E: Failed to fetch http://deb.debian.org/... Connection timed out",
 			"WARNING: fetching https://dl-cdn.alpinelinux.org: temporary error (try again later)",
 			"context deadline exceeded",
+			"ERROR: failed to push ghcr.io/foo/bar:v1: unexpected status from PUT request to https://ghcr.io/v2/foo/bar/manifests/v1: 404 Not Found\nunknown: blob unknown to registry",
 		} {
 			t.Run(out, func(t *testing.T) {
 				require.True(t, IsRetriableBuild(gerrors.Wrap(errors.New("exit status 1"), gerrors.WithOutput(out))))
@@ -1001,6 +1097,39 @@ func TestIsRetriableBuild(t *testing.T) {
 	t.Run("output embedded in error message", func(t *testing.T) {
 		require.True(t, IsRetriableBuild(errors.New("failed to build: toomanyrequests")))
 	})
+}
+
+func TestDoBuildRedactsFileNotFoundDetails(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh")
+
+	binDir := t.TempDir()
+	script := "#!/bin/sh\necho '>>> COPY missing.txt /app' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755))
+
+	wd := t.TempDir()
+	const secret = "top-secret-build-file"
+	require.NoError(t, os.WriteFile(filepath.Join(wd, secret+".txt"), []byte("x"), 0o644))
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+		"CONTEXT_ONLY_SECRET": secret,
+	}))
+	_, err := doBuild(ctx, config.DockerV2{ID: "test"}, wd, []string{"buildx", "build", "."})
+	require.Error(t, err)
+
+	de, ok := errors.AsType[gerrors.ErrDetailed](err)
+	require.True(t, ok)
+
+	var details string
+	for k, v := range de.Details() {
+		if k == "details" {
+			details = fmt.Sprint(v)
+		}
+	}
+	require.NotEmpty(t, details)
+	require.Contains(t, details, "$CONTEXT_ONLY_SECRET.txt")
+	require.NotContains(t, details, secret)
 }
 
 func TestTagSuffix(t *testing.T) {
@@ -1019,6 +1148,39 @@ func TestTagSuffix(t *testing.T) {
 func TestIsDriverValid(t *testing.T) {
 	require.True(t, isDriverValid("docker-container"))
 	require.False(t, isDriverValid("other"))
+}
+
+func TestRunHookRedactsEffectiveEnv(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh")
+
+	var logs bytes.Buffer
+	previous := log.Log
+	log.Log = log.New(&logs)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = previous })
+
+	const global = "synthetic-global-token"
+	const hook = "synthetic-hook-passphrase"
+	result := filepath.Join(t.TempDir(), "received")
+	ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
+		"GLOBAL_TOKEN":            global,
+		"NFPM_APP_RPM_PASSPHRASE": "synthetic-overridden-passphrase",
+		"HOOK_RESULT":             result,
+	}))
+	err := runHook(ctx, tmpl.Fields{}, config.Hooks{{
+		Cmd:    `sh -c 'printf "%s" "{{ .Env.GLOBAL_TOKEN }} {{ .Env.NFPM_APP_RPM_PASSPHRASE }}" > "{{ .Env.HOOK_RESULT }}"; echo "diagnostic {{ .Env.NFPM_APP_RPM_PASSPHRASE }}"'`,
+		Env:    []string{"NFPM_APP_RPM_PASSPHRASE=" + hook},
+		Output: true,
+	}})
+	require.NoError(t, err)
+	received, err := os.ReadFile(result)
+	require.NoError(t, err)
+	require.Equal(t, global+" "+hook, string(received))
+	require.Contains(t, logs.String(), "running hook")
+	require.Contains(t, logs.String(), "diagnostic $NFPM_APP_RPM_PASSPHRASE")
+	require.Contains(t, logs.String(), "$GLOBAL_TOKEN")
+	require.NotContains(t, logs.String(), global)
+	require.NotContains(t, logs.String(), hook)
 }
 
 func TestRunHook(t *testing.T) {

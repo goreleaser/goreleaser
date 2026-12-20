@@ -298,3 +298,57 @@ func TestFindBinaries(t *testing.T) {
 		}), 1)
 	})
 }
+
+func TestUPXRedactsSecrets(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses sh script")
+
+	const secret = "upx-secret-token-123456"
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "app")
+	require.NoError(t, os.WriteFile(bin, []byte("bin"), 0o755))
+
+	t.Run("redacts command output on failure", func(t *testing.T) {
+		fakeUPX := filepath.Join(dir, "fake-upx-fail")
+		require.NoError(t, os.WriteFile(fakeUPX, []byte("#!/bin/sh\necho failed "+secret+" >&2\nexit 1\n"), 0o755))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Env: []string{"UPX_API_TOKEN=" + secret},
+			UPXs: []config.UPX{{
+				Enabled: "true",
+				Binary:  fakeUPX,
+			}},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name: "app",
+			Path: bin,
+			Goos: "linux",
+			Type: artifact.Binary,
+		})
+
+		err := Pipe{}.Run(ctx)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), secret)
+		require.Contains(t, err.Error(), "$UPX_API_TOKEN")
+	})
+
+	t.Run("preserves known exception matching", func(t *testing.T) {
+		fakeUPX := filepath.Join(dir, "fake-upx-already")
+		require.NoError(t, os.WriteFile(fakeUPX, []byte("#!/bin/sh\necho AlreadyPackedException "+secret+" >&2\nexit 2\n"), 0o755))
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Env: []string{"UPX_API_TOKEN=" + secret},
+			UPXs: []config.UPX{{
+				Enabled: "true",
+				Binary:  fakeUPX,
+			}},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name: "app",
+			Path: bin,
+			Goos: "linux",
+			Type: artifact.Binary,
+		})
+
+		require.NoError(t, Pipe{}.Run(ctx))
+	})
+}

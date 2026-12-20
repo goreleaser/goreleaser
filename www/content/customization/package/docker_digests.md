@@ -1,5 +1,6 @@
 ---
 title: "Docker Digests"
+description: "Generate a digests.txt file listing published Docker image and manifest digests for attestation workflows."
 weight: 160
 ---
 

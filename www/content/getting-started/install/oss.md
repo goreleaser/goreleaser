@@ -166,7 +166,7 @@ You can use the [GoReleaser Dockerfile][dockerfile] as a starting point.
 Download the `.deb`, `.rpm`, or `.apk` packages from the releases page and
 install them with the appropriate tools.
 
-{{% g_button href="https://github.com/goreleaser/goreleaser/releases/tag/__VERSION__" label="Download" icon="github" primary="true" %}}
+{{< g_button href="https://github.com/goreleaser/goreleaser/releases/tag/__VERSION__" label="Download" icon="github" primary="true" >}}
 
 To install, after downloading the files, run:
 
@@ -203,7 +203,7 @@ curl -sfL https://goreleaser.com/static/run | VERSION=__VERSION__ bash -s -- che
 Download the pre-compiled binaries from the releases page and copy them to the
 desired location:
 
-{{% g_button href="https://github.com/goreleaser/goreleaser/releases/tag/__VERSION__" label="Download" icon="github" primary="true" %}}
+{{< g_button href="https://github.com/goreleaser/goreleaser/releases/tag/__VERSION__" label="Download" icon="github" primary="true" >}}
 
 ## Verifying the artifacts
 
@@ -269,7 +269,7 @@ The file name is the archive name plus the `.sbom.json` suffix.
 
 Download them from the releases page:
 
-{{% g_button href="https://github.com/goreleaser/goreleaser/releases/tag/__VERSION__" label="Download" icon="github" primary="true" %}}
+{{< g_button href="https://github.com/goreleaser/goreleaser/releases/tag/__VERSION__" label="Download" icon="github" primary="true" >}}
 
 For example, to get the SBOM of the Linux x86-64 archive:
 

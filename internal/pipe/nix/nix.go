@@ -24,6 +24,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
 	"github.com/goreleaser/goreleaser/v2/internal/experimental"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/summary"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
@@ -204,16 +205,18 @@ func (p Pipe) doRun(ctx *context.Context, nix config.Nix, cl client.ReleaseURLTe
 func format(ctx *context.Context, fmt, path string) bool {
 	switch fmt {
 	case "alejandra", "nixfmt":
-		out, err := exec.CommandContext(ctx, fmt, path).CombinedOutput()
+		cmd := exec.CommandContext(ctx, fmt, path)
+		redactEnv := slices.Concat(cmd.Environ(), ctx.Env.Strings())
+		out, err := cmd.CombinedOutput()
 		if err != nil {
-			log.WithField("output", string(out)).
+			log.WithField("output", redact.String(string(out), redactEnv)).
 				WithField("formatter", fmt).
-				WithField("path", path).
+				WithField("path", redact.String(path, redactEnv)).
 				Warn("could not format")
 			return false
 		}
 		log.WithField("formatter", fmt).
-			WithField("path", path).
+			WithField("path", redact.String(path, redactEnv)).
 			Info("formatted")
 		return true
 	default:
@@ -361,17 +364,22 @@ func preparePkg(
 			Sha: sha,
 		}
 
+		goarm := art.Goarm
+		if art.Goarch == "arm" && goarm == "" {
+			// non-go builders (e.g. zig) do not set Goarm.
+			goarm = experimental.DefaultGOARM()
+		}
 		for _, goarch := range expandGoarch(art.Goarch) {
-			key := art.Goos + goarch + art.Goarm
+			key := art.Goos + goarch + goarm
 			if _, ok := data.Archives[key]; ok {
 				return "", ErrMultipleArchivesSamePlatform
 			}
 			folder := cmp.Or(artifact.ExtraOr(*art, artifact.ExtraWrappedIn, ""), ".")
 			data.SourceRoots[key] = folder
 			data.Archives[key] = archive
-			plat := goosToPlatform[art.Goos+goarch+art.Goarm]
+			plat := goosToPlatform[key]
 			if plat == "" {
-				return "", errors.New("invalid platform: " + art.Goos + goarch + art.Goarm)
+				return "", errors.New("invalid platform: " + key)
 			}
 			platforms[plat] = true
 		}
@@ -395,7 +403,6 @@ func expandGoarch(goarch string) []string {
 var goosToPlatform = map[string]string{
 	"linuxamd64":  "x86_64-linux",
 	"linuxarm64":  "aarch64-linux",
-	"linuxarm":    "armv" + experimental.DefaultGOARM() + "l-linux",
 	"linuxarm6":   "armv6l-linux",
 	"linuxarm7":   "armv7l-linux",
 	"linux386":    "i686-linux",

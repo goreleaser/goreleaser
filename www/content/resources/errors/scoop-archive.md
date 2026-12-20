@@ -1,5 +1,6 @@
 ---
 title: "Scoop requires a single Windows archive"
+description: "Fix the Scoop publisher error requiring a single non-binary Windows archive in your GoReleaser configuration."
 weight: 110
 ---
 
@@ -43,6 +44,10 @@ scoops:
     name: food
     # ...
 ```
+
+The same applies to `goarm64` and `go386` variants of the same GOARCH (e.g.
+`goarm64: [v8.0, v9.0]`): a Scoop manifest has a single `arm64` (and a single
+`32bit`) entry, so use `ids` to choose which archives go into each manifest.
 
 ## Footnotes
 

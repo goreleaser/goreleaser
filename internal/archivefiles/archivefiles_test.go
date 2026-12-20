@@ -1,6 +1,11 @@
 package archivefiles
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,6 +185,49 @@ func TestEval(t *testing.T) {
 		}, result)
 	})
 
+	for name, f := range map[string]config.File{
+		"parent destination":   {Source: "./testdata/a/b/a.txt", Destination: "../foo"},
+		"nested parent":        {Source: "./testdata/a/b/a.txt", Destination: "foo/../../bar"},
+		"absolute destination": {Source: "./testdata/a/b/a.txt", Destination: "/foo/bar"},
+		"strip parent":         {Source: "./testdata/a/b/a.txt", Destination: "../foo", StripParent: true},
+		"parent source":        {Source: "../archivefiles/testdata/a/b/a.txt"},
+	} {
+		t.Run("invalid destination/"+name, func(t *testing.T) {
+			_, err := Eval(tmpl, []config.File{f})
+			require.ErrorContains(t, err, "invalid destination")
+		})
+	}
+
+	t.Run("invalid destination/backslash parent on windows", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("backslash is only a path separator on windows")
+		}
+		_, err := Eval(tmpl, []config.File{{Source: "./testdata/a/b/a.txt", Destination: `..\foo`}})
+		require.ErrorContains(t, err, "invalid destination")
+	})
+
+	t.Run("dots inside a name", func(t *testing.T) {
+		result, err := Eval(tmpl, []config.File{{
+			Source:      "./testdata/a/b/a.txt",
+			Destination: "a..b/..c",
+		}})
+		require.NoError(t, err)
+		require.Equal(t, []config.File{
+			{Source: "testdata/a/b/a.txt", Destination: "a..b/..c"},
+		}, result)
+	})
+
+	t.Run("dot prefix destination", func(t *testing.T) {
+		result, err := Eval(tmpl, []config.File{{
+			Source:      "./testdata/a/b/a.txt",
+			Destination: "./foo/../bar/",
+		}})
+		require.NoError(t, err)
+		require.Equal(t, []config.File{
+			{Source: "testdata/a/b/a.txt", Destination: "bar"},
+		}, result)
+	})
+
 	t.Run("rlcp no results", func(t *testing.T) {
 		result, err := Eval(tmpl, []config.File{{
 			Source:      "./testdata/abc/**/*",
@@ -208,6 +256,27 @@ func TestEval(t *testing.T) {
 			{Source: "testdata/a/b/a.txt", Destination: "a.txt"},
 			{Source: "testdata/a/b/c/d.txt", Destination: "d.txt"},
 		}, result)
+	})
+
+	t.Run("first match wins when destinations collide", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		for _, dir := range []string{"first", "second"} {
+			require.NoError(t, os.Mkdir(dir, 0o755))
+			for i := range 30 {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.txt", i)), []byte(dir), 0o644))
+			}
+		}
+
+		result, err := Eval(tmpl, []config.File{
+			{Source: "first/*.txt", Destination: "data"},
+			{Source: "second/*.txt", Destination: "data"},
+		})
+
+		require.NoError(t, err)
+		require.Len(t, result, 30)
+		for _, f := range result {
+			require.True(t, strings.HasPrefix(f.Source, "first/"), "%s should come from the first entry", f.Source)
+		}
 	})
 
 	t.Run("match multiple files within tree without destination", func(t *testing.T) {

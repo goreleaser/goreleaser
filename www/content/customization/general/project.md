@@ -1,5 +1,6 @@
 ---
 title: "Project Name"
+description: "Set project_name in .goreleaser.yaml to customize archive, Homebrew formula, and package names."
 weight: 10
 ---
 

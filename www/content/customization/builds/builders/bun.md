@@ -1,5 +1,6 @@
 ---
 title: Bun
+description: "Compile and release TypeScript and JavaScript executables with GoReleaser's Bun builder."
 weight: 20
 ---
 

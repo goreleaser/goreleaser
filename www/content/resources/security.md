@@ -1,5 +1,6 @@
 ---
 title: Security Policy
+description: "GoReleaser security policy covering supported versions, vulnerability reporting, response timeline, and scope."
 weight: 900
 ---
 

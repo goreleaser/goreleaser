@@ -17,6 +17,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
+	"github.com/goreleaser/goreleaser/v2/internal/version"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
@@ -57,6 +58,9 @@ func (Pipe) Run(ctx *context.Context) error {
 		WithField("current", info.CurrentTag).
 		Info("using tags")
 	ctx.Version = strings.TrimPrefix(ctx.Git.CurrentTag, "v")
+	if err := version.Check(ctx.Version); err != nil {
+		return err
+	}
 	return validate(ctx)
 }
 
@@ -362,8 +366,16 @@ func previousTagSha(ctx *context.Context, current string, excluding []string) (s
 	return git.Clean(git.Run(ctx, "rev-list", "-n1", tag))
 }
 
+// getURL returns the default remote's URL, or "" if Git has no default remote
+// (e.g. a CI checkout that only fetched a commit, or several remotes, none
+// named origin).
 func getURL(ctx *context.Context) (string, error) {
-	return git.Clean(git.Run(ctx, "ls-remote", "--get-url"))
+	remoteURL, err := git.RemoteURL(ctx)
+	if errors.Is(err, git.ErrNoDefaultRemote) {
+		log.Warn("git has no default remote, .GitURL will be empty")
+		return "", nil
+	}
+	return remoteURL, err
 }
 
 func getFromEnv(s string) func() ([]string, error) {

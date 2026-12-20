@@ -1,5 +1,6 @@
 ---
 title: "Introduction"
+description: "Customize GoReleaser with .goreleaser.yaml, validate configs with goreleaser check, and enable JSON Schema editor support."
 weight: 1
 ---
 

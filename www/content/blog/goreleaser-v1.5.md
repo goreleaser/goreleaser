@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.5 — the misc improvements release
+description: "GoReleaser v1.5 improves manpages, nFPM Debian lintian checks, log output, and CLI dependencies."
 date: 2022-02-12
 slug: goreleaser-v1.5
 tags:

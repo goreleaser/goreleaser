@@ -1,5 +1,6 @@
 ---
 title: "Teams"
+description: "Post GoReleaser release announcements to a Microsoft Teams channel using an incoming webhook."
 weight: 110
 ---
 

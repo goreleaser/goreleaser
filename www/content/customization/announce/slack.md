@@ -1,5 +1,6 @@
 ---
 title: "Slack"
+description: "Send GoReleaser release announcements to a Slack workspace using an incoming webhook."
 weight: 90
 ---
 

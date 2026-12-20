@@ -1,5 +1,6 @@
 ---
 title: "Templates"
+description: "Reference of GoReleaser template variables, functions, and syntax supported across .goreleaser.yaml fields."
 weight: 60
 ---
 
@@ -25,7 +26,7 @@ In fields that support templates, these fields are usually available:
 | `.Commit`          | the git commit hash (deprecated)                                                                           |
 | `.CommitDate`      | the UTC commit date in RFC 3339 format                                                                     |
 | `.CommitTimestamp` | the UTC commit date in Unix format                                                                         |
-| `.GitURL`          | the git remote url                                                                                         |
+| `.GitURL`          | the git remote url (empty if git has no default remote, even if other remotes exist)                       |
 | `.GitTreeState`    | either 'clean' or 'dirty'                                                                                  |
 | `.IsGitClean`      | whether or not current git state is clean                                                                  |
 | `.IsGitDirty`      | whether or not current git state is dirty                                                                  |
@@ -132,7 +133,7 @@ may have some extra fields:
 | `.Binary`       | artifact name (without the extension)                           |
 | `.ArtifactID`   | artifact id {{< g_inline_version "v2.3" >}}{{< g_inline_pro >}} |
 | `.ArtifactName` | artifact name                                                   |
-| `.ArtifactPath` | absolute path to artifact                                       |
+| `.ArtifactPath` | path to artifact (image reference for Docker artifacts); for a file, `abs .ArtifactPath` gives an absolute path |
 | `.ArtifactExt`  | artifact extension (e.g. `.exe`, `.dmg`, etc)                   |
 
 ## nFPM extra fields

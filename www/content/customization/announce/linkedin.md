@@ -1,5 +1,6 @@
 ---
 title: "LinkedIn"
+description: "Announce new GoReleaser releases on LinkedIn using an access token and message template."
 weight: 40
 ---
 

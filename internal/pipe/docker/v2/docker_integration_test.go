@@ -319,7 +319,7 @@ func TestPublish(t *testing.T) {
 func TestGetBuildxDriver(t *testing.T) {
 	testlib.CheckDocker(t)
 	testlib.SkipIfWindows(t, "no buildx on Windows")
-	checkBuildxDriver(t.Context())
+	checkBuildxDriver(testctx.Wrap(t.Context()))
 	require.NotEmpty(t, getBuildxDriver(t.Context()))
 }
 

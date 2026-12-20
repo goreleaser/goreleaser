@@ -1,5 +1,6 @@
 ---
 title: "Snapcraft Packages"
+description: "Build and publish Snap packages to the Snap Store for Linux distributions using GoReleaser."
 linkTitle: Snap
 weight: 100
 ---

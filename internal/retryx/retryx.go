@@ -2,16 +2,19 @@
 package retryx
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
 	retry "github.com/avast/retry-go/v4"
 	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // HTTPError carries an HTTP status code alongside the original error.
@@ -71,16 +74,21 @@ func IsRetriable(err error) bool {
 
 // DoWithData retries the given retryableFunc with the given configuration,
 // following retryIf, and returns the data from retryableFunc.
-func DoWithData[T any](ctx context.Context, c config.Retry, retryableFunc func() (T, error), retryIf func(error) bool) (T, error) {
-	return retry.DoWithData(retryableFunc, opts(ctx, c, retryIf)...)
+func DoWithData[T any](ctx *context.Context, c config.Retry, retryableFunc func() (T, error), retryIf func(error) bool) (T, error) {
+	v, err := retry.DoWithData(retryableFunc, opts(ctx, c, retryIf)...)
+	return v, redact.Error(err, envForRedact(ctx))
 }
 
 // Do retries the given retryableFunc with the given configuration, following retryIf.
-func Do(ctx context.Context, c config.Retry, retryableFunc func() error, retryIf func(error) bool) error {
-	return retry.Do(retryableFunc, opts(ctx, c, retryIf)...)
+func Do(ctx *context.Context, c config.Retry, retryableFunc func() error, retryIf func(error) bool) error {
+	return redact.Error(retry.Do(retryableFunc, opts(ctx, c, retryIf)...), envForRedact(ctx))
 }
 
-func opts(ctx context.Context, c config.Retry, retryIf func(error) bool) []retry.Option {
+func envForRedact(ctx *context.Context) []string {
+	return slices.Concat(ctx.Env.Strings(), os.Environ())
+}
+
+func opts(ctx *context.Context, c config.Retry, retryIf func(error) bool) []retry.Option {
 	opts := []retry.Option{
 		retry.Context(ctx),
 		retry.Attempts(max(c.Attempts, 1)),
@@ -89,7 +97,7 @@ func opts(ctx context.Context, c config.Retry, retryIf func(error) bool) []retry
 		retry.MaxDelay(c.MaxDelay),
 		retry.LastErrorOnly(true),
 		retry.OnRetry(func(n uint, err error) {
-			log.WithError(err).WithField("try", n+1).Warn("retrying")
+			log.WithError(redact.Error(err, envForRedact(ctx))).WithField("try", n+1).Warn("retrying")
 		}),
 	}
 	if retryIf != nil {

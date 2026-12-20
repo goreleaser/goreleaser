@@ -1,5 +1,6 @@
 ---
 title: "Bluesky"
+description: "Announce new GoReleaser releases on Bluesky using an app password and custom post templates."
 weight: 10
 ---
 

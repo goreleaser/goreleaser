@@ -1,5 +1,6 @@
 ---
 title: "Source RPMs"
+description: "Generate Source RPM (.src.rpm) packages with source archives and spec files in GoReleaser."
 linkTitle: Source RPMs
 weight: 50
 ---

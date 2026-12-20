@@ -1,5 +1,6 @@
 ---
 title: "Docker Manifests (deprecated)"
+description: "Legacy GoReleaser docker_manifests configuration for multi-platform images, superseded by Docker v2."
 weight: 180
 ---
 

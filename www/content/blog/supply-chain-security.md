@@ -1,5 +1,6 @@
 ---
 title: GoReleaser And Software Supply Chain Security
+description: "Strengthen software supply chain security in GoReleaser pipelines with SBOMs, signing, and SLSA best practices."
 date: 2022-03-28
 slug: supply-chain-security
 tags:

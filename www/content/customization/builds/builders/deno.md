@@ -1,5 +1,6 @@
 ---
 title: Deno
+description: "Compile and release TypeScript and JavaScript executables with GoReleaser's Deno builder."
 weight: 50
 ---
 

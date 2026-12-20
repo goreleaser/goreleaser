@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.23 - the last of 2023
+description: "GoReleaser v1.23 improves Nix license validation, Winget binary archives, and Homebrew tar.xz support."
 date: 2023-12-26
 slug: goreleaser-v1.23
 tags: [announcements]

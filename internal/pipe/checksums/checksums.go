@@ -59,6 +59,9 @@ func (Pipe) Run(ctx *context.Context) error {
 func splitChecksum(ctx *context.Context) error {
 	artifactList, err := buildArtifactList(ctx)
 	if err != nil {
+		if errors.Is(err, errNoArtifacts) {
+			return nil
+		}
 		return err
 	}
 
@@ -73,7 +76,10 @@ func splitChecksum(ctx *context.Context) error {
 			return fmt.Errorf("name template: %w", err)
 		}
 		filepath := filepath.Join(ctx.Config.Dist, filename)
-		if err := refreshOne(ctx, *art, filepath); err != nil {
+		if err := writeOne(ctx, *art, filepath, os.O_EXCL); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("checksum path %q already exists, check checksum.name_template: %w", filepath, err)
+			}
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
 		ctx.Artifacts.Add(&artifact.Artifact{
@@ -84,7 +90,7 @@ func splitChecksum(ctx *context.Context) error {
 				artifact.ExtraChecksumOf: art.Path,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
-					return refreshOne(ctx, *art, filepath)
+					return writeOne(ctx, *art, filepath, os.O_TRUNC)
 				},
 			},
 		})
@@ -118,12 +124,17 @@ func singleChecksum(ctx *context.Context) error {
 	return nil
 }
 
-func refreshOne(ctx *context.Context, art artifact.Artifact, path string) error {
+func writeOne(ctx *context.Context, art artifact.Artifact, path string, flags int) error {
 	check, err := art.Checksum(ctx.Config.Checksum.Algorithm)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(check), 0o644)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|flags, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(check)
+	return errors.Join(err, file.Close())
 }
 
 func refreshAll(ctx *context.Context, filepath string) error {

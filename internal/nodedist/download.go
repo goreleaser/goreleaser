@@ -1,7 +1,6 @@
 package nodedist
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"os"
 
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // Download fetches https://nodejs.org/dist/<version>/<archiveName>
@@ -20,7 +20,7 @@ import (
 //
 // The caller owns extraction (for tar.gz archives) and any further
 // mutation (e.g. stripping a code signature) before use.
-func Download(ctx context.Context, version, archiveName string) (string, error) {
+func Download(ctx *context.Context, version, archiveName string) (string, error) {
 	expected, err := lookupSHA(version, archiveName)
 	if err != nil {
 		return "", err
@@ -51,7 +51,7 @@ func Download(ctx context.Context, version, archiveName string) (string, error) 
 // (5xx, 429, network errors) are retried per defaultRetry; on each
 // attempt dst is rewound and truncated so a partially downloaded body
 // from a failed attempt does not pollute the next one.
-func downloadTo(ctx context.Context, url string, dst *os.File) (string, error) {
+func downloadTo(ctx *context.Context, url string, dst *os.File) (string, error) {
 	var hash string
 	err := retryx.Do(ctx, defaultRetry, func() error {
 		if _, err := dst.Seek(0, io.SeekStart); err != nil {

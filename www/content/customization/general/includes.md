@@ -1,5 +1,6 @@
 ---
 title: "Includes"
+description: "Reuse shared GoReleaser configuration files from local paths or remote URLs in GoReleaser Pro."
 weight: 50
 ---
 

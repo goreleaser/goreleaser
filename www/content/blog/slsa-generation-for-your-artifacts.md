@@ -1,5 +1,6 @@
 ---
 title: "Stay Calm and SLSA: Generating SLSA Provenance for Your Artifacts with GoReleaser and slsa-github-generator"
+description: "Generate verifiable SLSA provenance attestations for GoReleaser release artifacts using slsa-github-generator."
 date: 2023-10-11
 slug: slsa-generation-for-your-artifacts
 tags:

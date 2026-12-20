@@ -1,5 +1,6 @@
 ---
 title: "Use debconf and templates"
+description: "Configure debconf prompts and templates in Debian (.deb) packages built with GoReleaser and nFPM."
 weight: 70
 ---
 

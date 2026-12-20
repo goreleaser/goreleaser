@@ -4,25 +4,26 @@ import (
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/git"
+	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/stretchr/testify/require"
 )
 
 func TestNotARepo(t *testing.T) {
 	testlib.Mktmp(t)
-	_, err := git.ExtractRepoFromConfig(t.Context())
+	_, err := git.ExtractRepoFromConfig(testctx.Wrap(t.Context()))
 	require.EqualError(t, err, `current folder is not a git repository`)
 }
 
 func TestNoRemote(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
-	_, err := git.ExtractRepoFromConfig(t.Context())
+	_, err := git.ExtractRepoFromConfig(testctx.Wrap(t.Context()))
 	require.EqualError(t, err, `no remote configured to list refs from`)
 }
 
 func TestRelativeRemote(t *testing.T) {
-	ctx := t.Context()
+	ctx := testctx.Wrap(t.Context())
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitCommit(t, "first")
@@ -46,13 +47,13 @@ func TestRepoName(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitRemoteAdd(t, "git@github.com:goreleaser/goreleaser.git")
-	repo, err := git.ExtractRepoFromConfig(t.Context())
+	repo, err := git.ExtractRepoFromConfig(testctx.Wrap(t.Context()))
 	require.NoError(t, err)
 	require.Equal(t, "goreleaser/goreleaser", repo.String())
 }
 
 func TestRepoNameWithDifferentRemote(t *testing.T) {
-	ctx := t.Context()
+	ctx := testctx.Wrap(t.Context())
 	testlib.Mktmp(t)
 	testlib.GitInit(t)
 	testlib.GitCommit(t, "first")

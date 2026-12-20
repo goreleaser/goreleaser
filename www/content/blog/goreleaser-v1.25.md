@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.25 - Easter edition
+description: "GoReleaser v1.25 adds Docker Hub README updates and goreleaser verify-license in Pro ahead of v2."
 date: 2024-04-02
 slug: goreleaser-v1.25
 tags: [announcements]

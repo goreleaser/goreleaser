@@ -1,5 +1,6 @@
 ---
 title: "Verify"
+description: "Re-download published release assets after upload and run verification checks before announcing with GoReleaser Pro."
 weight: 75
 ---
 

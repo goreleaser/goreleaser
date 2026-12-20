@@ -1,5 +1,6 @@
 ---
 title: "Monorepo"
+description: "Configure GoReleaser Pro monorepo releases using sub-project directories and tag prefixes."
 weight: 25
 ---
 

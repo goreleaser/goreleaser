@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.9
+description: "GoReleaser v2.9 introduces Python build support through Poetry and uv with automatic project initialization."
 date: 2025-04-29
 slug: goreleaser-v2.9
 tags: [announcements]

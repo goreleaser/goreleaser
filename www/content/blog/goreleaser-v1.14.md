@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.14 — the Christmas release
+description: "GoReleaser v1.14 celebrates GoReleaser's sixth anniversary with new features and year-end improvements."
 date: 2022-12-27
 slug: goreleaser-v1.14
 tags: [goreleaser, goreleaser-pro, golang]

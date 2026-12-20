@@ -1,5 +1,6 @@
 ---
 title: "GoReleaser: How To Distribute Your Binaries With Homebrew Or GoFish"
+description: "Tutorial on distributing GoReleaser binaries through Homebrew taps and GoFish food repositories."
 date: 2022-03-07
 slug: homebrew-gofish
 tags:

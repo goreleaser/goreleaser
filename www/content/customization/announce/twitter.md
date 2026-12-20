@@ -1,5 +1,6 @@
 ---
 title: "𝕏/Twitter"
+description: "Configure GoReleaser to announce new releases on X/Twitter using API consumer and access credentials."
 weight: 130
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.16 — the late February release
+description: "GoReleaser v1.16 adds goreleaser healthcheck along with bug fixes and quality-of-life improvements."
 date: 2023-03-06
 slug: goreleaser-v1.16
 tags:

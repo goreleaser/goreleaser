@@ -1,5 +1,6 @@
 ---
 title: "Setting a custom git tag"
+description: "Override the current and previous Git tags in GoReleaser using GORELEASER_CURRENT_TAG and GORELEASER_PREVIOUS_TAG."
 weight: 120
 ---
 

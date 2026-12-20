@@ -1,5 +1,6 @@
 ---
 title: "Mastodon"
+description: "Publish GoReleaser release announcements to a Mastodon instance using an application access token."
 weight: 50
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.14
+description: "GoReleaser v2.14 is the first release of 2026 with security hardening from GitHub's Secure Open Source Fund."
 date: 2026-02-21
 slug: goreleaser-v2.14
 tags: [announcements]

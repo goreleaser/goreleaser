@@ -1,5 +1,6 @@
 ---
 title: "Nix User Repositories"
+description: "Generate and publish Nix derivations to a Nix User Repository (NUR) automatically with GoReleaser."
 linkTitle: NUR
 weight: 130
 ---

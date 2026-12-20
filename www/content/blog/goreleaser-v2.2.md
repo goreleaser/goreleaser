@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.2
+description: "GoReleaser v2.2 adds binary_signs, conditional signing filters in Pro, list/in template functions, and --skip=report-sizes."
 date: 2024-08-14
 slug: goreleaser-v2.2
 tags:

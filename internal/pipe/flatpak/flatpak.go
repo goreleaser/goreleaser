@@ -158,7 +158,7 @@ func create(ctx *context.Context, fp config.Flatpak, arch string, binaries []*ar
 	}
 
 	flatpakName := folder + ".flatpak"
-	log := log.WithField("arch", arch).WithField("flatpak", flatpakName)
+	log := log.WithField("arch", arch).WithField("flatpak", redact.String(flatpakName, ctx.Env.Strings()))
 	command := fp.Command
 	if command == "" {
 		command = filepath.Base(binaries[0].Name)
@@ -292,9 +292,9 @@ func runCmd(ctx *context.Context, dir, errMsg, bin string, args ...string) error
 	stdoutErr := stdout.Close()
 	if runErr != nil {
 		return gerrors.Wrap(
-			runErr,
+			redact.Error(runErr, cmd.Env),
 			gerrors.WithMessage(errMsg),
-			gerrors.WithDetails("args", strings.Join(cmd.Args, " ")),
+			gerrors.WithDetails("args", strings.Join(redact.Strings(cmd.Args, cmd.Env), " ")),
 			gerrors.WithOutput(b.String()),
 		)
 	}

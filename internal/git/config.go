@@ -1,7 +1,6 @@
 package git
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,10 +9,11 @@ import (
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 // ExtractRepoFromConfig gets the repo name from the Git config.
-func ExtractRepoFromConfig(ctx context.Context) (result config.Repo, err error) {
+func ExtractRepoFromConfig(ctx *context.Context) (result config.Repo, err error) {
 	out, err := Clean(Run(ctx, "ls-remote", "--get-url"))
 	if err != nil {
 		// git says "No remote configured to list refs from" for both a
@@ -32,7 +32,7 @@ func ExtractRepoFromConfig(ctx context.Context) (result config.Repo, err error) 
 	return ExtractRepoFromURL(out)
 }
 
-func extractRelativeRepoFromConfig(ctx context.Context) (result config.Repo, err error) {
+func extractRelativeRepoFromConfig(ctx *context.Context) (result config.Repo, err error) {
 	out, err := Clean(Run(ctx, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"))
 	if err != nil {
 		return result, fmt.Errorf("unable to get upstream while qualifying relative remote: %w", err)

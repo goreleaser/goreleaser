@@ -1,5 +1,6 @@
 ---
 title: "Winget"
+description: "Generate Windows Package Manager (winget) manifests and open pull requests to winget-pkgs with GoReleaser."
 weight: 100
 ---
 

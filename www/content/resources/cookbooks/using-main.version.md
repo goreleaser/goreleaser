@@ -1,5 +1,6 @@
 ---
 title: "Using the `main.version` ldflag"
+description: "Use GoReleaser's default main.version, main.commit, and main.date ldflags to print version details in your Go binary."
 weight: 130
 ---
 

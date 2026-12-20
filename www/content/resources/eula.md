@@ -1,5 +1,6 @@
 ---
 title: GoReleaser End User License Agreement
+description: "End User License Agreement (EULA) governing commercial use of GoReleaser Pro."
 linkTitle: EULA
 weight: 800
 sidebar:

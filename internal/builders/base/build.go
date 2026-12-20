@@ -3,7 +3,6 @@ package base
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
 type options struct {
@@ -108,21 +108,22 @@ func TemplateEnv(input []string, tpl *tmpl.Template) ([]string, error) {
 
 // Exec executes the given command with the given env in the given dir,
 // handling output and errors.
-func Exec(ctx context.Context, command []string, env []string, dir string) error {
+func Exec(ctx *context.Context, command []string, env []string, dir string) error {
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Env = env
 	cmd.Dir = dir
-	log.WithField("cmd", command[0]).Debug("executing")
 
-	// redact against the environment the child actually gets: a nil cmd.Env
-	// means it inherits the current process environment.
-	cmdEnv := cmd.Environ()
+	// redact against the environment the child actually gets (a nil cmd.Env
+	// inherits the current process environment) plus any render-context env.
+	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Environ())
+
+	log.WithField("cmd", redact.String(command[0], redactEnv)).Debug("executing")
 
 	var b bytes.Buffer
 	w := gio.Safe(&b)
-	stdout := redact.Writer(w, cmdEnv)
-	stderr := redact.Writer(w, cmdEnv)
+	stdout := redact.Writer(w, redactEnv)
+	stderr := redact.Writer(w, redactEnv)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
@@ -130,14 +131,14 @@ func Exec(ctx context.Context, command []string, env []string, dir string) error
 	stdoutErr := stdout.Close()
 	stderrErr := stderr.Close()
 	if runErr != nil {
-		return fmt.Errorf("%w: %s", runErr, b.String())
+		return fmt.Errorf("%w: %s", redact.Error(runErr, redactEnv), b.String())
 	}
 	if err := errors.Join(stdoutErr, stderrErr); err != nil {
 		return err
 	}
 	if s := b.String(); s != "" {
 		log.WithField("output", s).
-			Info(redact.String(strings.Join(command, " "), cmdEnv))
+			Info(redact.String(strings.Join(command, " "), redactEnv))
 	}
 	return nil
 }

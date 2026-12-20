@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/goreleaser/goreleaser/v2/internal/nodedist"
+	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +73,7 @@ func TestDownloadHostBinary(t *testing.T) {
 			t.Cleanup(func() { http.DefaultClient.Transport = previousTransport })
 
 			dir := t.TempDir()
-			path, err := downloadHostBinary(t.Context(), version, target, dir)
+			path, err := downloadHostBinary(testctx.Wrap(t.Context()), version, target, dir)
 			require.NoError(t, err)
 			require.Equal(t, filepath.Join(dir, "node"), path)
 			got, err := os.ReadFile(path)

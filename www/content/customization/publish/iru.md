@@ -1,5 +1,6 @@
 ---
 title: "Iru Custom Apps"
+description: "Publish macOS artifacts as Custom Apps to Iru (formerly Kandji) endpoint management with GoReleaser."
 linkTitle: Iru
 weight: 165
 ---

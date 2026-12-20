@@ -1,5 +1,6 @@
 ---
 title: Zig
+description: "Cross-compile and release Zig binaries with zig build using GoReleaser's Zig builder."
 weight: 40
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Source Archive"
+description: "Include a Git tag source archive in your GoReleaser release for distribution or signing."
 weight: 20
 ---
 
@@ -26,6 +27,8 @@ source:
 
   # Prefix.
   # String to prepend to each filename in the archive.
+  # For example, "src-" stores README.md as src-README.md.
+  # End the prefix with "/" to place files in a directory.
   #
   # Templates: allowed.
   prefix_template: "{{ .ProjectName }}-{{ .Version }}/"

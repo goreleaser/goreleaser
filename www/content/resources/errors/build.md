@@ -1,5 +1,6 @@
 ---
 title: Build Errors
+description: "Diagnose and fix GoReleaser build failures caused by CGO dependencies or unsupported target operating systems."
 weight: 70
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.18 — the maintainers month release
+description: "GoReleaser v1.18 celebrates Maintainers Month with improved version output and new release features."
 date: 2023-05-05
 slug: goreleaser-v1.18
 tags:

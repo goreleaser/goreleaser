@@ -1,5 +1,6 @@
 ---
 title: "Build does not contain a main function"
+description: "Resolve the 'build does not contain a main function' error when configuring builds.main or releasing a library."
 weight: 60
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "GoReleaser Pro"
+description: "GoReleaser Pro adds native macOS and Windows installers, signing and notarization, monorepo releases, nightlies, verification, and air-gapped licenses."
 breadcrumbs: false
 weight: 400
 sidebar:
@@ -124,6 +125,9 @@ GoReleaser Pro is a separate binary, so install it first — see the
 [install options](/getting-started/install).
 Then pass your license key with the `--key` flag or the `GORELEASER_KEY`
 environment variable.
+
+If you cancel your subscription, your license key keeps working until the end
+of the period you already paid for, and is rejected after that.
 
 If you use the GitHub Action, set the `distribution` option to `goreleaser-pro`.
 Check the [GitHub Actions documentation](/customization/ci/actions/) for more

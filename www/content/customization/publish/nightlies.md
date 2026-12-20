@@ -1,5 +1,6 @@
 ---
 title: "Nightlies"
+description: "Publish rolling nightly or beta builds using the --nightly flag with GoReleaser Pro."
 weight: 40
 ---
 

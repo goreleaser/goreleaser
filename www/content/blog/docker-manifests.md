@@ -1,5 +1,6 @@
 ---
 title: GoReleaser and Docker Manifests
+description: "Learn how to create and publish multi-architecture Docker manifests with GoReleaser."
 date: 2022-01-23
 slug: docker-manifests
 tags:

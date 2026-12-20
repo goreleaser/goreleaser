@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.4 — the AUR release
+description: "GoReleaser v1.4 introduces Arch User Repository (AUR) PKGBUILD generation and publishing."
 date: 2022-01-26
 slug: goreleaser-v1.4
 tags:

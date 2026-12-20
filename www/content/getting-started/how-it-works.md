@@ -1,5 +1,6 @@
 ---
 title: "How it works"
+description: "Learn what GoReleaser expects and the four major steps it runs during a software release."
 weight: 40
 ---
 

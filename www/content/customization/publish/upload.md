@@ -1,5 +1,6 @@
 ---
 title: "HTTP Upload"
+description: "Upload GoReleaser release artifacts to custom HTTP endpoints using PUT or POST requests."
 weight: 190
 ---
 

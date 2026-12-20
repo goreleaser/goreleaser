@@ -1,5 +1,6 @@
 ---
 title: "Cookbooks"
+description: "Practical GoReleaser recipes and examples for common and advanced release workflows."
 weight: 60
 ---
 

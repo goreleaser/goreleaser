@@ -1,5 +1,6 @@
 ---
 title: "Release a library"
+description: "Generate changelogs and GitHub releases for a Go library without building binaries by setting builds.skip to true."
 weight: 100
 ---
 

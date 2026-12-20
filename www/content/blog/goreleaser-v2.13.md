@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.13
+description: "GoReleaser v2.13 recaps GitHub Universe and GoLab Firenze alongside new release features and improvements."
 date: 2025-11-30
 slug: goreleaser-v2.13
 tags: [announcements]

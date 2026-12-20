@@ -516,7 +516,7 @@ func TestRunPipeMultipleConfigurations(t *testing.T) {
 	require.True(t, pipe.IsSkip(runAll(ctx, client)), "should partially skip")
 	require.NoError(t, Pipe{}.Publish(ctx))
 
-	files, err := git.Run(t.Context(), "-C", url, "ls-tree", "-r", "--name-only", "master")
+	files, err := git.Run(ctx, "-C", url, "ls-tree", "-r", "--name-only", "master")
 	require.NoError(t, err)
 	require.Subset(t, strings.Split(strings.TrimSpace(files), "\n"), []string{
 		"foo/.SRCINFO", "foo/PKGBUILD", "bar/.SRCINFO", "bar/PKGBUILD",
@@ -825,7 +825,7 @@ func TestSkip(t *testing.T) {
 func requireEqualRepoFilesMap(tb testing.TB, repoDir, url string, files map[string]string) {
 	tb.Helper()
 	dir := tb.TempDir()
-	_, err := git.Run(tb.Context(), "-C", dir, "clone", url, "repo")
+	_, err := git.Run(testctx.Wrap(tb.Context()), "-C", dir, "clone", url, "repo")
 	require.NoError(tb, err)
 
 	for reponame, distpath := range files {
@@ -892,6 +892,64 @@ func TestRunPipeTemplatedDescriptionWithQuotes(t *testing.T) {
 	require.Contains(t, string(bts), `url='https://example.com/~o'\''brien'`)
 	require.Contains(t, string(bts), `license=('Nobody'\''s')`)
 	require.Contains(t, string(bts), `provides=('fo'\''o' 'bar')`)
+}
+
+func TestRunPipeDescriptionIsTemplatedOnce(t *testing.T) {
+	for _, description := range []string{
+		`It's {{ "{{ .Env.SECRET }}" }} and {{ "{{ .Tag }}" }}`,
+		`{{ .Env.DESCRIPTION }}`,
+		`{{ .TagSubject }}`,
+	} {
+		t.Run(description, func(t *testing.T) {
+			folder := t.TempDir()
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        folder,
+					ProjectName: "foo",
+					AURSources: []config.AURSource{{
+						Description: description,
+					}},
+					Env: []string{
+						`DESCRIPTION=It's {{ .Env.SECRET }} and {{ .Tag }}`,
+						`SECRET=do-not-expand`,
+					},
+				},
+				testctx.GitHubTokenType,
+				testctx.WithVersion("1.2.1"),
+				testctx.WithCurrentTag("v1.2.1"),
+				testctx.WithSemver(1, 2, 1, ""),
+			)
+			ctx.Git.TagSubject = `It's {{ .Env.SECRET }} and {{ .Tag }}`
+
+			path := filepath.Join(folder, "foo.tar.gz")
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name: "foo.tar.gz",
+				Path: path,
+				Type: artifact.UploadableSourceArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "tar.gz",
+				},
+			})
+			f, err := os.Create(path)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			pkgbuild, err := os.ReadFile(filepath.Join(folder, "aur", "foo.pkgbuild"))
+			require.NoError(t, err)
+			require.NotContains(t, string(pkgbuild), "do-not-expand")
+			require.Contains(t, string(pkgbuild), "pkgdesc='It'\\''s {{ .Env.SECRET }} and {{ .Tag }}'\n")
+
+			srcinfo, err := os.ReadFile(filepath.Join(folder, "aur", "foo.srcinfo"))
+			require.NoError(t, err)
+			require.NotContains(t, string(srcinfo), "do-not-expand")
+			require.Contains(t, string(srcinfo), "\tpkgdesc = It's {{ .Env.SECRET }} and {{ .Tag }}\n")
+		})
+	}
 }
 
 func TestRunPipeMetadataQuotingIsLossless(t *testing.T) {

@@ -1,5 +1,6 @@
 ---
 title: "Version-related configuration errors"
+description: "Fix unsupported configuration version errors and warnings by updating your .goreleaser.yaml to version: 2."
 weight: 10
 ---
 

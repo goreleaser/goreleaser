@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.13 — the November release
+description: "GoReleaser v1.13 marks one year since v1.0.0 with Mastodon announcements and over 100 commits."
 date: 2022-11-18
 slug: goreleaser-v1.13
 tags:

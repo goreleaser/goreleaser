@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.1
+description: "GoReleaser v2.1 introduces Pro before-publish hooks, Cloudsmith publishing, and global metadata defaults."
 date: 2024-07-13
 slug: goreleaser-v2.1
 tags:

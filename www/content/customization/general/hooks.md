@@ -1,5 +1,6 @@
 ---
 title: "Global Hooks"
+description: "Run global before and after shell hooks around the GoReleaser release pipeline."
 weight: 90
 ---
 

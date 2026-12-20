@@ -1,5 +1,6 @@
 ---
 title: "Git"
+description: "Configure GoReleaser Git tag sorting, tag exclusion patterns, and tag prefix behavior."
 weight: 100
 ---
 

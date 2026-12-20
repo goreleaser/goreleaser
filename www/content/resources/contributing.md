@@ -1,5 +1,6 @@
 ---
 title: "Contributing"
+description: "Prerequisites, development setup, and guidelines for contributing to GoReleaser."
 weight: 80
 ---
 

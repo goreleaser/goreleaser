@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.10 — the summer release
+description: "GoReleaser v1.10 adds split prepare/publish/announce commands in Pro, -skip-after hooks, and quality-of-life improvements."
 date: 2022-07-04
 tags:
   - announcements

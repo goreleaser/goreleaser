@@ -1,5 +1,6 @@
 ---
 title: "Telemetry"
+description: "Export OpenTelemetry traces of GoReleaser Enterprise release pipelines to your own OTLP collector."
 weight: 80
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Report Sizes"
+description: "Report built binary, archive, and package sizes in GoReleaser build logs and dist/artifacts.json."
 weight: 36
 ---
 

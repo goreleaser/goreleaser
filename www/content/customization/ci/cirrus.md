@@ -1,5 +1,6 @@
 ---
 title: "Cirrus CI"
+description: "Configure a Cirrus CI task to trigger GoReleaser releases automatically when pushing Git tags."
 weight: 40
 ---
 

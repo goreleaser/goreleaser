@@ -1,5 +1,6 @@
 ---
 title: "nFPM - Linux and Windows packages"
+description: "Generate deb, rpm, apk, ipk, Arch Linux, and Windows MSIX packages using nFPM in GoReleaser."
 linkTitle: nFPM
 weight: 30
 ---
@@ -262,6 +263,16 @@ nfpms:
       # The src and dst attributes also supports name templates
       - src: path/{{ .Os }}-{{ .Arch }}/bar.conf
         dst: /etc/foo/bar-{{ .ProjectName }}.conf
+
+      # Expand $VAR and ${VAR} in src and dst using the GoReleaser environment
+      # (the same values as {{ .Env.VAR }}).
+      # Expansion runs after templating.
+      #
+      # Default: false.
+      # {{< g_inline_version "v2.21-unreleased" >}}
+      - src: ./README.md
+        dst: /usr/share/doc/${DOC_NAME}
+        expand: true
 
     # Additional templated contents to add to the archive.
     # Those files will have their contents pass through the template engine,

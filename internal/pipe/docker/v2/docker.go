@@ -284,11 +284,12 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 		ctx,
 		d.Retry,
 		func() error {
-			log.WithField("arg", arg).
-				Debug("running docker build")
 			cmd := exec.CommandContext(ctx, "docker", arg...)
 			cmd.Dir = wd
 			cmd.Env = append(cmd.Environ(), ctx.Env.Strings()...)
+			redactedCmdArgs := redact.Strings(cmd.Args, cmd.Env)
+			log.WithField("arg", redactedCmdArgs[1:]).
+				Debug("running docker build")
 			var b bytes.Buffer
 			w := gio.Safe(&b)
 			stderr := redact.Writer(io.MultiWriter(logext.NewWriter(), w), cmd.Env)
@@ -299,23 +300,24 @@ func doBuild(ctx *context.Context, d config.DockerV2, wd string, arg []string) (
 			stderrErr := stderr.Close()
 			stdoutErr := stdout.Close()
 			if runErr != nil {
+				redactedErr := redact.Error(runErr, cmd.Env)
 				if isFileNotFoundError(b.String()) {
 					return gerrors.Wrap(
-						runErr,
+						redactedErr,
 						gerrors.WithMessage("could not build docker image"),
 						gerrors.WithOutput(b.String()),
 						gerrors.WithDetails(
 							"id", d.ID,
-							"details", fileNotFoundDetails(wd),
+							"details", redact.String(fileNotFoundDetails(wd), cmd.Env),
 						),
 					)
 				}
 				return gerrors.Wrap(
-					runErr,
+					redactedErr,
 					gerrors.WithMessage("could not build docker image"),
 					gerrors.WithOutput(b.String()),
 					gerrors.WithDetails(
-						"args", strings.Join(cmd.Args, " "),
+						"args", strings.Join(redactedCmdArgs, " "),
 						"id", d.ID,
 					),
 				)
@@ -390,8 +392,9 @@ func makeArgs(ctx *context.Context, d config.DockerV2, extraArgs []string) (dock
 
 	baseImg, baseErr := getBaseImage(ctx, dockerfile, d.BuildArgs)
 	if baseErr != nil && !errors.Is(baseErr, errNoBaseImage) {
-		log.WithField("dockerfile", d.Dockerfile).
-			WithError(baseErr).
+		redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
+		log.WithField("dockerfile", redact.String(d.Dockerfile, redactEnv)).
+			WithError(redact.Error(baseErr, redactEnv)).
 			Debug("could not resolve base image")
 	}
 
@@ -686,7 +689,7 @@ func toPlatform(a *artifact.Artifact) (string, error) {
 		parts = append(parts, a.Goarch)
 		// buildx drops a trailing `.0` and the baseline v8, but keeps
 		// anything above it, so v9.0 becomes v9 and v8.2 stays v8.2.
-		if variant := strings.TrimSuffix(a.Goarm64, ".0"); variant != "" && variant != "v8" {
+		if variant := strings.TrimSuffix(dockerGoarm64(a.Goarm64), ".0"); variant != "" && variant != "v8" {
 			parts = append(parts, variant)
 		}
 	case "amd64":
@@ -784,9 +787,26 @@ func toGoarm64(variant string) string {
 
 func byGoarm64(s string) artifact.Filter {
 	return func(a *artifact.Artifact) bool {
-		return s == a.Goarm64 ||
+		return s == dockerGoarm64(a.Goarm64) ||
 			(a.Goarch == "arm64" && a.Goarm64 == "" && s == "v8.0")
 	}
+}
+
+// dockerGoarm64 drops the ",lse" feature from a GOARM64 value when its
+// version already requires LSE (v8.1 and above), so that e.g. "v8.1,lse"
+// matches the linux/arm64/v8.1 platform.
+func dockerGoarm64(goarm64 string) string {
+	version, features, ok := strings.Cut(goarm64, ",")
+	if !ok || version == "v8.0" {
+		return goarm64
+	}
+	kept := []string{version}
+	for feature := range strings.SplitSeq(features, ",") {
+		if feature != "lse" {
+			kept = append(kept, feature)
+		}
+	}
+	return strings.Join(kept, ",")
 }
 
 // annotationScopes are the annotation types buildx accepts, optionally
@@ -877,6 +897,7 @@ var retriableBuildOutputs = []string{
 	"too many requests",
 	"failed to do request",
 	"error pulling image",
+	"blob unknown",
 	"internal server error",
 	"bad gateway",
 	"service unavailable",
@@ -902,20 +923,21 @@ func isFileNotFoundError(out string) bool {
 }
 
 // checkBuildxDriver checks if the buildx driver is docker-container and warns if not.
-func checkBuildxDriver(ctx stdctx.Context) {
+func checkBuildxDriver(ctx *context.Context) {
 	driver := getBuildxDriver(ctx)
 	if isDriverValid(driver) {
 		return
 	}
+	safeDriver := redact.String(driver, slices.Concat(ctx.Env.Strings(), os.Environ()))
 	details := logext.Warning("docker buildx is using the ") +
-		logext.Keyword(driver) +
+		logext.Keyword(safeDriver) +
 		logext.Warning(" driver, which isn't tested and may cause issues. ") +
 		logext.Warning("Consider switching to the ") +
 		logext.Keyword("docker-container") +
 		logext.Warning(" driver.\nLearn more at ") +
 		logext.URL("https://docs.docker.com/go/attestations/")
 	log.WithField("details", details).
-		WithField("driver", driver).
+		WithField("driver", safeDriver).
 		Warn("invalid docker buildx driver")
 }
 
@@ -997,7 +1019,7 @@ func runHook(ctx *context.Context, fields tmpl.Fields, hooks config.Hooks) error
 			return err
 		}
 
-		log.WithField("hook", sh).Info("running hook")
+		log.WithField("hook", redact.String(sh, envs)).Info("running hook")
 		cmd, err := shellwords.Parse(sh)
 		if err != nil {
 			return err

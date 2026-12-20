@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.19 — the big release
+description: "GoReleaser v1.19 lands nearly 200 commits adding Nix, Winget support, and many new features."
 date: 2023-06-28
 slug: goreleaser-v1.19
 tags:

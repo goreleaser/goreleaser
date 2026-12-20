@@ -6,6 +6,7 @@ package snapcraft
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/ids"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/retryx"
 	"github.com/goreleaser/goreleaser/v2/internal/semerrgroup"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
@@ -208,14 +210,32 @@ func doRun(ctx *context.Context, snap config.Snapcraft) error {
 	if len(snap.IDs) > 0 {
 		filters = append(filters, artifact.ByIDs(snap.IDs...))
 	}
-	for platform, binaries := range ctx.Artifacts.Filter(
+	groups := ctx.Artifacts.Filter(
 		artifact.And(filters...),
-	).GroupByPlatform() {
-		arch := linuxArch(platform)
+	).GroupByPlatform()
+	names := map[string]string{}
+	for _, platform := range slices.Sorted(maps.Keys(groups)) {
+		binaries := groups[platform]
+		arch := snapArch(binaries[0])
 		if !isValidArch(arch) {
 			log.WithField("arch", arch).Warn("ignored unsupported arch")
 			continue
 		}
+		// variants of an arch that the name template does not tell apart
+		// would be built into the same folder, so only the first is built.
+		name, err := tmpl.New(ctx).WithArtifact(binaries[0]).Apply(snap.NameTemplate)
+		if err != nil {
+			return err
+		}
+		key := arch + "/" + name
+		if other, ok := names[key]; ok {
+			log.WithField("name", name).
+				WithField("platform", platform).
+				WithField("built", other).
+				Warn("ignored platform: name_template gives it the same name as another one")
+			continue
+		}
+		names[key] = platform
 		g.Go(func() error {
 			return create(ctx, snap, arch, binaries)
 		})
@@ -423,11 +443,16 @@ func create(ctx *context.Context, snap config.Snapcraft, arch string, binaries [
 	}
 
 	snapFile := filepath.Join(ctx.Config.Dist, folder+".snap")
-	log.WithField("snap", snapFile).Info("creating")
 	/* #nosec */
 	cmd := exec.CommandContext(ctx, "snapcraft", "pack", primeDir, "--output", snapFile)
+	redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
+	log.WithField("snap", redact.String(snapFile, redactEnv)).Info("creating")
 	if out, err = cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to generate snap package: %w: %s", err, string(out))
+		return fmt.Errorf(
+			"failed to generate snap package: %w: %s",
+			redact.Error(err, redactEnv),
+			redact.String(string(out), redactEnv),
+		)
 	}
 	if !snap.Publish {
 		return nil
@@ -459,14 +484,29 @@ const (
 	needsReviewMsg = `(NEEDS REVIEW)`
 )
 
+type snapPushError struct {
+	err       error
+	retriable bool
+}
+
+func (e snapPushError) Error() string { return e.err.Error() }
+func (e snapPushError) Unwrap() error { return e.err }
+
 func isRetriableSnapPush(err error) bool {
+	if e, ok := errors.AsType[snapPushError](err); ok {
+		return e.retriable
+	}
+	return hasRetriableSnapStatus(err.Error())
+}
+
+func hasRetriableSnapStatus(s string) bool {
 	for _, code := range []int{
 		http.StatusInternalServerError,
 		http.StatusBadGateway,
 		http.StatusServiceUnavailable,
 		http.StatusGatewayTimeout,
 	} {
-		if strings.Contains(err.Error(), fmt.Sprintf("[%d]", code)) {
+		if strings.Contains(s, fmt.Sprintf("[%d]", code)) {
 			return true
 		}
 	}
@@ -482,16 +522,27 @@ func push(ctx *context.Context, snap *artifact.Artifact) error {
 		func() error {
 			/* #nosec */
 			cmd := exec.CommandContext(ctx, "snapcraft", "upload", "--release="+strings.Join(releases, ","), snap.Path)
-			log.WithField("args", cmd.Args).Info("pushing snap")
+			redactEnv := slices.Concat(os.Environ(), ctx.Env.Strings())
+			log.WithField("args", redact.Strings(cmd.Args, redactEnv)).Info("pushing snap")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				if strings.Contains(string(out), reviewWaitMsg) ||
-					strings.Contains(string(out), humanReviewMsg) ||
-					strings.Contains(string(out), needsReviewMsg) {
+				rawOut := string(out)
+				if strings.Contains(rawOut, reviewWaitMsg) ||
+					strings.Contains(rawOut, humanReviewMsg) ||
+					strings.Contains(rawOut, needsReviewMsg) {
 					log.Warn(reviewWaitMsg)
 					return nil
 				}
-				return fmt.Errorf("failed to push %s package: %w: %s", snap.Path, err, string(out))
+				pushErr := fmt.Errorf(
+					"failed to push %s package: %w: %s",
+					redact.String(snap.Path, redactEnv),
+					redact.Error(err, redactEnv),
+					redact.String(rawOut, redactEnv),
+				)
+				return snapPushError{
+					err:       pushErr,
+					retriable: hasRetriableSnapStatus(rawOut) || hasRetriableSnapStatus(err.Error()),
+				}
 			}
 			return nil
 		},
@@ -531,7 +582,14 @@ var archToSnap = map[string]string{
 	"ppc64le": "ppc64el",
 }
 
-// TODO: write tests for this
+// snapArch returns the snap architecture of the given binary.
+//
+// It does not use the key from GroupByPlatform, as it might contain variants
+// that mean nothing to snapcraft, e.g. GOARM64, GO386 or GOPPC64.
+func snapArch(a *artifact.Artifact) string {
+	return linuxArch(a.Goos + a.Goarch)
+}
+
 func linuxArch(key string) string {
 	// XXX: list of all linux arches: `go tool dist list | grep linux`
 	arch := strings.TrimPrefix(key, "linux")

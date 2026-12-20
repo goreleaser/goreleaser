@@ -1,5 +1,6 @@
 ---
 title: "Azure Pipelines"
+description: "Run GoReleaser inside Azure Pipelines using the official GoReleaser Extension for Azure DevOps."
 weight: 20
 ---
 

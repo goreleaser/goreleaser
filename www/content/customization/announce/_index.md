@@ -1,5 +1,6 @@
 ---
 title: "Announce"
+description: "Announce new GoReleaser releases automatically across social networks, chat rooms, webhooks, and email."
 weight: 60
 ---
 

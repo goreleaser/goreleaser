@@ -4,6 +4,7 @@
 package archive
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -236,12 +237,23 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 			return err
 		}
 	}
-	bins := []string{}
-	for _, binary := range binaries {
-		dst := binary.Name
+	binDst := func(binary *artifact.Artifact) string {
 		if arch.StripBinaryDirectory {
-			dst = filepath.Base(dst)
+			return filepath.Base(binary.Name)
 		}
+		return binary.Name
+	}
+	// Builds run in parallel and add their binaries as they finish, so an
+	// archive with more than one binary would get them in a different order
+	// from run to run. Writing them sorted makes the archive reproducible.
+	// Only the writes are sorted: the binaries list below keeps the artifact
+	// order, which publishers such as Scoop rely on.
+	sorted := slices.Clone(binaries)
+	slices.SortStableFunc(sorted, func(a, b *artifact.Artifact) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Path, b.Path))
+	})
+	for _, binary := range sorted {
+		dst := binDst(binary)
 		if err := a.Add(config.File{
 			Source:      binary.Path,
 			Destination: dst,
@@ -249,7 +261,10 @@ func create(ctx *context.Context, arch config.Archive, binaries []*artifact.Arti
 		}); err != nil {
 			return fmt.Errorf("failed to add: '%s' -> '%s': %w", binary.Path, dst, err)
 		}
-		bins = append(bins, dst)
+	}
+	bins := make([]string, 0, len(binaries))
+	for _, binary := range binaries {
+		bins = append(bins, binDst(binary))
 	}
 	art := &artifact.Artifact{
 		Type: artifact.UploadableArchive,
@@ -335,7 +350,9 @@ func skip(ctx *context.Context, archive config.Archive, binaries []*artifact.Art
 			Extra: map[string]any{
 				artifact.ExtraID:     archive.ID,
 				artifact.ExtraFormat: "binary",
-				artifact.ExtraBinary: binary.Name,
+				// binary.Name keeps the directory of a build "binary" such
+				// as "bin/foo"; publishers install this file by this name.
+				artifact.ExtraBinary: filepath.Base(binary.Name),
 			},
 		}
 		if rep, ok := binary.Extra[artifact.ExtraReplaces]; ok {
@@ -386,7 +403,7 @@ type EnhancedArchive struct {
 
 // Add adds a file.
 func (d EnhancedArchive) Add(f config.File) error {
-	name := strings.ReplaceAll(filepath.Join(d.wrap, f.Destination), "\\", "/")
+	name := filepath.ToSlash(filepath.Join(d.wrap, f.Destination))
 	log.Debugf("adding file: %s as %s", f.Source, name)
 	ff := config.File{
 		Source:      f.Source,

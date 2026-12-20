@@ -1,5 +1,6 @@
 ---
 title: "GitHub release upload errors"
+description: "Troubleshoot common GitHub release asset upload errors such as already_exists when running GoReleaser."
 weight: 40
 ---
 

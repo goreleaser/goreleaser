@@ -1,5 +1,6 @@
 ---
 title: "Build"
+description: "Configure GoReleaser builds, language builders, cross-compilation targets, hooks, universal binaries, and UPX."
 weight: 20
 ---
 

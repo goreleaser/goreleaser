@@ -2,12 +2,14 @@ package docker
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 )
 
@@ -30,7 +32,8 @@ func (m dockerManifester) Create(ctx *context.Context, manifest string, images, 
 	args = append(args, flags...)
 
 	if err := runCommand(ctx, ".", "docker", args...); err != nil {
-		return fmt.Errorf("failed to create %s: %w", manifest, err)
+		env := slices.Concat(os.Environ(), ctx.Env.Strings())
+		return fmt.Errorf("failed to create %s: %w", redact.String(manifest, env), err)
 	}
 	return nil
 }
@@ -38,13 +41,14 @@ func (m dockerManifester) Create(ctx *context.Context, manifest string, images, 
 func (m dockerManifester) Push(ctx *context.Context, manifest string, flags []string) (string, error) {
 	args := []string{"manifest", "push", manifest}
 	args = append(args, flags...)
+	env := slices.Concat(os.Environ(), ctx.Env.Strings())
 	bts, err := runCommandWithOutput(ctx, ".", "docker", args...)
 	if err != nil {
-		return "", fmt.Errorf("failed to push %s: %w", manifest, err)
+		return "", fmt.Errorf("failed to push %s: %w", redact.String(manifest, env), err)
 	}
 	digest := dockerDigestPattern.FindString(string(bts))
 	if digest == "" {
-		return "", fmt.Errorf("failed to find docker digest in docker push output: %s", string(bts))
+		return "", fmt.Errorf("failed to find docker digest in docker push output: %s", redact.String(string(bts), env))
 	}
 	return digest, nil
 }
@@ -58,20 +62,22 @@ var dockerDigestPattern = regexp.MustCompile("sha256:[a-z0-9]{64}")
 func (i dockerImager) Push(ctx *context.Context, image string, flags []string) (string, error) {
 	args := append([]string{"push"}, flags...)
 	args = append(args, image)
+	env := slices.Concat(os.Environ(), ctx.Env.Strings())
 	bts, err := runCommandWithOutput(ctx, ".", "docker", args...)
 	if err != nil {
-		return "", fmt.Errorf("failed to push %s: %w", image, err)
+		return "", fmt.Errorf("failed to push %s: %w", redact.String(image, env), err)
 	}
 	digest := dockerDigestPattern.FindString(string(bts))
 	if digest == "" {
-		return "", fmt.Errorf("failed to find docker digest in docker push output: %s", string(bts))
+		return "", fmt.Errorf("failed to find docker digest in docker push output: %s", redact.String(string(bts), env))
 	}
 	return digest, nil
 }
 
 func (i dockerImager) Build(ctx *context.Context, root string, images, flags []string) error {
 	if err := runCommand(ctx, root, "docker", i.buildCommand(images, flags)...); err != nil {
-		return fmt.Errorf("failed to build %s: %w", images[0], err)
+		env := slices.Concat(os.Environ(), ctx.Env.Strings())
+		return fmt.Errorf("failed to build %s: %w", redact.String(images[0], env), err)
 	}
 	return nil
 }

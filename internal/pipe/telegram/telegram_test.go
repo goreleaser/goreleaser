@@ -1,8 +1,14 @@
 package telegram
 
 import (
+	"bytes"
+	"errors"
+	"net/http"
 	"testing"
+	"time"
 
+	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
@@ -131,4 +137,73 @@ func TestGetMessageDetails(t *testing.T) {
 		require.Equal(t, "1230212", args["chat_id"])
 		require.Equal(t, "foo v1\\.0\\.0 is out\\! Check it out at ", args["text"])
 	})
+
+	t.Run("default message template html", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(),
+			config.Project{
+				ProjectName: "my_app<b>&",
+				Announce: config.Announce{
+					Telegram: config.Telegram{
+						ChatID:    "1230212",
+						ParseMode: parseModeHTML,
+					},
+				},
+			},
+			testctx.WithCurrentTag("v1.0.0"))
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.Equal(t, defaultHTMLTemplate, ctx.Config.Announce.Telegram.MessageTemplate)
+		args, err := getMessageDetails(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "my_app&lt;b&gt;&amp; v1.0.0 is out! Check it out at ", args["text"])
+	})
+
+	t.Run("custom message template html is kept", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(),
+			config.Project{
+				Announce: config.Announce{
+					Telegram: config.Telegram{
+						ParseMode:       parseModeHTML,
+						MessageTemplate: "<b>hi</b>",
+					},
+				},
+			})
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.Equal(t, "<b>hi</b>", ctx.Config.Announce.Telegram.MessageTemplate)
+	})
+}
+
+type resetTransport struct{}
+
+func (resetTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("read tcp 10.0.0.1:1234->10.0.0.2:443: read: connection reset by peer")
+}
+
+func TestAnnounceDoesNotLeakSecretURLOnNetworkError(t *testing.T) {
+	const secret = "synthetic-telegram-bot-token"
+	t.Setenv("TELEGRAM_TOKEN", "123456:"+secret)
+
+	prevTransport := http.DefaultTransport
+	http.DefaultTransport = resetTransport{}
+	t.Cleanup(func() { http.DefaultTransport = prevTransport })
+
+	var logs bytes.Buffer
+	prevLog := log.Log
+	log.Log = log.New(gio.Safe(&logs))
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = prevLog })
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Retry:       config.Retry{Attempts: 2, Delay: time.Millisecond, MaxDelay: time.Millisecond},
+		Announce:    config.Announce{Telegram: config.Telegram{ChatID: "123"}},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+
+	err := Pipe{}.Announce(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "connection reset by peer")
+	require.Contains(t, logs.String(), "retrying")
+	require.NotContains(t, logs.String(), secret)
+	require.NotContains(t, err.Error(), secret)
 }

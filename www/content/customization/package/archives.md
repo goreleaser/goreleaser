@@ -1,5 +1,6 @@
 ---
 title: "Archives"
+description: "Customize archive formats, naming templates, extra files, and packaging options in GoReleaser."
 weight: 10
 ---
 
@@ -129,6 +130,9 @@ archives:
 
     # Additional files/globs you want to add to the archive.
     #
+    # If more than one entry ends up at the same path inside the archive, the
+    # first one listed wins and the others are ignored (a warning is logged).
+    #
     # Default: [ 'license*', 'LICENSE*', 'readme*', 'README*', 'changelog*', 'CHANGELOG*' ].
     # Templates: allowed.
     files:
@@ -140,6 +144,8 @@ archives:
       - templates/**/*
       # a more complete example, check the globbing deep dive below
       - src: "*.md"
+        # Must be a relative path inside the archive: absolute paths and
+        # paths that escape the archive root (`..`) are rejected.
         dst: docs
 
         # Strip parent directories when adding files to the archive.

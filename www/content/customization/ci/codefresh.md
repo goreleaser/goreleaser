@@ -1,5 +1,6 @@
 ---
 title: "Codefresh"
+description: "Use the official GoReleaser Docker image inside Codefresh container pipelines to publish releases."
 weight: 60
 ---
 

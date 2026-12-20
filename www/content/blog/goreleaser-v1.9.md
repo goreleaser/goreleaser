@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.9 — the 10k stars release
+description: "GoReleaser v1.9 celebrates 10k GitHub stars with Pro changelog previews and test binary build options."
 date: 2022-05-18
 tags:
   - announcements

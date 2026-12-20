@@ -447,6 +447,53 @@ func TestRunPipeDifferentBinaryCount(t *testing.T) {
 	})
 }
 
+func TestRunPipeBinaryOrder(t *testing.T) {
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			dist := filepath.Join(t.TempDir(), "dist")
+			require.NoError(t, os.Mkdir(dist, 0o755))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        dist,
+				ProjectName: "foobar",
+				Archives: []config.Archive{
+					{
+						ID:           "myid",
+						Formats:      []string{format},
+						NameTemplate: defaultNameTemplate,
+					},
+				},
+			})
+			// Built in the reverse of name order: a GUI and a CLI build with the
+			// same file name, kept in their own directories.
+			for _, bin := range []string{"z-gui/tool.exe", "a-cli/tool.exe"} {
+				createFakeBinary(t, dist, "windowsamd64", bin)
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Goos:   "windows",
+					Goarch: "amd64",
+					Name:   bin,
+					Path:   filepath.Join(dist, "windowsamd64", bin),
+					Type:   artifact.Binary,
+					Extra: map[string]any{
+						artifact.ExtraBinary: bin,
+						artifact.ExtraID:     "default",
+					},
+				})
+			}
+			ctx.Version = "0.0.1"
+			ctx.Git.CurrentTag = "v0.0.1"
+			require.NoError(t, Pipe{}.Run(ctx))
+
+			archives := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableArchive)).List()
+			require.Len(t, archives, 1)
+			// The archive entries are sorted, so the archive is the same on every run.
+			require.Equal(t, []string{"a-cli/tool.exe", "z-gui/tool.exe"}, testlib.LsArchive(t, archives[0].Path, format))
+			// The binaries list keeps the artifact order: Scoop takes it in order
+			// for its shims, so reordering it would change which tool.exe "tool" runs.
+			require.Equal(t, []string{"z-gui/tool.exe", "a-cli/tool.exe"}, artifact.MustExtra[[]string](*archives[0], artifact.ExtraBinaries))
+		})
+	}
+}
+
 func TestRunPipeBuildsInfoMTime(t *testing.T) {
 	for _, format := range []string{"tar.gz", "zip"} {
 		t.Run(format, func(t *testing.T) {
@@ -799,6 +846,62 @@ func TestRunPipeBinary(t *testing.T) {
 	require.Equal(t, "myotherbin_0.0.1_windows_amd64.exe", windows2.Name)
 	require.Equal(t, "myotherbin.exe", artifact.MustExtra[string](*windows2, artifact.ExtraBinary))
 	testlib.RequireNoExtraField(t, windows2, artifact.ExtraReplaces)
+}
+
+func TestRunPipeBinaryInSubdirectory(t *testing.T) {
+	t.Parallel()
+	dist := t.TempDir()
+	for _, bin := range []string{"bin/mybin", "bin/mybin.exe"} {
+		path := filepath.Join(dist, "build", bin)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("binary"), 0o755))
+	}
+	ctx := testctx.WrapWithCfg(t.Context(),
+		config.Project{
+			Dist: dist,
+			Archives: []config.Archive{
+				{
+					Formats:      []string{"binary"},
+					NameTemplate: defaultBinaryNameTemplate,
+				},
+			},
+		},
+		testctx.WithVersion("0.0.1"),
+		testctx.WithCurrentTag("v0.0.1"))
+
+	// a build with "binary: bin/mybin"
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Goos:   "linux",
+		Goarch: "amd64",
+		Name:   "bin/mybin",
+		Path:   filepath.Join(dist, "build", "bin", "mybin"),
+		Type:   artifact.Binary,
+		Extra: map[string]any{
+			artifact.ExtraBinary: "mybin",
+			artifact.ExtraID:     "default",
+		},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Goos:   "windows",
+		Goarch: "amd64",
+		Name:   "bin/mybin.exe",
+		Path:   filepath.Join(dist, "build", "bin", "mybin.exe"),
+		Type:   artifact.Binary,
+		Extra: map[string]any{
+			artifact.ExtraBinary: "mybin",
+			artifact.ExtraExt:    ".exe",
+			artifact.ExtraID:     "default",
+		},
+	})
+
+	require.NoError(t, Pipe{}.Run(ctx))
+	binaries := ctx.Artifacts.Filter(artifact.ByType(artifact.UploadableBinary))
+	linux := binaries.Filter(artifact.ByGoos("linux")).List()[0]
+	require.Equal(t, "mybin_0.0.1_linux_amd64", linux.Name)
+	require.Equal(t, "mybin", artifact.MustExtra[string](*linux, artifact.ExtraBinary))
+	windows := binaries.Filter(artifact.ByGoos("windows")).List()[0]
+	require.Equal(t, "mybin_0.0.1_windows_amd64.exe", windows.Name)
+	require.Equal(t, "mybin.exe", artifact.MustExtra[string](*windows, artifact.ExtraBinary))
 }
 
 func TestRunPipeDistRemoved(t *testing.T) {

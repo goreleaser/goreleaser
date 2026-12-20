@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1 — the first v1 release
+description: "GoReleaser reaches v1.0.0 with a stable release model, new features, and a clear path forward."
 date: 2021-11-14
 slug: goreleaser-v1
 tags:

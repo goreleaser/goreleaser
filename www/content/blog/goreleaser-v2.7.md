@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.7
+description: "GoReleaser v2.7 simplifies GoReleaser Pro versioning by dropping the -pro suffix and adds general improvements."
 date: 2025-02-10
 slug: goreleaser-v2.7
 tags: [announcements]

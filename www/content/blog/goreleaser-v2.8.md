@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v2.8
+description: "GoReleaser v2.8 adds multi-distribution Cloudsmith publishing in Pro and improvements across the release pipeline."
 date: 2025-03-12
 slug: goreleaser-v2.8
 tags: [announcements]

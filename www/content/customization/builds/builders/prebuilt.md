@@ -1,5 +1,6 @@
 ---
 title: Import pre-built binaries
+description: "Import pre-built binaries from external build tools or CGO runners into the GoReleaser Pro release lifecycle."
 weight: 90
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: "Mattermost"
+description: "Send GoReleaser release notifications to a Mattermost channel via an incoming webhook."
 weight: 60
 ---
 

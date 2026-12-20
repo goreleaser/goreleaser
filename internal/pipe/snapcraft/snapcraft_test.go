@@ -1,11 +1,15 @@
 package snapcraft
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
@@ -90,6 +94,9 @@ func TestRunPipeSomeDisabled(t *testing.T) {
 
 func TestRunPipe(t *testing.T) {
 	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+	if os.Getenv("SKIP_SNAP") == "true" {
+		t.Skip("SKIP_SNAP=true")
+	}
 	testlib.CheckPath(t, "snapcraft")
 	folder := t.TempDir()
 	dist := filepath.Join(folder, "dist")
@@ -892,9 +899,242 @@ func TestDependencies(t *testing.T) {
 	require.Equal(t, []string{"snapcraft"}, Pipe{}.Dependencies(ctx))
 }
 
+func TestRunPipeMultipleVariants(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+	// only the metadata goreleaser generates is asserted here, and the pipe
+	// does not check the packed file, so a real snapcraft is not needed.
+	fakeSnapcraft(t)
+	folder := t.TempDir()
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.Mkdir(dist, 0o755))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Dist:        dist,
+		Snapcrafts: []config.Snapcraft{
+			{
+				NameTemplate: defaultNameTemplate,
+				Summary:      "test summary",
+				Description:  "test description",
+				Publish:      true,
+			},
+		},
+	}, testctx.WithCurrentTag("v1.2.3"), testctx.WithVersion("1.2.3"))
+
+	// building more than one variant of any architecture makes
+	// GroupByPlatform add all the variants to its keys.
+	for _, a := range []*artifact.Artifact{
+		{Goarch: "amd64", Goamd64: "v1"},
+		{Goarch: "amd64", Goamd64: "v3"},
+		{Goarch: "arm64", Goarm64: "v8.0"},
+		{Goarch: "arm64", Goarm64: "v9.0"},
+		{Goarch: "386", Go386: "sse2"},
+		{Goarch: "386", Go386: "softfloat"},
+		{Goarch: "ppc64le", Goppc64: "power8"},
+		{Goarch: "s390x"},
+		{Goarch: "arm", Goarm: "6"},
+		{Goarch: "arm", Goarm: "7"},
+		{Goarch: "mips", Gomips: "hardfloat"},
+	} {
+		variant := a.Goamd64 + a.Goarm64 + a.Go386 + a.Goppc64 + a.Goarm + a.Gomips
+		a.Name = "foo"
+		a.Path = filepath.Join(dist, a.Goarch+variant, "foo")
+		a.Goos = "linux"
+		a.Type = artifact.Binary
+		a.Extra = map[string]any{
+			artifact.ExtraID: "foo",
+			"Variant":        variant,
+		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(a.Path), 0o755))
+		require.NoError(t, os.WriteFile(a.Path, []byte(variant), 0o755))
+		ctx.Artifacts.Add(a)
+	}
+
+	require.NoError(t, Pipe{}.Run(ctx))
+
+	// variants the name template does not tell apart are built only once.
+	want := map[string]struct{ arch, variant string }{
+		"foo_1.2.3_linux_amd64":   {"amd64", "v1"},
+		"foo_1.2.3_linux_amd64v3": {"amd64", "v3"},
+		"foo_1.2.3_linux_arm64":   {"arm64", "v8.0"},
+		"foo_1.2.3_linux_386":     {"i386", "softfloat"},
+		"foo_1.2.3_linux_ppc64le": {"ppc64el", "power8"},
+		"foo_1.2.3_linux_s390x":   {"s390x", ""},
+		"foo_1.2.3_linux_armv6":   {"armhf", "6"},
+		"foo_1.2.3_linux_armv7":   {"armhf", "7"},
+	}
+	snaps := ctx.Artifacts.Filter(artifact.ByType(artifact.PublishableSnapcraft)).List()
+	require.Len(t, snaps, len(want))
+	for _, snap := range snaps {
+		name := strings.TrimSuffix(snap.Name, ".snap")
+		require.Contains(t, want, name)
+
+		prime := filepath.Join(dist, name, "prime")
+		yamlFile, err := os.ReadFile(filepath.Join(prime, "meta", "snap.yaml"))
+		require.NoError(t, err)
+		var metadata Metadata
+		require.NoError(t, yaml.Unmarshal(yamlFile, &metadata))
+		require.Equal(t, []string{want[name].arch}, metadata.Architectures)
+
+		binary, err := os.ReadFile(filepath.Join(prime, "foo"))
+		require.NoError(t, err)
+		require.Equal(t, want[name].variant, string(binary))
+	}
+}
+
+func TestRunPipeSameNameForDifferentArchs(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+	fakeSnapcraft(t)
+	folder := t.TempDir()
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.Mkdir(dist, 0o755))
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Dist:        dist,
+		Snapcrafts: []config.Snapcraft{
+			{
+				NameTemplate: "{{ .ProjectName }}_{{ .Version }}",
+				Summary:      "test summary",
+				Description:  "test description",
+			},
+		},
+	}, testctx.WithCurrentTag("v1.2.3"), testctx.WithVersion("1.2.3"))
+
+	ctx.Parallelism = 1
+
+	addBinaries(t, ctx, "foo", dist)
+	require.ErrorContains(t, Pipe{}.Run(ctx), "failed to copy binary")
+}
+
+func TestLinuxArch(t *testing.T) {
+	for key, want := range map[string]string{
+		// direct mapping via archToSnap
+		"linux386":     "i386",
+		"linuxarm":     "armhf",
+		"linuxarm6":    "armhf",
+		"linuxarm7":    "armhf",
+		"linuxppc64le": "ppc64el",
+
+		// pass-through (not in archToSnap)
+		"linuxamd64":   "amd64",
+		"linuxarm64":   "arm64",
+		"linuxriscv64": "riscv64",
+		"linuxs390x":   "s390x",
+		"linuxmips":    "mips",
+
+		// real platform keys with variant suffixes
+		// (from GroupByPlatform: goos + goarch + one variant field)
+		//
+		// linuxArch only strips: hardfloat, softfloat, v1-v4.
+		// Other suffixes (sse2, power8, rva*, v8.0) pass through.
+		"linuxamd64v1":         "amd64",
+		"linuxamd64v2":         "amd64",
+		"linuxamd64v3":         "amd64",
+		"linuxamd64v4":         "amd64",
+		"linuxmipssoftfloat":   "mips",
+		"linuxmipshardfloat":   "mips",
+		"linux386softfloat":    "i386",      // softfloat stripped, 386 mapped
+		"linux386sse2":         "386sse2",   // sse2 not stripped, no map hit
+		"linuxarm64v8.0":       "arm64v8.0", // v8.0 not stripped (not v1-v4)
+		"linuxarm64v9.0":       "arm64v9.0",
+		"linuxppc64power8":     "ppc64power8", // power8 not stripped
+		"linuxppc64power9":     "ppc64power9",
+		"linuxriscv64rva20u64": "riscv64rva20u64", // rva* not stripped
+		"linuxriscv64rva22u64": "riscv64rva22u64",
+
+		// edge cases
+		"linux": "", // prefix only, no arch
+	} {
+		t.Run(key, func(t *testing.T) {
+			require.Equal(t, want, linuxArch(key))
+		})
+	}
+}
+
 func requireEqualFileContents(tb testing.TB, a, b string) {
 	tb.Helper()
 	eq, err := gio.EqualFileContents(a, b)
 	require.NoError(tb, err)
 	require.True(tb, eq, "%s != %s", a, b)
+}
+
+func TestSnapcraftPushRetriesMasked503(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "attempted")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ ! -f %q ]; then
+	: > %q
+	echo "Store error [503] temporary outage" >&2
+	exit 1
+fi
+exit 0
+`, marker, marker)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snapcraft"), []byte(script), 0o755))
+	t.Setenv("PATH", dir)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Retry: config.Retry{
+			Attempts: 2,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+	}, testctx.WithEnv(map[string]string{
+		"SNAP_API_TOKEN": "503",
+	}))
+
+	snap := &artifact.Artifact{
+		Name: "foo.snap",
+		Path: filepath.Join(dir, "foo.snap"),
+		Type: artifact.PublishableSnapcraft,
+		Extra: map[string]any{
+			releasesExtra: []string{"stable"},
+		},
+	}
+
+	var logs bytes.Buffer
+	log.Log = log.New(&logs)
+	t.Cleanup(func() { log.Log = log.New(os.Stderr) })
+
+	require.NoError(t, push(ctx, snap))
+	require.FileExists(t, marker)
+	require.Contains(t, logs.String(), "[$SNAP_API_TOKEN]")
+	require.NotContains(t, logs.String(), "503")
+}
+
+func TestSnapcraftPushDoesNotRetryNetworkPhraseWithout5xx(t *testing.T) {
+	testlib.SkipIfWindows(t, "snap doesn't work in windows")
+
+	dir := t.TempDir()
+	attemptsFile := filepath.Join(dir, "attempts")
+	script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+echo "tls handshake timeout" >&2
+exit 1
+`, attemptsFile)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snapcraft"), []byte(script), 0o755))
+	t.Setenv("PATH", dir)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Retry: config.Retry{
+			Attempts: 3,
+			Delay:    time.Millisecond,
+			MaxDelay: time.Millisecond,
+		},
+	})
+
+	snap := &artifact.Artifact{
+		Name: "foo.snap",
+		Path: filepath.Join(dir, "foo.snap"),
+		Type: artifact.PublishableSnapcraft,
+		Extra: map[string]any{
+			releasesExtra: []string{"stable"},
+		},
+	}
+
+	err := push(ctx, snap)
+	require.ErrorContains(t, err, "tls handshake timeout")
+	attempts, readErr := os.ReadFile(attemptsFile)
+	require.NoError(t, readErr)
+	require.Equal(t, "x\n", string(attempts))
 }

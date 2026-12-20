@@ -1,5 +1,6 @@
 ---
 title: "Snapshots"
+description: "Configure snapshot version templates for local unvalidated test builds using --snapshot in GoReleaser."
 weight: 30
 ---
 
@@ -24,6 +25,10 @@ snapshot:
 > [!WARNING]
 > Do not use the `{{.Tag}}` field in the `version_template`, as the version
 > should not have the leading `v`.
+
+The version must have only letters, digits, `.`, `_`, `+`, and `-`, because it
+is embedded in generated files, such as Homebrew formulas, PKGBUILDs, and RPM
+spec files.
 
 ## How it works
 

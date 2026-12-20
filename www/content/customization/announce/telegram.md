@@ -1,5 +1,6 @@
 ---
 title: "Telegram"
+description: "Announce GoReleaser releases in a Telegram channel using a Telegram bot token."
 weight: 120
 ---
 
@@ -38,6 +39,7 @@ announce:
     # Message template to use while publishing.
     #
     # Default: '{{ print .ProjectName " " .Tag " is out! Check it out at " .ReleaseURL | mdv2escape }}'.
+    # When `parse_mode` is `HTML`, the default uses `| html` instead of `| mdv2escape`.
     # Templates: allowed.
     message_template: '<a href="{{.ReleaseURL}}">{{ .ProjectName }} {{.Tag}}</a> is out!'
 

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser v1.6 — the boring release
+description: "GoReleaser v1.6 adds filter template functions, faster tar.gz archiving, Snapcraft fields, and .TagBody."
 date: 2022-03-06
 slug: goreleaser-v1.6
 tags:

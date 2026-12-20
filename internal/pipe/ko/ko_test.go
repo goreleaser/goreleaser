@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/ko/pkg/caps"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -30,6 +31,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
+	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/stretchr/testify/require"
@@ -40,6 +42,14 @@ const (
 	registry1     = "localhost:5052/"
 	registry2Port = "5053"
 	registry2     = "localhost:5053/"
+	registry3Port = "5054"
+	registry3     = "localhost:5054/"
+	registry4Port = "5055"
+	registry4     = "localhost:5055/"
+	registry5Port = "5056"
+	registry5     = "localhost:5056/"
+	registry6Port = "5057"
+	registry6     = "localhost:5057/"
 )
 
 func TestDefault(t *testing.T) {
@@ -451,7 +461,7 @@ func TestPublishPipeSuccess(t *testing.T) {
 			require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
 			require.Equal(t, "default", manifests[0].Extra[artifact.ExtraID])
 
-			tags, err := applyTemplate(ctx, table.Tags)
+			tags, err := tmpl.New(ctx).Slice(table.Tags)
 			require.NoError(t, err)
 			tags = removeEmpty(tags)
 			require.Len(t, tags, 1)
@@ -612,6 +622,107 @@ func binaryXattr(tb testing.TB, image v1.Image, key string) string {
 	return ""
 }
 
+func TestPublishPipeSecondaryRepositories(t *testing.T) {
+	testlib.SkipIfWindows(t, "ko doesn't work in windows")
+	testlib.CheckDocker(t)
+	testlib.StartRegistry(t, "ko_registry5", registry5Port)
+	testlib.StartRegistry(t, "ko_registry6", registry6Port)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "test",
+		Builds: []config.Build{
+			{
+				ID:  "foo",
+				Env: []string{"GOCACHE=" + gocacheOnce()},
+			},
+		},
+		Kos: []config.Ko{
+			{
+				ID:         "default",
+				Build:      "foo",
+				WorkingDir: "./testdata/app/",
+				Repositories: []string{
+					registry5 + "primary",
+					registry6 + "secondary",
+				},
+				Tags: []string{"latest", "{{.Version}}"},
+				SBOM: "none",
+				Bare: true,
+			},
+		},
+	}, testctx.WithVersion("1.2.0"))
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Publish(ctx))
+
+	manifests := ctx.Artifacts.Filter(artifact.ByType(artifact.DockerManifest)).List()
+	require.NotEmpty(t, manifests)
+	digest := manifests[0].Extra[artifact.ExtraDigest]
+	require.NotEmpty(t, digest)
+
+	var secondary []string
+	for _, m := range manifests {
+		require.Equal(t, digest, m.Extra[artifact.ExtraDigest])
+		if !strings.HasPrefix(m.Name, registry6) {
+			continue
+		}
+		secondary = append(secondary, m.Name)
+		ref, err := name.ParseReference(m.Name, name.Insecure)
+		require.NoError(t, err)
+		desc, err := remote.Head(ref)
+		require.NoError(t, err)
+		require.Equal(t, digest, desc.Digest.String())
+	}
+	require.ElementsMatch(t, []string{
+		registry6 + "secondary:latest",
+		registry6 + "secondary:1.2.0",
+	}, secondary)
+}
+
+func TestPublishPipeArtifactsForAllTags(t *testing.T) {
+	testlib.SkipIfWindows(t, "ko doesn't work in windows")
+	testlib.CheckDocker(t)
+	testlib.StartRegistry(t, "ko_registry4", registry4Port)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "test",
+		Builds: []config.Build{
+			{
+				ID:  "foo",
+				Env: []string{"GOCACHE=" + gocacheOnce()},
+			},
+		},
+		Kos: []config.Ko{
+			{
+				ID:           "default",
+				Build:        "foo",
+				WorkingDir:   "./testdata/app/",
+				Repositories: []string{registry4 + "tags"},
+				Tags:         []string{"latest", "{{.Version}}"},
+				SBOM:         "none",
+				Bare:         true,
+			},
+		},
+	}, testctx.WithVersion("1.2.0"))
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Publish(ctx))
+
+	manifests := ctx.Artifacts.Filter(artifact.ByType(artifact.DockerManifest)).List()
+	names := make([]string, 0, len(manifests))
+	for _, m := range manifests {
+		names = append(names, m.Name)
+		require.Equal(t, m.Name, m.Path)
+		require.Equal(t, "default", m.Extra[artifact.ExtraID])
+		require.NotEmpty(t, m.Extra[artifact.ExtraDigest])
+		require.Equal(t, manifests[0].Extra[artifact.ExtraDigest], m.Extra[artifact.ExtraDigest])
+	}
+	require.ElementsMatch(t, []string{
+		registry4 + "tags:latest",
+		registry4 + "tags:1.2.0",
+	}, names)
+}
+
 func TestSnapshot(t *testing.T) {
 	testlib.SkipIfWindows(t, "ko doesn't work in windows")
 	testlib.CheckDocker(t)
@@ -647,6 +758,38 @@ func TestSnapshot(t *testing.T) {
 	require.Equal(t, manifests[0].Name, manifests[0].Path)
 	require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
 	require.Equal(t, "default", manifests[0].Extra[artifact.ExtraID])
+
+	t.Run("empty tags", func(t *testing.T) {
+		// snapshots load the image tagged with its digest, so it does not
+		// need any other tag.
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			ProjectName: "test",
+			Builds: []config.Build{
+				{
+					ID:  "foo",
+					Env: []string{"GOCACHE=" + gocacheOnce()},
+				},
+			},
+			Kos: []config.Ko{
+				{
+					ID:         "default",
+					Build:      "foo",
+					Repository: "testimage",
+					WorkingDir: "./testdata/app/",
+					Tags:       []string{"{{ if not .IsSnapshot }}{{ .Version }}{{ end }}"},
+					SBOM:       "none",
+				},
+			},
+		}, testctx.WithVersion("1.2.0"), testctx.Snapshot)
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		manifests := ctx.Artifacts.Filter(artifact.ByType(artifact.DockerManifest)).List()
+		require.Len(t, manifests, 1)
+		require.NotEmpty(t, manifests[0].Name)
+		require.NotEmpty(t, manifests[0].Extra[artifact.ExtraDigest])
+	})
 }
 
 func TestDisable(t *testing.T) {
@@ -811,6 +954,47 @@ func TestPublishLocalBaseImage(t *testing.T) {
 	})
 }
 
+func TestGetBaseImageRemoteTakesPriority(t *testing.T) {
+	testlib.SkipIfWindows(t, "ko doesn't work in windows")
+	testlib.CheckDocker(t)
+	testlib.StartRegistry(t, "ko_registry3", registry3Port)
+
+	image := registry3 + "ko-base:latest"
+	ref, err := name.ParseReference(image)
+	require.NoError(t, err)
+
+	remoteImage, err := random.Image(1024, 1)
+	require.NoError(t, err)
+	require.NoError(t, remote.Write(ref, remoteImage))
+	remoteDigest, err := remoteImage.Digest()
+	require.NoError(t, err)
+
+	// a different image, with the same name, in the local daemon.
+	cmd := exec.Command("docker", "build", "-t", image, "-f", "./testdata/Dockerfile", ".")
+	output, err := cmd.CombinedOutput()
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rmi", image).Run()
+		baseImages.Delete(image)
+	})
+	require.NoError(t, err, string(output))
+
+	_, result, err := getBaseImage(image)
+	require.NoError(t, err)
+	img, ok := result.(v1.Image)
+	require.True(t, ok)
+	digest, err := img.Digest()
+	require.NoError(t, err)
+	require.Equal(t, remoteDigest, digest)
+}
+
+func TestGetBaseImageDoesNotCacheErrors(t *testing.T) {
+	image := "localhost:1/nope:latest"
+	_, _, err := getBaseImage(image)
+	require.Error(t, err)
+	_, found := baseImages.Load(image)
+	require.False(t, found)
+}
+
 func TestPublishPipeError(t *testing.T) {
 	makeCtx := func() *context.Context {
 		return testctx.WrapWithCfg(t.Context(), config.Project{
@@ -868,6 +1052,14 @@ func TestPublishPipeError(t *testing.T) {
 		ctx.Config.Kos[0].Tags = []string{"{{.Nope}}"}
 		require.NoError(t, Pipe{}.Default(ctx))
 		testlib.RequireTemplateError(t, Pipe{}.Publish(ctx))
+	})
+
+	t.Run("empty tags", func(t *testing.T) {
+		ctx := makeCtx()
+		ctx.Config.Kos[0].Tags = []string{"{{ .Env.EXTRA_TAG }}"}
+		ctx.Env["EXTRA_TAG"] = ""
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.ErrorIs(t, Pipe{}.Publish(ctx), errNoTags)
 	})
 
 	t.Run("invalid platforms tmpl", func(t *testing.T) {
@@ -955,54 +1147,47 @@ func TestPublishPipeError(t *testing.T) {
 	})
 }
 
-func TestApplyTemplate(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		foo, err := applyTemplate(testctx.WrapWithCfg(t.Context(), config.Project{
-			Env: []string{"FOO=bar"},
-		}),
-
-			[]string{"{{ .Env.FOO }}"})
-		require.NoError(t, err)
-		require.Equal(t, []string{"bar"}, foo)
-	})
-	t.Run("error", func(t *testing.T) {
-		_, err := applyTemplate(testctx.Wrap(t.Context()), []string{"{{ .Nope}}"})
-		require.Error(t, err)
-	})
+func TestRemoveEmpty(t *testing.T) {
+	require.Equal(t, []string{"a", " b"}, removeEmpty([]string{"", "a", " ", "\n", " b"}))
+	require.Empty(t, removeEmpty(nil))
 }
 
-func TestGetLocalDomain(t *testing.T) {
+func TestBuildBuildOptionsLocalDomain(t *testing.T) {
+	build := func(tb testing.TB, ctx *context.Context, localDomain string) (*buildOptions, error) {
+		tb.Helper()
+		return buildBuildOptions(ctx, config.Ko{
+			ID:           "default",
+			WorkingDir:   "./testdata/app/",
+			Repositories: []string{"localhost:5000/goreleasertest/testapp"},
+			Platforms:    []string{"linux/amd64"},
+			LocalDomain:  localDomain,
+		})
+	}
+
 	t.Run("default local domain", func(t *testing.T) {
-		ctx := testctx.Wrap(t.Context())
-		ko := config.Ko{}
-		got, err := getLocalDomain(ctx, ko)
+		opts, err := build(t, testctx.Wrap(t.Context()), "")
 		require.NoError(t, err)
-		require.Equal(t, "goreleaser.ko.local", got)
+		require.Equal(t, "goreleaser.ko.local", opts.localDomain)
 	})
 
 	t.Run("custom local domain", func(t *testing.T) {
-		ctx := testctx.Wrap(t.Context())
-		ko := config.Ko{LocalDomain: "custom.domain"}
-		got, err := getLocalDomain(ctx, ko)
+		opts, err := build(t, testctx.Wrap(t.Context()), "custom.domain")
 		require.NoError(t, err)
-		require.Equal(t, "custom.domain", got)
+		require.Equal(t, "custom.domain", opts.localDomain)
 	})
 
 	t.Run("templated local domain", func(t *testing.T) {
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Env: []string{"REGISTRY=kind.local"},
 		})
-		ko := config.Ko{LocalDomain: `{{ envOrDefault "REGISTRY" "goreleaser.ko.local" }}`}
-		got, err := getLocalDomain(ctx, ko)
+		opts, err := build(t, ctx, `{{ envOrDefault "REGISTRY" "goreleaser.ko.local" }}`)
 		require.NoError(t, err)
-		require.Equal(t, "kind.local", got)
+		require.Equal(t, "kind.local", opts.localDomain)
 	})
 
 	t.Run("invalid template local domain", func(t *testing.T) {
-		ctx := testctx.Wrap(t.Context())
-		ko := config.Ko{LocalDomain: "{{.Nope}}"}
-		_, err := getLocalDomain(ctx, ko)
-		require.Error(t, err)
+		_, err := build(t, testctx.Wrap(t.Context()), "{{.Nope}}")
+		testlib.RequireTemplateError(t, err)
 	})
 }
 

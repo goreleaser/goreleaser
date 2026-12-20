@@ -4,12 +4,15 @@ import (
 	"bytes"
 	stdctx "context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/caarlos0/log"
+	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/internal/yaml"
@@ -143,6 +146,81 @@ func TestAnnounceMissingEnv(t *testing.T) {
 
 	require.NoError(t, Pipe{}.Default(ctx))
 	require.EqualError(t, Pipe{}.Announce(ctx), `env: environment variable "SLACK_WEBHOOK" should not be empty`)
+}
+
+type resetTransport struct{}
+
+func (resetTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("read tcp 10.0.0.1:1234->10.0.0.2:443: read: connection reset by peer")
+}
+
+func TestAnnounceDoesNotLeakSecretURLOnNetworkError(t *testing.T) {
+	const secret = "synthetic-slack-webhook-secret"
+	t.Setenv("SLACK_WEBHOOK", "https://hooks.slack.com/services/T000/B000/"+secret)
+
+	prevTransport := http.DefaultTransport
+	http.DefaultTransport = resetTransport{}
+	t.Cleanup(func() { http.DefaultTransport = prevTransport })
+
+	var logs bytes.Buffer
+	prevLog := log.Log
+	log.Log = log.New(gio.Safe(&logs))
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() { log.Log = prevLog })
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "foo",
+		Retry:       config.Retry{Attempts: 2, Delay: time.Millisecond, MaxDelay: time.Millisecond},
+		Announce:    config.Announce{Slack: config.Slack{}},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+
+	err := Pipe{}.Announce(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "connection reset by peer")
+	require.Contains(t, logs.String(), "retrying")
+	require.NotContains(t, logs.String(), secret)
+	require.NotContains(t, err.Error(), secret)
+}
+
+func TestAnnounceDoesNotLeakMalformedWebhookURL(t *testing.T) {
+	tests := []struct {
+		name        string
+		webhook     string
+		secret      string
+		wantContain string
+	}{
+		{
+			name:        "unparsable url",
+			webhook:     "://hooks.slack.com/services/T000/B000/synthetic-slack-malformed-secret",
+			secret:      "synthetic-slack-malformed-secret",
+			wantContain: `parse "$SLACK_WEBHOOK"`,
+		},
+		{
+			name:        "opaque url",
+			webhook:     "https:hooks.slack.com/services/T000/B000/synthetic-slack-opaque-secret",
+			secret:      "synthetic-slack-opaque-secret",
+			wantContain: `"$SLACK_WEBHOOK"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SLACK_WEBHOOK", tc.webhook)
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "foo",
+				Retry:       config.Retry{Attempts: 1},
+				Announce:    config.Announce{Slack: config.Slack{}},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+
+			err := Pipe{}.Announce(ctx)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.wantContain)
+			require.NotContains(t, err.Error(), tc.secret)
+		})
+	}
 }
 
 func TestSkip(t *testing.T) {

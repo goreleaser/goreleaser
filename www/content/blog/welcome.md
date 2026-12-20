@@ -1,5 +1,6 @@
 ---
 title: Welcome to our new blog
+description: "GoReleaser moves its official blog from Medium to goreleaser.com/blog for open, self-hosted publishing."
 date: 2023-09-14
 slug: welcome
 tags:

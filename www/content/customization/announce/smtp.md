@@ -1,5 +1,6 @@
 ---
 title: "Email/SMTP"
+description: "Send GoReleaser release announcement emails via an SMTP server with custom subject and body templates."
 weight: 100
 ---
 

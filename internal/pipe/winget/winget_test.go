@@ -1147,6 +1147,42 @@ func TestRunPipeTemplatesPackageIdentifier(t *testing.T) {
 	}
 }
 
+func TestRunPipeNonASCIIPackageIdentifierPath(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "tool",
+			Winget: []config.Winget{{
+				Name:              "tool",
+				Publisher:         "Émile",
+				PackageIdentifier: "Émile.tool",
+				License:           "MIT",
+				ShortDescription:  "tool",
+				IDs:               []string{"tool"},
+				Repository: config.RepoRef{
+					Owner: "foo",
+					Name:  "bar",
+				},
+			}},
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+		testctx.WithDate(time.Date(2023, 6, 12, 20, 32, 10, 12, time.Local)))
+	createFakeWingetArchive(t, ctx, folder, "tool")
+
+	pipe := Pipe{}
+	require.NoError(t, pipe.Default(ctx))
+	require.NoError(t, pipe.runAll(ctx, client.NewMock()))
+
+	rec := newRecordingWingetClient()
+	require.NoError(t, pipe.publishAll(ctx, rec))
+	require.Len(t, rec.paths, 3)
+	for _, path := range rec.paths {
+		require.Contains(t, path, "manifests/é/Émile/tool/1.2.1/Émile.tool")
+	}
+}
+
 func TestRunPipeRejectsInvalidRenderedPackageIdentifier(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(t.Context(),

@@ -1,5 +1,6 @@
 ---
 title: Announcing GoReleaser 1.3 — the first of 2022
+description: "GoReleaser v1.3 adds webhook announcements, multi-build universal binaries, and extra custom publisher files."
 date: 2022-01-13
 slug: goreleaser-v1.3
 tags:

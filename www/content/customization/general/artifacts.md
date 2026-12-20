@@ -1,5 +1,6 @@
 ---
 title: "Artifacts"
+description: "Inspect GoReleaser's dist/artifacts.json manifest schema to query release artifacts in downstream tools."
 weight: 40
 ---
 

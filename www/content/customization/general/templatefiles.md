@@ -1,5 +1,6 @@
 ---
 title: "Template Files"
+description: "Render custom files and installer scripts from GoReleaser templates and upload them to releases in Pro."
 weight: 70
 ---
 
