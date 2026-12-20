@@ -33,7 +33,8 @@ nix:
 
     # URL which is determined by the given Token (github, gitlab or gitea).
     #
-    # Default depends on the client.
+    # Default depends on the client. In the default, each path segment of a
+    # raw binary's asset name (`archives.formats: binary`) is escaped.
     # Templates: allowed.
     url_template: "https://github.mycompany.com/foo/bar/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
 
@@ -95,6 +96,9 @@ nix:
     #
     # Default: 'mkdir -p $out/bin; cp -vr $binary $out/bin/$binary', and
     #   `makeWrapper` if `dependencies` were provided.
+    #   When using `archives.formats: binary`, the default is
+    #   'mkdir -p $out/bin; install -m755 $src $out/bin/$binary' instead, and
+    #   `makeBinaryWrapper` is used if `dependencies` were provided.
     # Templates: allowed.
     install: |
       mkdir -p $out/bin
@@ -126,10 +130,40 @@ nix:
 
 {{< g_templates >}}
 
+## Binary archives
+
+{{< g_version "v2.21" >}}
+
+Packages can also be generated from archives using `formats: binary`.
+In that case, the binary is downloaded as is: the package sets
+`dontUnpack = true` and installs `$src` into `$out/bin`.
+
+Archives take precedence: if the package selects at least one archive, raw
+binaries are ignored, on every platform. Raw binaries are used only when no
+archive is selected, for example when `ids` selects only `formats: binary`
+archives.
+
+The binary must have the same name on every platform, unless you set a custom
+`install` script that handles the different names, e.g.
+`mkdir -p $out/bin; install -m755 $src $out/bin/foo`.
+The package has a single script for every platform, so `install`,
+`extra_install` and `post_install` must render the same for each binary: a
+template such as `{{ .Binary }}` or `{{ .Os }}` that differs between them makes
+the pipe fail. The `time` function reads the clock on every use, so it can also
+render differently: use `{{ .Now.Format "..." }}` for a stable value.
+
+In these packages, the scripts keep their indentation, blank lines and trailing
+whitespace (e.g. in a heredoc), and they are templated once: their output is not parsed as a
+template again. With `dependencies`, the binary is wrapped with
+`makeBinaryWrapper`, which keeps any character of its name as is.
+
+A raw-binary package holds a single binary per platform. If one `archives` entry with
+`formats: binary` gets more than one build, split those builds into separate
+`archives` entries (each with its own `id`), and create one package per entry.
+
 ## Things not supported
 
 - Generating packages that compile from source (using `buildGoModule`)
-- Generating packages when `archives.format` is `binary`
 
 ## Dependencies
 
