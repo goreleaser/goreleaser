@@ -756,6 +756,11 @@ func TestToPlatform(t *testing.T) {
 			Goarch:  "arm64",
 			Goarm64: "v8.2",
 		},
+		"linux/arm64/v8.1": {
+			Goos:    "linux",
+			Goarch:  "arm64",
+			Goarm64: "v8.1,lse",
+		},
 		"linux/arm64/v9.2": {
 			Goos:    "linux",
 			Goarch:  "arm64",
