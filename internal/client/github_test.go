@@ -416,6 +416,16 @@ func TestGitHubChangelog(t *testing.T) {
 			AuthorEmail:    "octo@cat",
 			AuthorUsername: "octocat",
 		},
+		{
+			SHA:     "3bb0e8a2c0bba8c4c3da0b0e0dbfd8f2b8e4b6a1",
+			Message: "Fix the remaining bugs",
+			Authors: []Author{{
+				Name:  "Jane Doe",
+				Email: "jane@example.com",
+			}},
+			AuthorName:  "Jane Doe",
+			AuthorEmail: "jane@example.com",
+		},
 	}, log)
 }
 

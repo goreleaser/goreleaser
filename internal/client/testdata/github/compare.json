@@ -3,13 +3,26 @@
     {
       "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
       "commit": {
-        "message": "Fix all the bugs\nlalalal"
+        "message": "Fix all the bugs\nlalalal",
+        "author": {
+          "name": "Octocat",
+          "email": "octo@cat"
+        }
       },
       "author": {
-        "login": "octocat",
-        "name": "Octocat",
-        "email": "octo@cat"
+        "login": "octocat"
       }
+    },
+    {
+      "sha": "3bb0e8a2c0bba8c4c3da0b0e0dbfd8f2b8e4b6a1",
+      "commit": {
+        "message": "Fix the remaining bugs",
+        "author": {
+          "name": "Jane Doe",
+          "email": "jane@example.com"
+        }
+      },
+      "author": null
     }
   ]
 }
