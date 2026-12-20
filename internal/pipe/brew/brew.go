@@ -390,8 +390,11 @@ func rubyString(ctx *context.Context, v string) (string, error) {
 		"\n", `\n`,
 		"\r", `\r`,
 		"\t", `\t`,
+		// #{expr}, #$global, #@ivar and #@@cvar all interpolate.
+		"#{", `\#{`,
+		"#$", `\#$`,
+		"#@", `\#@`,
 	).Replace(v)
-	v = strings.ReplaceAll(v, "#{", `\#{`)
 	return `"` + v + `"`, nil
 }
 

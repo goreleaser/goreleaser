@@ -332,6 +332,12 @@ func TestCaskDescriptionEscapesRubyString(t *testing.T) {
 		"interpolation": {
 			description: `Say "#{hello}"`,
 		},
+		"variables": {
+			description: `Shows #$PATH, #@user and #@@count`,
+		},
+		"trailing variable sigil": {
+			description: `Ends with #$`,
+		},
 		"complex": {
 			description: "It's \"quoted\" \\ path #{value}\nnext line",
 		},
