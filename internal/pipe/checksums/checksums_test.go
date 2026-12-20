@@ -11,6 +11,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,6 +161,47 @@ func TestPipeSplit(t *testing.T) {
 		bts, err := os.ReadFile(check.Path)
 		require.NoError(t, err)
 		require.Equal(t, sum, string(bts))
+	}
+}
+
+func TestPipeSplitPathCollision(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		template string
+	}{
+		{"own archive", "{{ .ArtifactName }}"},
+		{"other archive", "second.zip"},
+		{"shared checksum", "checksums.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:     dir,
+				Checksum: config.Checksum{Split: true, NameTemplate: tc.template},
+			})
+			for _, name := range []string{"first.zip", "second.zip"} {
+				path := filepath.Join(dir, name)
+				require.NoError(t, os.WriteFile(path, []byte(name), 0o644))
+				ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.UploadableArchive, Name: name, Path: path})
+			}
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			runErr := Pipe{}.Run(ctx)
+			first, err := os.ReadFile(filepath.Join(dir, "first.zip"))
+			require.NoError(t, err)
+			assert.Equal(t, "first.zip", string(first), "Pipe.Run error: %v", runErr)
+			second, err := os.ReadFile(filepath.Join(dir, "second.zip"))
+			require.NoError(t, err)
+			assert.Equal(t, "second.zip", string(second), "Pipe.Run error: %v", runErr)
+			require.ErrorIs(t, runErr, os.ErrExist)
+			require.ErrorContains(t, runErr, "checksum.name_template")
+			if tc.name == "shared checksum" {
+				data, err := os.ReadFile(filepath.Join(dir, tc.template))
+				require.NoError(t, err)
+				require.Equal(t, "76ba118e4cd130d5171911020554329f800415339814543d73363e1b30f8a846", string(data))
+				require.Len(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List(), 1)
+			}
+		})
 	}
 }
 
