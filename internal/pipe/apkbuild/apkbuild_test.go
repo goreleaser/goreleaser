@@ -565,21 +565,32 @@ func TestDuplicateNamesPublishIndependentlyToDefaultBranches(t *testing.T) {
 }
 
 func TestPublishSharedRepository(t *testing.T) {
-	for name, dirs := range map[string][2]string{
-		"same path":      {"", ""},
-		"different dirs": {"testing/foo", "testing/bar"},
+	const tmplURL = "{{ .Env.APKBUILD_REPO }}"
+	for name, tc := range map[string]struct {
+		urls, dirs [2]string
+	}{
+		"same path":           {urls: [2]string{"", ""}},
+		"same path templated": {urls: [2]string{"", tmplURL}},
+		"different dirs":      {dirs: [2]string{"testing/foo", "testing/bar"}},
+		"first not uploaded":  {urls: [2]string{"-", ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := testlib.GitMakeBareRepository(t)
 			key := testlib.MakeNewSSHKey(t, "")
-			apk := func(name, dir string) config.APKBuild {
+			apk := func(name, url, dir string) config.APKBuild {
+				switch url {
+				case "":
+					url = repo
+				case "-":
+					url = ""
+				}
 				return config.APKBuild{
 					Name:        name,
 					Description: name + " package",
 					Homepage:    "https://example.com",
 					License:     "MIT",
 					URLTemplate: "https://example.com/{{ .ArtifactName }}",
-					GitURL:      repo,
+					GitURL:      url,
 					PrivateKey:  key,
 					Directory:   dir,
 				}
@@ -589,10 +600,14 @@ func TestPublishSharedRepository(t *testing.T) {
 				config.Project{
 					Dist:        t.TempDir(),
 					ProjectName: "foo",
-					APKBuilds:   []config.APKBuild{apk("foo", dirs[0]), apk("bar", dirs[1])},
+					APKBuilds: []config.APKBuild{
+						apk("foo", tc.urls[0], tc.dirs[0]),
+						apk("bar", tc.urls[1], tc.dirs[1]),
+					},
 				},
 				testctx.WithCurrentTag("v1.0.0"),
 				testctx.WithVersion("1.0.0"),
+				testctx.WithEnv(map[string]string{"APKBUILD_REPO": repo}),
 			)
 			addArtifact(t, ctx, artifact.Artifact{
 				Name:    "foo_linux_amd64",
@@ -610,15 +625,19 @@ func TestPublishSharedRepository(t *testing.T) {
 			require.NoError(t, runAll(ctx, client.NewMock()))
 
 			err := Pipe{}.Publish(ctx)
-			if dirs[0] == dirs[1] {
+			switch name {
+			case "same path", "same path templated":
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `+repo)
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
-				return
+			case "first not uploaded":
+				testlib.AssertSkipped(t, err)
+				require.Contains(t, catBareFile(t, repo, "master", "APKBUILD"), `pkgdesc='bar package'`)
+			default:
+				require.NoError(t, err)
+				require.Contains(t, catBareFile(t, repo, "master", "testing/foo/APKBUILD"), `pkgdesc='foo package'`)
+				require.Contains(t, catBareFile(t, repo, "master", "testing/bar/APKBUILD"), `pkgdesc='bar package'`)
 			}
-			require.NoError(t, err)
-			require.Contains(t, catBareFile(t, repo, "master", "testing/foo/APKBUILD"), `pkgdesc='foo package'`)
-			require.Contains(t, catBareFile(t, repo, "master", "testing/bar/APKBUILD"), `pkgdesc='bar package'`)
 		})
 	}
 }

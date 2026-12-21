@@ -504,7 +504,12 @@ func (Pipe) Publish(ctx *context.Context) error {
 		uploads = append(uploads, upload{file, cfg})
 	}
 	for _, u := range uploads {
-		if err := doPublish(ctx, u.file, u.cfg); err != nil {
+		err := doPublish(ctx, u.file, u.cfg)
+		if err != nil && pipe.IsSkip(err) {
+			skipped.Remember(err)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -513,8 +518,11 @@ func (Pipe) Publish(ctx *context.Context) error {
 
 func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBuild, error) {
 	cfg := ctx.Config.APKBuilds[artifact.MustExtra[int](*file, apkbuildIndexExtra)]
-	if err := tmpl.New(ctx).ApplyAll(&cfg.Name, &cfg.Directory, &cfg.SkipUpload); err != nil {
+	if err := tmpl.New(ctx).ApplyAll(&cfg.Name, &cfg.Directory, &cfg.SkipUpload, &cfg.GitURL); err != nil {
 		return cfg, err
+	}
+	if cfg.GitURL == "" {
+		return cfg, pipe.Skip("apkbuild.git_url is empty")
 	}
 	if strings.TrimSpace(cfg.SkipUpload) == "true" {
 		return cfg, pipe.Skip("apkbuild.skip_upload is set")
