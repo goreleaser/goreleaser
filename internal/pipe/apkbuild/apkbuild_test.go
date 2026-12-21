@@ -573,6 +573,7 @@ func TestPublishSharedRepository(t *testing.T) {
 	)
 	for name, tc := range map[string]struct {
 		urls, dirs [2]string
+		space      bool
 	}{
 		"same path":                  {urls: [2]string{"", ""}},
 		"same path templated":        {urls: [2]string{"", tmplURL}},
@@ -582,9 +583,15 @@ func TestPublishSharedRepository(t *testing.T) {
 		"same path with credentials": {urls: [2]string{credURL, credURL}},
 		"same path file url":         {urls: [2]string{"", "file"}},
 		"first without key":          {urls: [2]string{"nokey", ""}},
+		"same path escaped file url": {urls: [2]string{"", "escaped"}, space: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := testlib.GitMakeBareRepository(t)
+			if tc.space {
+				repo = filepath.ToSlash(filepath.Join(t.TempDir(), "pkg dir.git"))
+				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", repo)
+				require.NoError(t, err)
+			}
 			key := testlib.MakeNewSSHKey(t, "")
 			apk := func(name, url, dir string) config.APKBuild {
 				var skip string
@@ -594,6 +601,8 @@ func TestPublishSharedRepository(t *testing.T) {
 					url = repo
 				case "file":
 					url = "file://" + repo
+				case "escaped":
+					url = "file://" + strings.ReplaceAll(repo, " ", "%20")
 				case "nokey":
 					url = repo
 					pkey = ""
@@ -646,9 +655,9 @@ func TestPublishSharedRepository(t *testing.T) {
 
 			err := Pipe{}.Publish(ctx)
 			switch name {
-			case "same path", "same path templated", "same path file url":
+			case "same path", "same path templated", "same path file url", "same path escaped file url":
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `)
-				require.Contains(t, err.Error(), repo)
+				require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
 			case "same path with credentials":

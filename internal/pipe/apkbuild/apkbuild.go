@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -546,11 +547,19 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 }
 
 // localRepoPath makes a local path and its file:// form compare equal.
-func localRepoPath(url string) string {
-	if p := strings.TrimPrefix(url, "file://"); filepath.IsAbs(p) {
+func localRepoPath(raw string) string {
+	p := raw
+	if rest, ok := strings.CutPrefix(raw, "file://"); ok {
+		unescaped, err := url.PathUnescape(rest)
+		if err != nil {
+			return raw
+		}
+		p = unescaped
+	}
+	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
 	}
-	return url
+	return raw
 }
 
 func safeURL(ctx *context.Context, url string) string {
