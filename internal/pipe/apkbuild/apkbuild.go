@@ -20,7 +20,9 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/client"
 	"github.com/goreleaser/goreleaser/v2/internal/commitauthor"
 	"github.com/goreleaser/goreleaser/v2/internal/experimental"
+	"github.com/goreleaser/goreleaser/v2/internal/git"
 	"github.com/goreleaser/goreleaser/v2/internal/pipe"
+	"github.com/goreleaser/goreleaser/v2/internal/redact"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/summary"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
@@ -498,7 +500,7 @@ func (Pipe) Publish(ctx *context.Context) error {
 		}
 		dest := destination{cfg.GitURL, strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
 		if owner, ok := owners[dest]; ok {
-			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, dest.repo)
+			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, safeURL(ctx, dest.repo))
 		}
 		owners[dest] = file.ID()
 		uploads = append(uploads, upload{file, cfg})
@@ -518,11 +520,8 @@ func (Pipe) Publish(ctx *context.Context) error {
 
 func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBuild, error) {
 	cfg := ctx.Config.APKBuilds[artifact.MustExtra[int](*file, apkbuildIndexExtra)]
-	if err := tmpl.New(ctx).ApplyAll(&cfg.Name, &cfg.Directory, &cfg.SkipUpload, &cfg.GitURL); err != nil {
+	if err := tmpl.New(ctx).ApplyAll(&cfg.Name, &cfg.Directory, &cfg.SkipUpload); err != nil {
 		return cfg, err
-	}
-	if cfg.GitURL == "" {
-		return cfg, pipe.Skip("apkbuild.git_url is empty")
 	}
 	if strings.TrimSpace(cfg.SkipUpload) == "true" {
 		return cfg, pipe.Skip("apkbuild.skip_upload is set")
@@ -530,7 +529,17 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	if strings.TrimSpace(cfg.SkipUpload) == "auto" && ctx.Semver.Prerelease != "" {
 		return cfg, pipe.Skip("prerelease detected with 'auto' upload, skipping apkbuild publish")
 	}
+	if err := tmpl.New(ctx).ApplyAll(&cfg.GitURL); err != nil {
+		return cfg, err
+	}
+	if cfg.GitURL == "" {
+		return cfg, pipe.Skip("apkbuild.git_url is empty")
+	}
 	return cfg, nil
+}
+
+func safeURL(ctx *context.Context, url string) string {
+	return redact.String(git.RedactURLCredentials(url), ctx.Env.Strings())
 }
 
 func doPublish(ctx *context.Context, file *artifact.Artifact, cfg config.APKBuild) error {
@@ -563,6 +572,6 @@ func doPublish(ctx *context.Context, file *artifact.Artifact, cfg config.APKBuil
 	}}); err != nil {
 		return err
 	}
-	summary.Appendf("Pushed Alpine Linux package `%s` to `%s`", cfg.Name, cfg.GitURL)
+	summary.Appendf("Pushed Alpine Linux package `%s` to `%s`", cfg.Name, safeURL(ctx, cfg.GitURL))
 	return nil
 }

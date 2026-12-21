@@ -473,6 +473,7 @@ func TestRunAndPublish(t *testing.T) {
 		testctx.WithCurrentTag("v1.0.0"),
 		testctx.WithSemver(1, 0, 0, ""),
 		testctx.WithVersion("1.0.0"),
+		testctx.WithEnv(map[string]string{"APKBUILD_REPO_TOKEN": repoURL}),
 	)
 	addArtifact(t, ctx, artifact.Artifact{
 		Name:    "foo_linux_amd64",
@@ -501,7 +502,8 @@ func TestRunAndPublish(t *testing.T) {
 	require.Contains(t, string(content), `install -Dm755 "$srcdir/$_source" "$pkgdir"/usr/bin/'foo'`)
 	summary, err := os.ReadFile(summaryFile)
 	require.NoError(t, err)
-	require.Contains(t, string(summary), "Pushed Alpine Linux package `foo` to `"+repoURL+"`")
+	require.Contains(t, string(summary), "Pushed Alpine Linux package `foo` to `$APKBUILD_REPO_TOKEN`")
+	require.NotContains(t, string(summary), repoURL)
 }
 
 func TestDuplicateNamesPublishIndependentlyToDefaultBranches(t *testing.T) {
@@ -565,26 +567,36 @@ func TestDuplicateNamesPublishIndependentlyToDefaultBranches(t *testing.T) {
 }
 
 func TestPublishSharedRepository(t *testing.T) {
-	const tmplURL = "{{ .Env.APKBUILD_REPO }}"
+	const (
+		tmplURL = "{{ .Env.APKBUILD_REPO }}"
+		credURL = "https://user:dummy-secret@example.com/repo.git"
+	)
 	for name, tc := range map[string]struct {
 		urls, dirs [2]string
 	}{
-		"same path":           {urls: [2]string{"", ""}},
-		"same path templated": {urls: [2]string{"", tmplURL}},
-		"different dirs":      {dirs: [2]string{"testing/foo", "testing/bar"}},
-		"first not uploaded":  {urls: [2]string{"-", ""}},
+		"same path":                  {urls: [2]string{"", ""}},
+		"same path templated":        {urls: [2]string{"", tmplURL}},
+		"different dirs":             {dirs: [2]string{"testing/foo", "testing/bar"}},
+		"first not uploaded":         {urls: [2]string{"-", ""}},
+		"first skip_upload":          {urls: [2]string{"skip", ""}},
+		"same path with credentials": {urls: [2]string{credURL, credURL}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := testlib.GitMakeBareRepository(t)
 			key := testlib.MakeNewSSHKey(t, "")
 			apk := func(name, url, dir string) config.APKBuild {
+				var skip string
 				switch url {
 				case "":
 					url = repo
 				case "-":
 					url = ""
+				case "skip":
+					url = "{{ .Env.APKBUILD_UNSET }}"
+					skip = "true"
 				}
 				return config.APKBuild{
+					SkipUpload:  skip,
 					Name:        name,
 					Description: name + " package",
 					Homepage:    "https://example.com",
@@ -630,7 +642,10 @@ func TestPublishSharedRepository(t *testing.T) {
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `+repo)
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
-			case "first not uploaded":
+			case "same path with credentials":
+				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to https://example.com/repo.git`)
+				require.NotContains(t, err.Error(), "dummy-secret")
+			case "first not uploaded", "first skip_upload":
 				testlib.AssertSkipped(t, err)
 				require.Contains(t, catBareFile(t, repo, "master", "APKBUILD"), `pkgdesc='bar package'`)
 			default:
