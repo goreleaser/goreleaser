@@ -100,7 +100,7 @@ func (g *gitClient) CreateFiles(
 		}
 
 		if g.branch != "" {
-			if err := runGitCmd(ctx, cwd, env, "checkout", g.branch); err != nil {
+			if err := runGitCmd(ctx, cwd, env, "checkout", "--end-of-options", g.branch); err != nil {
 				if err := runGitCmd(ctx, cwd, env, "checkout", "-b", g.branch); err != nil {
 					return fmt.Errorf("git: could not checkout branch %s: %w", g.branch, err)
 				}
@@ -249,7 +249,7 @@ func cloneRepo(ctx *context.Context, parent, url, name string, env []string) err
 			log.WithField("url", redact.String(git.RedactURLCredentials(url), ctx.Env.Strings())).
 				WithField("dir", redact.String(dir, ctx.Env.Strings())).
 				Info("cloning")
-			return runGitCmd(ctx, parent, env, "clone", url, name)
+			return runGitCmd(ctx, parent, env, "clone", "--end-of-options", url, name)
 		},
 		retryx.IsNetworkError,
 	); err != nil {
@@ -269,9 +269,13 @@ func pushRepo(ctx *context.Context, cwd string, env []string) error {
 	)
 }
 
+var dirNameReplacer = strings.NewReplacer("/", "-", `\`, "-")
+
+// checkoutDirName returns a single path element, so the checkout always stays
+// inside dist/git.
 func checkoutDirName(name, url, branch string) string {
 	sum := sha256.Sum256([]byte(url + "\x00" + branch))
-	return fmt.Sprintf("%s-%s-%x", name, branch, sum[:8])
+	return dirNameReplacer.Replace(fmt.Sprintf("%s-%s-%x", name, branch, sum[:8]))
 }
 
 func runGitCmd(ctx *context.Context, cwd string, env []string, cmd ...string) error {

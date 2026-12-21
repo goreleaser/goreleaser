@@ -521,6 +521,45 @@ func TestGitClientUsesRepositorySpecificCheckout(t *testing.T) {
 	require.Equal(t, "second.rb", gitInBare(t, second, "ls-tree", "--name-only", "-r", "main"))
 }
 
+func TestGitClientKeepsCheckoutInsideDist(t *testing.T) {
+	dist := filepath.Join(t.TempDir(), "dist")
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: dist})
+	url := testlib.GitMakeBareRepository(t)
+	repo := Repo{
+		GitURL:     url,
+		PrivateKey: testlib.MakeNewSSHKey(t, ""),
+		Name:       "../../../outside",
+		Branch:     "feat/x",
+	}
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+	require.NoError(t, NewGitUploadClient(repo.Branch).CreateFile(ctx, author, repo, []byte("a"), "a.txt", "add a"))
+
+	entries, err := os.ReadDir(filepath.Join(dist, "git"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.FileExists(t, filepath.Join(dist, "git", entries[0].Name(), "a.txt"))
+}
+
+func TestGitClientTreatsOperandsAsArguments(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+	sshKey := testlib.MakeNewSSHKey(t, "")
+
+	t.Run("url", func(t *testing.T) {
+		repo := Repo{GitURL: "--not-a-flag", PrivateKey: sshKey, Name: "test"}
+		err := NewGitUploadClient("").CreateFile(ctx, author, repo, []byte("a"), "a.txt", "add a")
+		require.ErrorContains(t, err, "'--not-a-flag' does not exist")
+	})
+
+	t.Run("branch", func(t *testing.T) {
+		url := testlib.GitMakeBareRepository(t)
+		repo := Repo{GitURL: url, PrivateKey: sshKey, Name: "test"}
+		require.NoError(t, NewGitUploadClient("").CreateFile(ctx, author, repo, []byte("a"), "a.txt", "add a"))
+		err := NewGitUploadClient("--detach").CreateFile(ctx, author, repo, []byte("b"), "b.txt", "add b")
+		require.ErrorContains(t, err, "'--detach' is not a valid branch name")
+	})
+}
+
 func TestGitClientDoesNotWriteThroughSymlinks(t *testing.T) {
 	sshKey := testlib.MakeNewSSHKey(t, "")
 	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
