@@ -498,9 +498,9 @@ func (Pipe) Publish(ctx *context.Context) error {
 		if err != nil {
 			return err
 		}
-		dest := destination{cfg.GitURL, strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
+		dest := destination{localRepoPath(cfg.GitURL), strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
 		if owner, ok := owners[dest]; ok {
-			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, safeURL(ctx, dest.repo))
+			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, safeURL(ctx, cfg.GitURL))
 		}
 		owners[dest] = file.ID()
 		uploads = append(uploads, upload{file, cfg})
@@ -535,7 +535,22 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	if cfg.GitURL == "" {
 		return cfg, pipe.Skip("apkbuild.git_url is empty")
 	}
+	key, err := tmpl.New(ctx).Apply(cfg.PrivateKey)
+	if err != nil {
+		return cfg, err
+	}
+	if key == "" {
+		return cfg, pipe.Skip("apkbuild.private_key is empty")
+	}
 	return cfg, nil
+}
+
+// localRepoPath makes a local path and its file:// form compare equal.
+func localRepoPath(url string) string {
+	if p := strings.TrimPrefix(url, "file://"); filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return url
 }
 
 func safeURL(ctx *context.Context, url string) string {

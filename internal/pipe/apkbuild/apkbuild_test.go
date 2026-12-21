@@ -580,15 +580,23 @@ func TestPublishSharedRepository(t *testing.T) {
 		"first not uploaded":         {urls: [2]string{"-", ""}},
 		"first skip_upload":          {urls: [2]string{"skip", ""}},
 		"same path with credentials": {urls: [2]string{credURL, credURL}},
+		"same path file url":         {urls: [2]string{"", "file"}},
+		"first without key":          {urls: [2]string{"nokey", ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := testlib.GitMakeBareRepository(t)
 			key := testlib.MakeNewSSHKey(t, "")
 			apk := func(name, url, dir string) config.APKBuild {
 				var skip string
+				pkey := key
 				switch url {
 				case "":
 					url = repo
+				case "file":
+					url = "file://" + repo
+				case "nokey":
+					url = repo
+					pkey = ""
 				case "-":
 					url = ""
 				case "skip":
@@ -603,7 +611,7 @@ func TestPublishSharedRepository(t *testing.T) {
 					License:     "MIT",
 					URLTemplate: "https://example.com/{{ .ArtifactName }}",
 					GitURL:      url,
-					PrivateKey:  key,
+					PrivateKey:  pkey,
 					Directory:   dir,
 				}
 			}
@@ -638,14 +646,15 @@ func TestPublishSharedRepository(t *testing.T) {
 
 			err := Pipe{}.Publish(ctx)
 			switch name {
-			case "same path", "same path templated":
-				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `+repo)
+			case "same path", "same path templated", "same path file url":
+				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `)
+				require.Contains(t, err.Error(), repo)
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
 			case "same path with credentials":
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to https://example.com/repo.git`)
 				require.NotContains(t, err.Error(), "dummy-secret")
-			case "first not uploaded", "first skip_upload":
+			case "first not uploaded", "first skip_upload", "first without key":
 				testlib.AssertSkipped(t, err)
 				require.Contains(t, catBareFile(t, repo, "master", "APKBUILD"), `pkgdesc='bar package'`)
 			default:
