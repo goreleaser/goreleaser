@@ -507,7 +507,7 @@ func TestRunAndPublish(t *testing.T) {
 func TestDuplicateNamesPublishIndependentlyToDefaultBranches(t *testing.T) {
 	masterRepo := testlib.GitMakeBareRepository(t)
 	mainRepo := testlib.GitMakeBareRepository(t)
-	_, err := git.Run(t.Context(), "-C", mainRepo, "symbolic-ref", "HEAD", "refs/heads/main")
+	_, err := git.Run(t.Context(), "--git-dir", mainRepo, "symbolic-ref", "HEAD", "refs/heads/main")
 	require.NoError(t, err)
 
 	key := testlib.MakeNewSSHKey(t, "")
@@ -560,10 +560,123 @@ func TestDuplicateNamesPublishIndependentlyToDefaultBranches(t *testing.T) {
 	require.NotEqual(t, generated[0].Path, generated[1].Path)
 	require.NoError(t, Pipe{}.Publish(ctx))
 
-	masterContent := testlib.CatFileFromBareRepositoryOnBranch(t, masterRepo, "master", "testing/foo/APKBUILD")
-	require.Contains(t, string(masterContent), `pkgdesc='Master package'`)
-	mainContent := testlib.CatFileFromBareRepositoryOnBranch(t, mainRepo, "main", "community/foo/APKBUILD")
-	require.Contains(t, string(mainContent), `pkgdesc='Main package'`)
+	require.Contains(t, catBareFile(t, masterRepo, "master", "testing/foo/APKBUILD"), `pkgdesc='Master package'`)
+	require.Contains(t, catBareFile(t, mainRepo, "main", "community/foo/APKBUILD"), `pkgdesc='Main package'`)
+}
+
+func TestPublishSharedRepository(t *testing.T) {
+	for name, dirs := range map[string][2]string{
+		"same path":      {"", ""},
+		"different dirs": {"testing/foo", "testing/bar"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := testlib.GitMakeBareRepository(t)
+			key := testlib.MakeNewSSHKey(t, "")
+			apk := func(name, dir string) config.APKBuild {
+				return config.APKBuild{
+					Name:        name,
+					Description: name + " package",
+					Homepage:    "https://example.com",
+					License:     "MIT",
+					URLTemplate: "https://example.com/{{ .ArtifactName }}",
+					GitURL:      repo,
+					PrivateKey:  key,
+					Directory:   dir,
+				}
+			}
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        t.TempDir(),
+					ProjectName: "foo",
+					APKBuilds:   []config.APKBuild{apk("foo", dirs[0]), apk("bar", dirs[1])},
+				},
+				testctx.WithCurrentTag("v1.0.0"),
+				testctx.WithVersion("1.0.0"),
+			)
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			err := Pipe{}.Publish(ctx)
+			if dirs[0] == dirs[1] {
+				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `+repo)
+				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
+				require.Error(t, err, "nothing should be pushed")
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, catBareFile(t, repo, "master", "testing/foo/APKBUILD"), `pkgdesc='foo package'`)
+			require.Contains(t, catBareFile(t, repo, "master", "testing/bar/APKBUILD"), `pkgdesc='bar package'`)
+		})
+	}
+}
+
+func TestDefaultURLUsesReleaseIDs(t *testing.T) {
+	for name, urlTemplate := range map[string]string{
+		"release url": "",
+		"mirror url":  "https://mirror.example.com/{{ .ArtifactName }}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        t.TempDir(),
+				ProjectName: "foo",
+				Release:     config.Release{IDs: []string{"public"}},
+				APKBuilds: []config.APKBuild{{
+					IDs:         []string{"alpine"},
+					Description: "Foo",
+					Homepage:    "https://example.com",
+					License:     "MIT",
+					URLTemplate: urlTemplate,
+				}},
+			}, testctx.WithCurrentTag("v1.0.0"), testctx.WithVersion("1.0.0"))
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64.tar.gz",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:       "alpine",
+					artifact.ExtraFormat:   "tar.gz",
+					artifact.ExtraBinaries: []string{"foo"},
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+
+			err := runAll(ctx, client.NewMock())
+			generated := ctx.Artifacts.Filter(artifact.ByType(artifact.APKBuild)).List()
+			if urlTemplate == "" {
+				require.ErrorIs(t, err, ErrNoArchivesFound)
+				require.ErrorContains(t, err, "url_template")
+				require.Empty(t, generated)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, generated, 1)
+			content, err := os.ReadFile(generated[0].Path)
+			require.NoError(t, err)
+			require.Contains(t, string(content), "https://mirror.example.com/foo_linux_amd64.tar.gz")
+		})
+	}
+}
+
+func catBareFile(tb testing.TB, repo, branch, name string) string {
+	tb.Helper()
+	out, err := git.Run(tb.Context(), "--git-dir", repo, "show", branch+":"+name)
+	require.NoError(tb, err)
+	return out
 }
 
 func TestArchiveFormats(t *testing.T) {

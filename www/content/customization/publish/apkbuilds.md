@@ -150,6 +150,7 @@ apkbuilds:
     git_ssh_command: "ssh -i {{ .Env.KEY }} -o SomeOption=yes"
 
     # Download URL for each release artifact.
+    # When unset, only artifacts matched by `release.ids` are used.
     #
     # Default: depends on the release client.
     # Templates: allowed.
@@ -157,6 +158,7 @@ apkbuilds:
 
     # Directory in which APKBUILD will be created inside the Git repository.
     # This is useful for aports-style repositories containing multiple packages.
+    # Entries that publish to the same repository need different directories.
     #
     # Default: '.'.
     # Templates: allowed.

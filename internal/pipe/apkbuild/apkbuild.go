@@ -150,8 +150,15 @@ func doRun(ctx *context.Context, index int, apk config.APKBuild, cli client.Rele
 	if len(apk.IDs) > 0 {
 		filters = append(filters, artifact.ByIDs(apk.IDs...))
 	}
+	releaseOnly := apk.URLTemplate == "" && len(ctx.Config.Release.IDs) > 0
+	if releaseOnly {
+		filters = append(filters, artifact.ByIDs(ctx.Config.Release.IDs...))
+	}
 
 	archives := ctx.Artifacts.Filter(artifact.And(filters...)).List()
+	if len(archives) == 0 && releaseOnly {
+		return fmt.Errorf("%w in release.ids: set url_template to download from another source", ErrNoArchivesFound)
+	}
 	if len(archives) == 0 {
 		return ErrNoArchivesFound
 	}
@@ -472,9 +479,16 @@ func dataFor(ctx *context.Context, cfg config.APKBuild, cli client.ReleaseURLTem
 
 // Publish commits the generated APKBUILD files to their configured repositories.
 func (Pipe) Publish(ctx *context.Context) error {
+	type destination struct{ repo, path string }
+	type upload struct {
+		file *artifact.Artifact
+		cfg  config.APKBuild
+	}
 	skipped := pipe.SkipMemento{}
+	owners := map[destination]string{}
+	var uploads []upload
 	for _, file := range ctx.Artifacts.Filter(artifact.ByType(artifact.APKBuild)).List() {
-		err := doPublish(ctx, file)
+		cfg, err := publishConfig(ctx, file)
 		if err != nil && pipe.IsSkip(err) {
 			skipped.Remember(err)
 			continue
@@ -482,22 +496,36 @@ func (Pipe) Publish(ctx *context.Context) error {
 		if err != nil {
 			return err
 		}
+		dest := destination{cfg.GitURL, strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
+		if owner, ok := owners[dest]; ok {
+			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, dest.repo)
+		}
+		owners[dest] = file.ID()
+		uploads = append(uploads, upload{file, cfg})
+	}
+	for _, u := range uploads {
+		if err := doPublish(ctx, u.file, u.cfg); err != nil {
+			return err
+		}
 	}
 	return skipped.Evaluate()
 }
 
-func doPublish(ctx *context.Context, file *artifact.Artifact) error {
+func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBuild, error) {
 	cfg := ctx.Config.APKBuilds[artifact.MustExtra[int](*file, apkbuildIndexExtra)]
 	if err := tmpl.New(ctx).ApplyAll(&cfg.Name, &cfg.Directory, &cfg.SkipUpload); err != nil {
-		return err
+		return cfg, err
 	}
 	if strings.TrimSpace(cfg.SkipUpload) == "true" {
-		return pipe.Skip("apkbuild.skip_upload is set")
+		return cfg, pipe.Skip("apkbuild.skip_upload is set")
 	}
 	if strings.TrimSpace(cfg.SkipUpload) == "auto" && ctx.Semver.Prerelease != "" {
-		return pipe.Skip("prerelease detected with 'auto' upload, skipping apkbuild publish")
+		return cfg, pipe.Skip("prerelease detected with 'auto' upload, skipping apkbuild publish")
 	}
+	return cfg, nil
+}
 
+func doPublish(ctx *context.Context, file *artifact.Artifact, cfg config.APKBuild) error {
 	author, err := commitauthor.Get(ctx, cfg.CommitAuthor)
 	if err != nil {
 		return err
