@@ -127,10 +127,10 @@ tasks:
   docs:generate:
     desc: Generate docs
     cmds:
-      - scripts/copy-doc.sh CONTRIBUTING.md www/content/resources/contributing.md
-      - scripts/copy-doc.sh USERS.md www/content/resources/users.md
-      - scripts/copy-doc.sh EULA.md www/content/resources/eula.md
-      - scripts/copy-doc.sh SECURITY.md www/content/resources/security.md
+      - bash scripts/copy-doc.sh CONTRIBUTING.md www/content/resources/contributing.md
+      - bash scripts/copy-doc.sh USERS.md www/content/resources/users.md
+      - bash scripts/copy-doc.sh EULA.md www/content/resources/eula.md
+      - bash scripts/copy-doc.sh SECURITY.md www/content/resources/security.md
     sources:
       - CONTRIBUTING.md
       - USERS.md
