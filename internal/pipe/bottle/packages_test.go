@@ -365,3 +365,26 @@ func TestPushBottlesGivesUp(t *testing.T) {
 	require.ErrorContains(t, err, "DENIED")
 	require.Equal(t, 4, g.puts)
 }
+
+// TestPackagesIgnoresReleaseURL writes a formula for bottles on GitHub
+// Packages whatever URLs the release would give their files: only a formula
+// that pours from the release needs them under one root.
+func TestPackagesIgnoresReleaseURL(t *testing.T) {
+	for name, repo := range map[string]string{"github packages": "blairham/tap", "release": ""} {
+		t.Run(name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Bottles.GitHubPackages = repo
+			cfg.URLTemplate = "https://cdn.example.com/{{ .ArtifactName }}/{{ .ArtifactName }}"
+			ctx := setup(t, cfg, true)
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			if repo == "" {
+				require.ErrorContains(t, err, "bottles resolve to different root URLs")
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, out, `root_url "https://ghcr.io/v2/blairham/tap"`)
+			require.Contains(t, out, `url "https://cdn.example.com/`)
+		})
+	}
+}

@@ -186,19 +186,26 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 	}
 
 	var rootURL string
+	if cfg.Bottles.GitHubPackages != "" {
+		// Homebrew fetches these bottles from GitHub Packages by checksum,
+		// so where the release keeps them does not matter.
+		rootURL = "https://" + packagesRegistry + "/v2/" + cfg.Bottles.GitHubPackages
+	}
 	for _, b := range bottles {
-		u, err := tmpl.New(ctx).WithArtifact(b).Apply(urlTemplate)
-		if err != nil {
-			return data, err
+		if cfg.Bottles.GitHubPackages == "" {
+			u, err := tmpl.New(ctx).WithArtifact(b).Apply(urlTemplate)
+			if err != nil {
+				return data, err
+			}
+			root, ok := strings.CutSuffix(u, "/"+b.Name)
+			if !ok {
+				return data, fmt.Errorf("url_template must end in the artifact name, got %q", u)
+			}
+			if rootURL != "" && root != rootURL {
+				return data, fmt.Errorf("bottles resolve to different root URLs: %q and %q", rootURL, root)
+			}
+			rootURL = root
 		}
-		root, ok := strings.CutSuffix(u, "/"+b.Name)
-		if !ok {
-			return data, fmt.Errorf("url_template must end in the artifact name, got %q", u)
-		}
-		if rootURL != "" && root != rootURL {
-			return data, fmt.Errorf("bottles resolve to different root URLs: %q and %q", rootURL, root)
-		}
-		rootURL = root
 		sum, err := b.Checksum("sha256")
 		if err != nil {
 			return data, err
@@ -207,10 +214,6 @@ func dataFor(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseU
 			Key:    artifact.MustExtra[string](*b, extraTag) + ":",
 			SHA256: sum,
 		})
-	}
-
-	if cfg.Bottles.GitHubPackages != "" {
-		rootURL = "https://" + packagesRegistry + "/v2/" + cfg.Bottles.GitHubPackages
 	}
 
 	width := 0
