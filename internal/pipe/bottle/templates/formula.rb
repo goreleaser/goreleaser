@@ -16,6 +16,9 @@ class {{ .Class }} < Formula
 
   bottle do
     root_url {{ ruby .RootURL }}
+    {{- with .Rebuild }}
+    rebuild {{ . }}
+    {{- end }}
     {{- range .Bottles }}
     sha256 cellar: :any_skip_relocation, {{ .Key }} "{{ .SHA256 }}"
     {{- end }}

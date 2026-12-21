@@ -96,6 +96,7 @@ type templateData struct {
 	SourceURL    string
 	SourceSHA256 string
 	RootURL      string
+	Rebuild      int
 	Bottles      []bottleData
 	Dependencies []config.HomebrewDependency
 	Conflicts    []string
@@ -148,10 +149,16 @@ func doRun(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseURL
 }
 
 func buildFormula(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseURLTemplater) (string, error) {
+	return buildFormulaRebuild(ctx, cfg, cl, 0)
+}
+
+// buildFormulaRebuild renders cfg's formula for the given bottle rebuild.
+func buildFormulaRebuild(ctx *context.Context, cfg config.HomebrewBottle, cl client.ReleaseURLTemplater, rebuild int) (string, error) {
 	data, err := dataFor(ctx, cfg, cl)
 	if err != nil {
 		return "", err
 	}
+	data.Rebuild = rebuild
 	return render(data)
 }
 
@@ -791,8 +798,18 @@ func doPublish(ctx *context.Context, formula *artifact.Artifact, cl client.Clien
 
 	if cfg.Bottles.GitHubPackages != "" {
 		// The formula points at these images, so they go up before it does.
-		if err := pushBottles(ctx, cfg, packagesRegistry); err != nil {
+		rebuild, err := pushBottles(ctx, cfg, pushRegistry)
+		if err != nil {
 			return fmt.Errorf("could not push bottles to GitHub Packages: %w", err)
+		}
+		if rebuild > 0 {
+			content, err := buildFormulaRebuild(ctx, cfg, cl, rebuild)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(formula.Path, []byte(content), 0o644); err != nil { //nolint:gosec
+				return fmt.Errorf("failed to write homebrew formula: %w", err)
+			}
 		}
 	}
 

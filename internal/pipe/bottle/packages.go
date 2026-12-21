@@ -56,6 +56,10 @@ const (
 )
 
 var (
+	// pushRegistry is where bottles are pushed: packagesRegistry, except in
+	// tests.
+	pushRegistry = packagesRegistry
+
 	packagesKeychain = authn.NewMultiKeychain(authn.DefaultKeychain, github.Keychain)
 
 	// The owner and repository Homebrew recognizes in a ghcr.io root_url.
@@ -97,19 +101,119 @@ func packagesImage(formula string) string {
 	return strings.NewReplacer("@", "/", "+", "x").Replace(formula)
 }
 
-// pushBottles pushes cfg's bottles to registry as one image index.
-func pushBottles(ctx *context.Context, cfg config.HomebrewBottle, registry string) error {
-	ref, err := name.NewTag(fmt.Sprintf("%s/%s/%s:%s", registry, cfg.Bottles.GitHubPackages, packagesImage(cfg.Name), ctx.Version))
-	if err != nil {
-		return err
+// versionRebuild is Homebrew's name for a bottle rebuild: the image tag and
+// index ref name "1.2.3" or "1.2.3-1" without a bottle tag, and the ref name
+// "1.2.3.monterey" or "1.2.3.monterey.1" of one bottle with it.
+func versionRebuild(version string, rebuild int, tag string) string {
+	switch {
+	case tag != "" && rebuild > 0:
+		return fmt.Sprintf("%s.%s.%d", version, tag, rebuild)
+	case tag != "":
+		return version + "." + tag
+	case rebuild > 0:
+		return fmt.Sprintf("%s-%d", version, rebuild)
 	}
-	index, err := bottleIndex(ctx, cfg)
+	return version
+}
+
+// maxRebuild bounds the search for a rebuild that does not move a published
+// tag.
+const maxRebuild = 100
+
+// pushBottles pushes cfg's bottles to registry as one image index, and
+// returns the bottle rebuild the formula has to name to find them.
+//
+// A published formula finds its bottle by looking its checksum up in the
+// index its version tag names, so moving that tag to other bottles breaks it,
+// even while the old bottle's blob is still there. So a tag is never moved:
+// bottles that differ from the ones a tag already lists go up as the next
+// rebuild instead, the way Homebrew republishes a bottle, and every formula
+// written before keeps working.
+func pushBottles(ctx *context.Context, cfg config.HomebrewBottle, registry string) (int, error) {
+	repo, err := name.NewRepository(fmt.Sprintf("%s/%s/%s", registry, cfg.Bottles.GitHubPackages, packagesImage(cfg.Name)))
 	if err != nil {
-		return err
+		return 0, err
+	}
+	opts := []remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(packagesKeychain)}
+	rebuild, err := freeRebuild(ctx, cfg, repo, opts)
+	if err != nil {
+		return 0, err
+	}
+	ref := repo.Tag(versionRebuild(ctx.Version, rebuild, ""))
+	index, err := bottleIndex(ctx, cfg, rebuild)
+	if err != nil {
+		return 0, err
 	}
 	log.WithField("image", ref.Name()).Info("pushing bottles")
-	opts := []remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(packagesKeychain)}
+	return rebuild, pushIndex(ctx, ref, index, opts)
+}
 
+// freeRebuild returns the first rebuild whose tag is unused or already lists
+// exactly cfg's bottles. Another tag is taken only when the release replaces
+// its existing artifacts; otherwise changed bottles are an error, as a changed
+// release asset is.
+func freeRebuild(ctx *context.Context, cfg config.HomebrewBottle, repo name.Repository, opts []remote.Option) (int, error) {
+	bottles := bottlesOf(ctx, cfg)
+	if len(bottles) == 0 {
+		return 0, ErrNoBinaries
+	}
+	sums := map[string]string{}
+	for _, b := range bottles {
+		sum, err := b.Checksum("sha256")
+		if err != nil {
+			return 0, err
+		}
+		sums[artifact.MustExtra[string](*b, extraTag)] = sum
+	}
+	for rebuild := 0; rebuild <= maxRebuild; rebuild++ {
+		tag := repo.Tag(versionRebuild(ctx.Version, rebuild, ""))
+		listed, err := listedBottles(tag, opts)
+		if err != nil {
+			return 0, fmt.Errorf("could not read %s: %w", tag.Name(), err)
+		}
+		if listed == nil {
+			return rebuild, nil
+		}
+		same := len(listed) == len(sums)
+		for bottleTag, sum := range sums {
+			same = same && listed[versionRebuild(ctx.Version, rebuild, bottleTag)] == sum
+		}
+		if same {
+			return rebuild, nil
+		}
+		if !ctx.Config.Release.ReplaceExistingArtifacts {
+			return 0, fmt.Errorf("%s already lists other bottles; set release.replace_existing_artifacts to publish these as bottle rebuild %d", tag.Name(), rebuild+1)
+		}
+	}
+	return 0, fmt.Errorf("%s already has %d bottle rebuilds", repo.Tag(ctx.Version).Name(), maxRebuild)
+}
+
+// listedBottles returns the bottle digests the index at tag lists by ref
+// name, or nil when there is no index there. GitHub Packages answers a tag
+// missing from an existing package with 404, and any tag of a package that
+// does not exist yet with 403.
+func listedBottles(tag name.Tag, opts []remote.Option) (map[string]string, error) {
+	index, err := remote.Index(tag, opts...)
+	var terr *transport.Error
+	if errors.As(err, &terr) && slices.Contains([]int{http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden}, terr.StatusCode) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]string{}
+	for _, m := range manifest.Manifests {
+		listed[m.Annotations[annotationRefName]] = m.Annotations["sh.brew.bottle.digest"]
+	}
+	return listed, nil
+}
+
+// pushIndex pushes index to ref.
+func pushIndex(ctx *context.Context, ref name.Tag, index v1.ImageIndex, opts []remote.Option) error {
 	// GitHub Packages creates the package on the first manifest pushed to it
 	// and refuses others pushed while it does, and WriteIndex pushes several
 	// images at once. So one image goes first, alone, and a refusal is
@@ -160,19 +264,20 @@ func retryDenied(ctx stdctx.Context, push func() error) error {
 	}
 }
 
-// bottleIndex returns the image index of every bottle of cfg.
-func bottleIndex(ctx *context.Context, cfg config.HomebrewBottle) (v1.ImageIndex, error) {
+// bottleIndex returns the image index of every bottle of cfg, as the given
+// bottle rebuild.
+func bottleIndex(ctx *context.Context, cfg config.HomebrewBottle, rebuild int) (v1.ImageIndex, error) {
 	bottles := bottlesOf(ctx, cfg)
 	if len(bottles) == 0 {
 		return nil, ErrNoBinaries
 	}
-	common, err := formulaAnnotations(ctx, cfg)
+	common, err := formulaAnnotations(ctx, cfg, rebuild)
 	if err != nil {
 		return nil, err
 	}
 	index := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
 	for _, b := range bottles {
-		add, err := bottleImage(ctx, cfg, b, common)
+		add, err := bottleImage(ctx, cfg, b, rebuild, common)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", b.Name, err)
 		}
@@ -182,7 +287,7 @@ func bottleIndex(ctx *context.Context, cfg config.HomebrewBottle) (v1.ImageIndex
 }
 
 // formulaAnnotations are the annotations shared by the index and its images.
-func formulaAnnotations(ctx *context.Context, cfg config.HomebrewBottle) (map[string]string, error) {
+func formulaAnnotations(ctx *context.Context, cfg config.HomebrewBottle, rebuild int) (map[string]string, error) {
 	desc, homepage := cfg.Description, cfg.Homepage
 	if err := tmpl.New(ctx).ApplyAll(&desc, &homepage); err != nil {
 		return nil, err
@@ -198,7 +303,7 @@ func formulaAnnotations(ctx *context.Context, cfg config.HomebrewBottle) (map[st
 		"org.opencontainers.image.created":     ctx.Git.CommitDate.UTC().Format("2006-01-02T15:04:05Z"),
 		"org.opencontainers.image.description": desc,
 		"org.opencontainers.image.licenses":    cfg.License,
-		annotationRefName:                      ctx.Version,
+		annotationRefName:                      versionRebuild(ctx.Version, rebuild, ""),
 		"org.opencontainers.image.revision":    ctx.Git.FullCommit,
 		"org.opencontainers.image.source":      source,
 		annotationTitle:                        cfg.Bottles.GitHubPackages + "/" + cfg.Name,
@@ -227,11 +332,11 @@ type builtOn struct {
 }
 
 // bottleImage wraps a bottle in an image and describes it for the index.
-func bottleImage(ctx *context.Context, cfg config.HomebrewBottle, b *artifact.Artifact, common map[string]string) (mutate.IndexAddendum, error) {
+func bottleImage(ctx *context.Context, cfg config.HomebrewBottle, b *artifact.Artifact, rebuild int, common map[string]string) (mutate.IndexAddendum, error) {
 	var none mutate.IndexAddendum
 	tag := artifact.MustExtra[string](*b, extraTag)
 	platform := platformOf(tag)
-	ref := ctx.Version + "." + tag
+	ref := versionRebuild(ctx.Version, rebuild, tag)
 
 	info, err := inspectBottle(b.Path, path.Join(cfg.Name, ctx.Version))
 	if err != nil {

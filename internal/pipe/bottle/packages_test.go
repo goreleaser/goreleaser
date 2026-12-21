@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,7 +68,9 @@ func TestPushBottles(t *testing.T) {
 	cfg, formula := runPackages(t, ctx)
 	require.Contains(t, formula, `root_url "https://ghcr.io/v2/blairham/tap"`)
 	require.Contains(t, formula, "/foo-1.2.3.tar.gz", "the source still comes from the release")
-	require.NoError(t, pushBottles(ctx, cfg, host))
+	rebuild, err := pushBottles(ctx, cfg, host)
+	require.NoError(t, err)
+	require.Zero(t, rebuild)
 
 	ref, err := name.ParseReference(host + "/blairham/tap/foo:1.2.3")
 	require.NoError(t, err)
@@ -190,7 +194,7 @@ func TestBottleTabRuntimeDependencies(t *testing.T) {
 			cfg.Dependencies = []config.HomebrewDependency{tt.dep}
 			ctx := setup(t, cfg, true)
 			cfg, _ = runPackages(t, ctx)
-			index, err := bottleIndex(ctx, cfg)
+			index, err := bottleIndex(ctx, cfg, 0)
 			require.NoError(t, err)
 			manifest, err := index.IndexManifest()
 			require.NoError(t, err)
@@ -330,7 +334,8 @@ func pushToGHCRLike(t *testing.T, g *ghcrLike) (string, *context.Context, error)
 	host := strings.TrimPrefix(srv.URL, "http://")
 	ctx := setup(t, packagesConfig("blairham/tap"), true)
 	cfg, _ := runPackages(t, ctx)
-	return host, ctx, pushBottles(ctx, cfg, host)
+	_, err := pushBottles(ctx, cfg, host)
+	return host, ctx, err
 }
 
 // TestPushBottlesNewPackage pushes to a repository that does not exist yet,
@@ -387,4 +392,96 @@ func TestPackagesIgnoresReleaseURL(t *testing.T) {
 			require.Contains(t, out, `url "https://cdn.example.com/`)
 		})
 	}
+}
+
+var (
+	formulaBottleRe  = regexp.MustCompile(`(\w+): +"([0-9a-f]{64})"`)
+	formulaRebuildRe = regexp.MustCompile(`\n    rebuild (\d+)\n`)
+)
+
+// pourable checks that every bottle formula names can be fetched from host
+// the way Homebrew fetches it: the index at the version and rebuild tag, the
+// entry with the bottle's ref name and checksum, then the blob by checksum.
+func pourable(t *testing.T, host, formula string) {
+	t.Helper()
+	rebuild := 0
+	if m := formulaRebuildRe.FindStringSubmatch(formula); m != nil {
+		rebuild, _ = strconv.Atoi(m[1])
+	}
+	ref, err := name.ParseReference(host + "/blairham/tap/foo:" + versionRebuild("1.2.3", rebuild, ""))
+	require.NoError(t, err)
+	index, err := remote.Index(ref)
+	require.NoError(t, err)
+	manifest, err := index.IndexManifest()
+	require.NoError(t, err)
+	bottles := formulaBottleRe.FindAllStringSubmatch(formula, -1)
+	require.Len(t, bottles, 4)
+	for _, b := range bottles {
+		tag, sum := b[1], b[2]
+		require.True(t, slices.ContainsFunc(manifest.Manifests, func(d v1.Descriptor) bool {
+			return d.Annotations["org.opencontainers.image.ref.name"] == versionRebuild("1.2.3", rebuild, tag) &&
+				d.Annotations["sh.brew.bottle.digest"] == sum
+		}), "no %s bottle %s in the index", tag, sum)
+		blob, err := name.NewDigest(host + "/blairham/tap/foo@sha256:" + sum)
+		require.NoError(t, err)
+		layer, err := remote.Layer(blob)
+		require.NoError(t, err)
+		rc, err := layer.Compressed()
+		require.NoError(t, err)
+		content, err := io.ReadAll(rc)
+		require.NoError(t, rc.Close())
+		require.NoError(t, err)
+		require.NotEmpty(t, content)
+	}
+}
+
+// TestPublishChangedBottles republishes a version with changed bottles. The
+// version tag a published formula reads is never moved, so that formula still
+// pours if the tap is never updated, as when the tap write fails.
+func TestPublishChangedBottles(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	srv := httptest.NewServer(registry.New())
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	pushRegistry = host
+	t.Cleanup(func() { pushRegistry = packagesRegistry })
+
+	// publish releases bottles built at date, and returns the formula the
+	// tap got.
+	publish := func(date time.Time, replace bool) (string, error) {
+		ctx := setup(t, packagesConfig("blairham/tap"), true)
+		ctx.Git.CommitDate = date
+		ctx.Config.Release.ReplaceExistingArtifacts = replace
+		runPackages(t, ctx)
+		cli := client.NewMock()
+		formula := ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottleFormula)).List()[0]
+		err := doPublish(ctx, formula, cli)
+		return cli.Content, err
+	}
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	second := first.Add(time.Hour)
+
+	published, err := publish(first, false)
+	require.NoError(t, err)
+	require.NotContains(t, published, "rebuild")
+	pourable(t, host, published)
+
+	again, err := publish(first, false)
+	require.NoError(t, err)
+	require.Equal(t, published, again, "the same bottles keep their tag")
+
+	_, err = publish(second, false)
+	require.ErrorContains(t, err, "1.2.3 already lists other bottles; set release.replace_existing_artifacts to publish these as bottle rebuild 1")
+	pourable(t, host, published)
+
+	changed, err := publish(second, true)
+	require.NoError(t, err)
+	pourable(t, host, published)
+	pourable(t, host, changed)
+	require.Contains(t, changed, "root_url \"https://ghcr.io/v2/blairham/tap\"\n    rebuild 1\n    sha256 cellar:")
+	require.NotEqual(t, formulaBottleRe.FindAllString(published, -1), formulaBottleRe.FindAllString(changed, -1))
+
+	again, err = publish(second, true)
+	require.NoError(t, err)
+	require.Equal(t, changed, again, "the same bottles keep their rebuild")
 }
