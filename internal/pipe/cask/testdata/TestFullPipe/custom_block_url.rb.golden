@@ -97,7 +97,7 @@ cask "custom_block_url" do
 
   zap :not_required
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     don't do this custom_block_url
   EOS
 end

@@ -50,7 +50,7 @@
   {{- if $.HasOnlyAmd64MacOsPkg }}
   on_arm do
     def caveats
-      <<~EOS
+      <<~'EOS'
         The darwin_arm64 architecture is not supported for the {{ $.Name }}
         formula at this time. The darwin_amd64 binary may work in compatibility
         mode, but it might not be fully supported.

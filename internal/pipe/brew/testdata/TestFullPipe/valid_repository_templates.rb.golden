@@ -51,7 +51,7 @@ class ValidRepositoryTemplates < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this valid_repository_templates
     EOS
   end

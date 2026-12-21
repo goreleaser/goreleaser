@@ -49,7 +49,7 @@ cask "hooks_steps_win_over_deprecated" do
 
   zap :not_required
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     don't do this hooks_steps_win_over_deprecated
   EOS
 end

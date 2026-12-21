@@ -51,7 +51,7 @@ class OpenPr < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this open_pr
     EOS
   end

@@ -51,7 +51,7 @@ class DefaultGitlab < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this default_gitlab
     EOS
   end

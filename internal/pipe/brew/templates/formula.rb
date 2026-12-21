@@ -71,7 +71,7 @@ class {{ .Name }} < Formula
   {{- with .Caveats }}
 
   def caveats
-    <<~EOS
+    <<~'EOS'
     {{- range $index, $element := . }}
       {{ . -}}
     {{- end }}

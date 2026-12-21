@@ -53,7 +53,7 @@ class CustomBlock < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this custom_block
     EOS
   end

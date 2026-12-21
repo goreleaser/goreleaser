@@ -423,10 +423,22 @@ func TestCaskCaveatsWithShellMetacharacters(t *testing.T) {
 	data.Caveats = "To enable shell integration, add to your shell rc file:\n\n  eval \"$(mytool init zsh)\"   # for zsh\n  eval \"$(mytool init bash)\"  # for bash\n\nRun 'mytool tutorial' to get started!"
 	cask, err := doBuildCask(testctx.WrapWithCfg(t.Context(), config.Project{}), data)
 	require.NoError(t, err)
-	require.Contains(t, cask, "caveats <<~EOS")
+	require.Contains(t, cask, "caveats <<~'EOS'")
 	require.Contains(t, cask, `eval "$(mytool init zsh)"`)
 	require.Contains(t, cask, `eval "$(mytool init bash)"`)
 	require.Contains(t, cask, "EOS")
+}
+
+// TestCaskCaveatsAreLiteral keeps a caveat that looks like Ruby interpolation
+// from being evaluated when Homebrew loads the cask: a single-quoted heredoc
+// is not interpolated.
+func TestCaskCaveatsAreLiteral(t *testing.T) {
+	data := defaultTemplateData
+	data.Caveats = "Run #$HOME, #{hello} and #@ivar"
+	cask, err := doBuildCask(testctx.WrapWithCfg(t.Context(), config.Project{}), data)
+	require.NoError(t, err)
+	require.Contains(t, cask, "caveats <<~'EOS'")
+	require.Contains(t, cask, "Run #$HOME, #{hello} and #@ivar")
 }
 
 func TestSplit(t *testing.T) {
