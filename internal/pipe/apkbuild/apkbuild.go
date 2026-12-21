@@ -546,10 +546,13 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	return cfg, nil
 }
 
-// localRepoPath makes a local path and its file:// form compare equal.
+// localRepoPath makes a local path and its file:// forms compare equal.
 func localRepoPath(raw string) string {
 	p := raw
 	if rest, ok := strings.CutPrefix(raw, "file://"); ok {
+		if after, ok := strings.CutPrefix(rest, "localhost/"); ok {
+			rest = "/" + after
+		}
 		unescaped, err := url.PathUnescape(rest)
 		if err != nil {
 			return raw
