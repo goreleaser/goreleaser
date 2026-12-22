@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -550,14 +551,15 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 func localRepoPath(raw string) string {
 	p := raw
 	if rest, ok := strings.CutPrefix(raw, "file://"); ok {
-		if after, ok := strings.CutPrefix(rest, "localhost/"); ok {
-			rest = "/" + after
-		}
 		unescaped, err := url.PathUnescape(rest)
 		if err != nil {
 			return raw
 		}
 		p = unescaped
+		// Git ignores the host on POSIX, but on Windows it can be a drive or UNC server.
+		if i := strings.IndexByte(p, '/'); i > 0 && runtime.GOOS != "windows" {
+			p = p[i:]
+		}
 	}
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)

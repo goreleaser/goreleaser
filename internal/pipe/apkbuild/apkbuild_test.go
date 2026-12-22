@@ -574,6 +574,7 @@ func TestPublishSharedRepository(t *testing.T) {
 	for name, tc := range map[string]struct {
 		urls, dirs [2]string
 		space      bool
+		posix      bool
 	}{
 		"same path":                  {urls: [2]string{"", ""}},
 		"same path templated":        {urls: [2]string{"", tmplURL}},
@@ -584,9 +585,14 @@ func TestPublishSharedRepository(t *testing.T) {
 		"same path file url":         {urls: [2]string{"", "file"}},
 		"first without key":          {urls: [2]string{"nokey", ""}},
 		"same path escaped file url": {urls: [2]string{"", "escaped"}, space: true},
-		"same path localhost url":    {urls: [2]string{"", "localhost"}, space: true},
+		"same path localhost url":    {urls: [2]string{"", "localhost"}, space: true, posix: true},
+		"same path uppercase host":   {urls: [2]string{"", "LOCALHOST"}, space: true, posix: true},
+		"same path other host":       {urls: [2]string{"", "example.invalid"}, space: true, posix: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.posix {
+				testlib.SkipIfWindows(t, "git only ignores the file url host on posix")
+			}
 			repo := testlib.GitMakeBareRepository(t)
 			if tc.space {
 				repo = filepath.ToSlash(filepath.Join(t.TempDir(), "pkg dir.git"))
@@ -604,8 +610,8 @@ func TestPublishSharedRepository(t *testing.T) {
 					url = "file://" + repo
 				case "escaped":
 					url = "file://" + strings.ReplaceAll(repo, " ", "%20")
-				case "localhost":
-					url = "file://localhost/" + strings.TrimPrefix(strings.ReplaceAll(repo, " ", "%20"), "/")
+				case "localhost", "LOCALHOST", "example.invalid":
+					url = "file://" + url + strings.ReplaceAll(repo, " ", "%20")
 				case "nokey":
 					url = repo
 					pkey = ""
@@ -658,7 +664,8 @@ func TestPublishSharedRepository(t *testing.T) {
 
 			err := Pipe{}.Publish(ctx)
 			switch name {
-			case "same path", "same path templated", "same path file url", "same path escaped file url", "same path localhost url":
+			case "same path", "same path templated", "same path file url", "same path escaped file url",
+				"same path localhost url", "same path uppercase host", "same path other host":
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `)
 				require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
