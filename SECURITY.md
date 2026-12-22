@@ -1,5 +1,18 @@
 # Security Policy
 
+## Security expectations
+
+You can verify GoReleaser release artifacts against
+[signed checksums](https://goreleaser.com/getting-started/install/oss/#verifying-the-artifacts).
+
+GoReleaser runs with your permissions and does not isolate build hooks or
+scripts. Use trusted configuration only, and give release credentials only the
+permissions they need.
+
+See the
+[assurance case](https://github.com/goreleaser/goreleaser/blob/main/THREAT_MODEL.md#assurance-case)
+for the threats and mitigations behind these expectations.
+
 ## Supported Versions
 
 Only the last stable version at any given point.

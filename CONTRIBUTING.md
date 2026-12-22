@@ -44,6 +44,13 @@ go build -o goreleaser .
 ./goreleaser --version
 ```
 
+## Coding standards
+
+Go contributions must follow [Effective Go](https://go.dev/doc/effective_go)
+and the formatting and lint rules in
+[`.golangci.yaml`](https://github.com/goreleaser/goreleaser/blob/main/.golangci.yaml).
+Changes that add major functionality must add automated tests to the test suite.
+
 ## Testing your changes
 
 You can create a branch for your changes and try to build from the source as you go:

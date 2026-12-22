@@ -124,6 +124,25 @@ This document identifies security threats, assets, and mitigations.
 - Implement rate limiting and resource quotas on CI/CD jobs
 - Monitor for abnormal activity and automate alerts
 
+## Assurance Case
+
+The threats above include tampering with artifacts between GitHub Releases and
+users, and untrusted code that runs on a runner with release credentials.
+
+- **Artifact tampering:** the
+  [release workflow](https://github.com/goreleaser/goreleaser/blob/main/.github/workflows/release.yml)
+  signs the checksum file with Sigstore, then verifies the signer identity, the
+  checksums and the attestations of a published archive. Users can
+  [repeat these checks](https://goreleaser.com/getting-started/install/oss/#verifying-the-artifacts).
+  This does not protect against a compromised build runner.
+- **Credential exposure and code execution:** hooks and build scripts run with
+  the permissions of the caller. Keep credentials out of configuration files,
+  limit token scopes, and run only trusted hooks.
+- **Vulnerable dependencies:**
+  [govulncheck](https://github.com/goreleaser/goreleaser/blob/main/.github/workflows/govulncheck.yml)
+  checks Go dependencies for known vulnerabilities on every pull request, every
+  push to `main` and every day.
+
 ## Residual Risks
 
 - Zero-day vulnerabilities in dependencies, CI/CD systems, or GoReleaser itself
