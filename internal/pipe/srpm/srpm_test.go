@@ -203,6 +203,7 @@ func TestRunPipeContentsTemplates(t *testing.T) {
 	ctx.Version = "1.0.0"
 	ctx.Git = context.GitInfo{FullCommit: "abc123"}
 	ctx.Env["PATCH_FILE"] = extraPatch
+	ctx.Env["PATCH_NAME"] = "fix-build"
 	ctx.Env["PATCH_OWNER"] = "mockbuild"
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Name: "example-1.0.0.tar.gz",
@@ -258,4 +259,83 @@ func TestRunPipeContentsInvalidMTime(t *testing.T) {
 	var pipe Pipe
 	require.NoError(t, pipe.Default(ctx))
 	require.ErrorContains(t, pipe.Run(ctx), "failed to parse not-a-valid-time")
+}
+
+func TestRunPipeContentsExpand(t *testing.T) {
+	folder := t.TempDir()
+	dist := filepath.Join(folder, "dist")
+	require.NoError(t, os.Mkdir(dist, 0o755))
+	sourceArchivePath := filepath.Join(dist, "example-1.0.0.tar.gz")
+	f, err := os.Create(sourceArchivePath)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	// Create an extra file to include via contents.
+	extraPatch := filepath.Join(folder, "fix-build.patch")
+	require.NoError(t, os.WriteFile(extraPatch, []byte("--- a\n+++ b\n"), 0o644))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "example",
+		Dist:        dist,
+		SRPM: config.SRPM{
+			Summary:    "Example summary",
+			Enabled:    true,
+			ImportPath: "github.com/example/example",
+			License:    "MIT",
+			SpecFile:   "testdata/example.spec.tmpl",
+			Contents: []config.NFPMContent{
+				{
+					Source:      "$PATCH_FILE",
+					Destination: "${PATCH_NAME}.patch",
+					Expand:      true,
+				},
+			},
+		},
+	})
+	ctx.Version = "1.0.0"
+	ctx.Git = context.GitInfo{FullCommit: "abc123"}
+	ctx.Env["PATCH_FILE"] = extraPatch
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "example-1.0.0.tar.gz",
+		Path: sourceArchivePath,
+		Type: artifact.UploadableSourceArchive,
+	})
+
+	var pipe Pipe
+	require.NoError(t, pipe.Default(ctx))
+	require.NoError(t, pipe.Run(ctx))
+
+	sourceRPMs := ctx.Artifacts.Filter(artifact.ByType(artifact.SourceRPM)).List()
+	require.Len(t, sourceRPMs, 1)
+}
+
+func TestExpandContentEnv(t *testing.T) {
+	env := map[string]string{"PATCH_FILE": "/tmp/fix.patch", "PATCH_NAME": "fix-build"}
+
+	t.Run("expand", func(t *testing.T) {
+		content := config.NFPMContent{
+			Source:      "$PATCH_FILE",
+			Destination: "${PATCH_NAME}.patch",
+			Expand:      true,
+		}
+		expandContentEnv(&content, env)
+		require.Equal(t, "/tmp/fix.patch", content.Source)
+		require.Equal(t, "fix-build.patch", content.Destination)
+	})
+
+	t.Run("no expand", func(t *testing.T) {
+		content := config.NFPMContent{
+			Source:      "$PATCH_FILE",
+			Destination: "${PATCH_NAME}.patch",
+		}
+		expandContentEnv(&content, env)
+		require.Equal(t, "$PATCH_FILE", content.Source)
+		require.Equal(t, "${PATCH_NAME}.patch", content.Destination)
+	})
+
+	t.Run("unset variable", func(t *testing.T) {
+		content := config.NFPMContent{Source: "$UNSET", Expand: true}
+		expandContentEnv(&content, env)
+		require.Empty(t, content.Source)
+	})
 }

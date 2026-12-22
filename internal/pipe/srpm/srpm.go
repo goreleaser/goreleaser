@@ -13,6 +13,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
+	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
 	"github.com/goreleaser/nfpm/v2"
 	"github.com/goreleaser/nfpm/v2/files"
@@ -134,6 +135,7 @@ func (Pipe) Run(ctx *context.Context) error {
 		); err != nil {
 			return err
 		}
+		expandContentEnv(&content, ctx.Env)
 		if content.FileInfo.MTime != "" {
 			var err error
 			content.FileInfo.ParsedMTime, err = time.Parse(time.RFC3339Nano, content.FileInfo.MTime)
@@ -246,4 +248,20 @@ func (Pipe) Run(ctx *context.Context) error {
 		},
 	})
 	return nil
+}
+
+// expandContentEnv expands $VAR and ${VAR} in the paths of a content entry that
+// sets `expand: true`, as the nfpm pipe does, and leaves every other entry as
+// it is.
+func expandContentEnv(content *config.NFPMContent, env map[string]string) {
+	if !content.Expand {
+		return
+	}
+
+	expand := func(s string) string {
+		return os.Expand(s, func(key string) string { return env[key] })
+	}
+
+	content.Source = expand(content.Source)
+	content.Destination = expand(content.Destination)
 }
