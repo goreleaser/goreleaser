@@ -920,6 +920,58 @@ func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
   '';`)
 }
 
+func TestPreparePkgBinaryInSubdirectory(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	archiveName := "foo_linux_amd64v1.tar.gz"
+	archivePath := filepath.Join(folder, "dist", archiveName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+	require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+	art := &artifact.Artifact{
+		Name:    archiveName,
+		Path:    archivePath,
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:       "foo",
+			artifact.ExtraFormat:   "tar.gz",
+			artifact.ExtraBinaries: []string{"bin/foo"},
+		},
+	}
+	ctx.Artifacts.Add(art)
+
+	cfg := config.Nix{
+		Name:         "foo",
+		IDs:          []string{"foo"},
+		Goamd64:      "v1",
+		Dependencies: []config.NixDependency{{Name: "fish"}},
+	}
+	content, err := preparePkg(ctx, cfg, client.NewMock(), fakeHasher{archiveName: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, `
+    mkdir -p $out/bin
+    cp -vr ./bin/foo $out/bin/foo
+    wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ fish ])}
+`)
+
+	t.Run("same name", func(t *testing.T) {
+		art.Extra[artifact.ExtraBinaries] = []string{"bin/foo", "libexec/foo"}
+		_, err := preparePkg(ctx, cfg, client.NewMock(), fakeHasher{archiveName: "sha"})
+		require.ErrorContains(t, err, `binaries "bin/foo" and "libexec/foo" would both be installed as $out/bin/foo`)
+	})
+}
+
 func TestPreparePkgArmWithoutGoarm(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(

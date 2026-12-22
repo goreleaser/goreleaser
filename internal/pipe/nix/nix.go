@@ -567,9 +567,16 @@ func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]s
 
 	result := []string{"mkdir -p $out/bin"}
 	binInstallFormat := binInstallFormats(nix)
+	sources := map[string]string{}
 	for _, bin := range artifact.MustExtra[[]string](*art, artifact.ExtraBinaries) {
+		// the binary might be inside a folder in the archive, e.g. `bin/foo`.
+		name := path.Base(filepath.ToSlash(bin))
+		if other, ok := sources[name]; ok {
+			return nil, fmt.Errorf("%s: binaries %q and %q would both be installed as $out/bin/%s, set install to install them", art.Name, other, bin, name)
+		}
+		sources[name] = bin
 		for _, format := range binInstallFormat {
-			result = append(result, fmt.Sprintf(format, bin))
+			result = append(result, fmt.Sprintf(format, bin, name))
 		}
 	}
 
@@ -580,7 +587,7 @@ func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]s
 }
 
 func binInstallFormats(nix config.Nix) []string {
-	formats := []string{"cp -vr ./%[1]s $out/bin/%[1]s"}
+	formats := []string{"cp -vr ./%[1]s $out/bin/%[2]s"}
 	if len(nix.Dependencies) == 0 {
 		return formats
 	}
@@ -612,7 +619,7 @@ func binInstallFormats(nix config.Nix) []string {
 	depString := strings.Join(depStrings, " ++ ")
 	return append(
 		formats,
-		"wrapProgram $out/bin/%[1]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
+		"wrapProgram $out/bin/%[2]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
 	)
 }
 
