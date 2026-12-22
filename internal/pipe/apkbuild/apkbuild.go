@@ -481,15 +481,14 @@ func dataFor(ctx *context.Context, cfg config.APKBuild, cli client.ReleaseURLTem
 	return result, nil
 }
 
+type upload struct {
+	file *artifact.Artifact
+	cfg  config.APKBuild
+}
+
 // Publish commits the generated APKBUILD files to their configured repositories.
 func (Pipe) Publish(ctx *context.Context) error {
-	type destination struct{ repo, path string }
-	type upload struct {
-		file *artifact.Artifact
-		cfg  config.APKBuild
-	}
 	skipped := pipe.SkipMemento{}
-	owners := map[destination]string{}
 	var uploads []upload
 	for _, file := range ctx.Artifacts.Filter(artifact.ByType(artifact.APKBuild)).List() {
 		cfg, err := publishConfig(ctx, file)
@@ -500,12 +499,10 @@ func (Pipe) Publish(ctx *context.Context) error {
 		if err != nil {
 			return err
 		}
-		dest := destination{localRepoPath(ctx, cfg.GitURL), repoFilePath(cfg.Directory, file.Name)}
-		if owner, ok := owners[dest]; ok {
-			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, safeURL(ctx, cfg.GitURL))
-		}
-		owners[dest] = file.ID()
 		uploads = append(uploads, upload{file, cfg})
+	}
+	if err := checkSharedPaths(ctx, uploads); err != nil {
+		return err
 	}
 	for _, u := range uploads {
 		err := doPublish(ctx, u.file, u.cfg)
@@ -547,6 +544,74 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	return cfg, nil
 }
 
+// checkSharedPaths fails if two uploads write the same file of a repository.
+// It creates the files next to the checkouts, so the filesystem decides which
+// names are equal: it can ignore the case or the Unicode form.
+func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
+	if len(uploads) < 2 {
+		return nil
+	}
+	parent := filepath.Join(ctx.Config.Dist, "git")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	root, err := os.MkdirTemp(parent, "paths-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(root)) }()
+
+	type repository struct {
+		path string
+		info os.FileInfo
+	}
+	var repos []repository
+	for _, u := range uploads {
+		repo := repository{path: localRepoPath(ctx, u.cfg.GitURL)}
+		if filepath.IsAbs(repo.path) {
+			repo.info, _ = os.Stat(repo.path) // the clone reports a missing repository
+		}
+		idx := slices.IndexFunc(repos, func(r repository) bool {
+			return r.path == repo.path || os.SameFile(r.info, repo.info)
+		})
+		if idx < 0 {
+			idx = len(repos)
+			repos = append(repos, repo)
+		}
+
+		file := repoFilePath(u.cfg.Directory, u.file.Name)
+		owner, err := claimFile(filepath.Join(root, strconv.Itoa(idx), file), u.file.ID())
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, u.file.ID(), file, safeURL(ctx, u.cfg.GitURL))
+		}
+		if err != nil {
+			return fmt.Errorf("apkbuild %q cannot publish %s to %s: %w", u.file.ID(), file, safeURL(ctx, u.cfg.GitURL), err)
+		}
+	}
+	return nil
+}
+
+// claimFile creates a file that contains its owner. If the file exists, it
+// returns the current owner and os.ErrExist.
+func claimFile(name, owner string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		current, readErr := os.ReadFile(name)
+		if readErr != nil {
+			return "", readErr
+		}
+		return string(current), err
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(owner)
+	return owner, errors.Join(err, f.Close())
+}
+
 // repoFilePath joins the path as doPublish and the git client do, so it uses the native separators.
 func repoFilePath(dir, name string) string {
 	return strings.TrimPrefix(filepath.ToSlash(filepath.Join("/", path.Join(dir, name))), "/")
@@ -574,11 +639,7 @@ func localRepoPath(ctx *context.Context, raw string) string {
 	// Git tries these suffixes, in this order, to find a local repository.
 	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
 		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
-			dir = strings.TrimSuffix(dir, "\n")
-			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-				return resolved
-			}
-			return filepath.Clean(dir)
+			return strings.TrimSuffix(dir, "\n")
 		}
 	}
 	return filepath.Clean(p)

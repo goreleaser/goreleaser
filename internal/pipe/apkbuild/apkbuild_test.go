@@ -593,6 +593,7 @@ func TestPublishSharedRepository(t *testing.T) {
 		"same path without .git":     {urls: [2]string{"nosuffix", "escaped"}, space: true},
 		"same path symlink":          {urls: [2]string{"symlink", ""}},
 		"same path symlink parent":   {urls: [2]string{"symlink parent", ""}, posix: true},
+		"dir is a file":              {dirs: [2]string{"testing", "testing/APKBUILD"}},
 		"same path backslash dir":    {dirs: [2]string{"testing/foo", `testing\foo`}, windows: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -689,6 +690,10 @@ func TestPublishSharedRepository(t *testing.T) {
 				require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
+			case "dir is a file":
+				require.ErrorContains(t, err, `apkbuild "bar" cannot publish testing/APKBUILD/APKBUILD to `+repo)
+				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
+				require.Error(t, err, "nothing should be pushed")
 			case "same path with credentials":
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to https://example.com/repo.git`)
 				require.NotContains(t, err.Error(), "dummy-secret")
@@ -699,6 +704,73 @@ func TestPublishSharedRepository(t *testing.T) {
 				require.NoError(t, err)
 				require.Contains(t, catBareFile(t, repo, "master", "testing/foo/APKBUILD"), `pkgdesc='foo package'`)
 				require.Contains(t, catBareFile(t, repo, "master", "testing/bar/APKBUILD"), `pkgdesc='bar package'`)
+			}
+		})
+	}
+}
+
+func TestPublishPathAliases(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dirs, repos [2]string
+	}{
+		"directory case":    {dirs: [2]string{"Testing", "testing"}, repos: [2]string{"pkg.git", "pkg.git"}},
+		"directory unicode": {dirs: [2]string{"caf\u00e9", "cafe\u0301"}, repos: [2]string{"pkg.git", "pkg.git"}},
+		"repository case":   {dirs: [2]string{"testing", "testing"}, repos: [2]string{"pkg.git", "PKG.git"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.ToSlash(t.TempDir())
+			// The filesystem decides whether both entries name the same file.
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "probe", tc.repos[0], tc.dirs[0]), 0o755))
+			_, err := os.Stat(filepath.Join(root, "probe", tc.repos[1], tc.dirs[1]))
+			aliased := err == nil
+
+			key := testlib.MakeNewSSHKey(t, "")
+			var apks []config.APKBuild
+			for i, repo := range tc.repos {
+				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", root+"/"+repo)
+				require.NoError(t, err)
+				apks = append(apks, config.APKBuild{
+					Name:        fmt.Sprintf("foo%d", i),
+					Description: fmt.Sprintf("Package %d", i),
+					Homepage:    "https://example.com",
+					License:     "MIT",
+					URLTemplate: "https://example.com/{{ .ArtifactName }}",
+					GitURL:      root + "/" + repo,
+					PrivateKey:  key,
+					Directory:   tc.dirs[i],
+				})
+			}
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{Dist: t.TempDir(), ProjectName: "foo", APKBuilds: apks},
+				testctx.WithCurrentTag("v1.0.0"),
+				testctx.WithVersion("1.0.0"),
+			)
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			err = Pipe{}.Publish(ctx)
+			if aliased {
+				require.ErrorContains(t, err, `apkbuilds "foo0" and "foo1" both publish `)
+				_, err = git.Run(t.Context(), "--git-dir", root+"/"+tc.repos[0], "rev-parse", "--verify", "master")
+				require.Error(t, err, "nothing should be pushed")
+				return
+			}
+			require.NoError(t, err)
+			for i, repo := range tc.repos {
+				require.Contains(t, catBareFile(t, root+"/"+repo, "master", tc.dirs[i]+"/APKBUILD"), fmt.Sprintf("pkgdesc='Package %d'", i))
 			}
 		})
 	}
