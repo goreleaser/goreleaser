@@ -500,7 +500,7 @@ func (Pipe) Publish(ctx *context.Context) error {
 		if err != nil {
 			return err
 		}
-		dest := destination{localRepoPath(ctx, cfg.GitURL), strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
+		dest := destination{localRepoPath(ctx, cfg.GitURL), repoFilePath(cfg.Directory, file.Name)}
 		if owner, ok := owners[dest]; ok {
 			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, safeURL(ctx, cfg.GitURL))
 		}
@@ -547,6 +547,11 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	return cfg, nil
 }
 
+// repoFilePath joins the path as doPublish and the git client do, so it uses the native separators.
+func repoFilePath(dir, name string) string {
+	return strings.TrimPrefix(filepath.ToSlash(filepath.Join("/", path.Join(dir, name))), "/")
+}
+
 // localRepoPath makes the local paths and file:// URLs of a repository compare equal.
 func localRepoPath(ctx *context.Context, raw string) string {
 	p := raw
@@ -564,14 +569,19 @@ func localRepoPath(ctx *context.Context, raw string) string {
 	if !filepath.IsAbs(p) {
 		return raw
 	}
-	p = filepath.Clean(p)
+	// Do not clean the path: it would drop a ".." that follows a symlink.
+	p = strings.TrimRight(filepath.ToSlash(p), "/")
 	// Git tries these suffixes, in this order, to find a local repository.
 	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
 		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
-			return filepath.Clean(strings.TrimSuffix(dir, "\n"))
+			dir = strings.TrimSuffix(dir, "\n")
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				return resolved
+			}
+			return filepath.Clean(dir)
 		}
 	}
-	return p
+	return filepath.Clean(p)
 }
 
 func safeURL(ctx *context.Context, url string) string {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -575,6 +576,7 @@ func TestPublishSharedRepository(t *testing.T) {
 		urls, dirs [2]string
 		space      bool
 		posix      bool
+		windows    bool
 	}{
 		"same path":                  {urls: [2]string{"", ""}},
 		"same path templated":        {urls: [2]string{"", tmplURL}},
@@ -589,10 +591,16 @@ func TestPublishSharedRepository(t *testing.T) {
 		"same path uppercase host":   {urls: [2]string{"", "LOCALHOST"}, space: true, posix: true},
 		"same path other host":       {urls: [2]string{"", "example.invalid"}, space: true, posix: true},
 		"same path without .git":     {urls: [2]string{"nosuffix", "escaped"}, space: true},
+		"same path symlink":          {urls: [2]string{"symlink", ""}},
+		"same path symlink parent":   {urls: [2]string{"symlink parent", ""}, posix: true},
+		"same path backslash dir":    {dirs: [2]string{"testing/foo", `testing\foo`}, windows: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.posix {
-				testlib.SkipIfWindows(t, "git only ignores the file url host on posix")
+				testlib.SkipIfWindows(t, "windows resolves file url hosts and .. differently")
+			}
+			if tc.windows && !testlib.IsWindows() {
+				t.Skip("backslash is only a separator on windows")
 			}
 			repo := testlib.GitMakeBareRepository(t)
 			if tc.space {
@@ -615,6 +623,13 @@ func TestPublishSharedRepository(t *testing.T) {
 					url = "file://" + url + strings.ReplaceAll(repo, " ", "%20")
 				case "nosuffix":
 					url = strings.TrimSuffix(repo, ".git")
+				case "symlink":
+					url = filepath.ToSlash(filepath.Join(t.TempDir(), "link.git"))
+					require.NoError(t, os.Symlink(repo, url))
+				case "symlink parent":
+					link := filepath.Join(t.TempDir(), "link")
+					require.NoError(t, os.Symlink(repo, link))
+					url = link + "/../" + filepath.Base(repo)
 				case "nokey":
 					url = repo
 					pkey = ""
@@ -668,8 +683,9 @@ func TestPublishSharedRepository(t *testing.T) {
 			err := Pipe{}.Publish(ctx)
 			switch name {
 			case "same path", "same path templated", "same path file url", "same path escaped file url",
-				"same path localhost url", "same path uppercase host", "same path other host", "same path without .git":
-				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `)
+				"same path localhost url", "same path uppercase host", "same path other host", "same path without .git",
+				"same path symlink", "same path symlink parent", "same path backslash dir":
+				require.ErrorContains(t, err, fmt.Sprintf(`apkbuilds "foo" and "bar" both publish %s to `, path.Join(tc.dirs[0], "APKBUILD")))
 				require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
