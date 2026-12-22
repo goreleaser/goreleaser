@@ -568,13 +568,21 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(root)) }()
 
+	if _, err := git.RunWithEnv(ctx, gitClientEnv, "init", root); err != nil {
+		return fmt.Errorf("could not create a repository to resolve git urls: %w", err)
+	}
+
 	type repository struct {
 		path string
 		info os.FileInfo
 	}
 	var repos []repository
-	for _, u := range uploads {
-		repo := repository{path: localRepoPath(ctx, parent, u.cfg.GitURL)}
+	for i, u := range uploads {
+		target, err := pushURL(ctx, root, strconv.Itoa(i), u.cfg.GitURL)
+		if err != nil {
+			return fmt.Errorf("could not resolve git url %s: %w", safeURL(ctx, u.cfg.GitURL), err)
+		}
+		repo := repository{path: localRepoPath(ctx, parent, target)}
 		if filepath.IsAbs(repo.path) {
 			repo.info, _ = os.Stat(repo.path) // the clone reports a missing repository
 		}
@@ -596,6 +604,20 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 		}
 	}
 	return nil
+}
+
+// gitClientEnv makes git read the same config as the git client, which sets
+// GIT_SSH_COMMAND and drops the rest of the environment, HOME included.
+var gitClientEnv = []string{"GIT_SSH_COMMAND=ssh"}
+
+// pushURL returns the URL that git pushes to after it applies the insteadOf
+// and pushInsteadOf rewrites. It adds a remote to dir and does not contact it.
+func pushURL(ctx *context.Context, dir, remote, url string) (string, error) {
+	if _, err := git.RunWithEnv(ctx, gitClientEnv, "-C", dir, "remote", "add", "--", remote, url); err != nil {
+		return "", err
+	}
+	out, err := git.RunWithEnv(ctx, gitClientEnv, "-C", dir, "remote", "get-url", "--push", remote)
+	return strings.TrimSuffix(out, "\n"), err
 }
 
 // claimFile creates a file that contains its owner. If the file exists, it

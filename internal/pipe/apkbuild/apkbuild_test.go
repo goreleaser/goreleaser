@@ -988,6 +988,105 @@ func TestPublishLocalRepositories(t *testing.T) {
 	}
 }
 
+func TestPublishRewrittenURLs(t *testing.T) {
+	testlib.SkipIfWindows(t, "the git wrapper is a shell script")
+	gitBin, err := exec.LookPath("git")
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		system, global string // git config, {{root}} is the parent of both repositories.
+		urls           [2]string
+		shared         bool
+	}{
+		"insteadOf": {
+			system: "[url \"file://{{root}}/\"]\n\tinsteadOf = packages://\n",
+			urls:   [2]string{"{{root}}/one.git", "packages://one.git"},
+			shared: true,
+		},
+		"pushInsteadOf": {
+			system: "[url \"{{root}}/one.git\"]\n\tpushInsteadOf = {{root}}/two.git\n",
+			urls:   [2]string{"{{root}}/one.git", "{{root}}/two.git"},
+			shared: true,
+		},
+		"insteadOf another repository": {
+			system: "[url \"file://{{root}}/\"]\n\tinsteadOf = packages://\n",
+			urls:   [2]string{"{{root}}/one.git", "packages://two.git"},
+		},
+		// The git client does not pass HOME to git, so the clone ignores this file.
+		"insteadOf in the global config": {
+			global: "[url \"{{root}}/one.git\"]\n\tinsteadOf = {{root}}/two.git\n",
+			urls:   [2]string{"{{root}}/one.git", "{{root}}/two.git"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, repo := range []string{"one.git", "two.git"} {
+				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", filepath.Join(root, repo))
+				require.NoError(t, err)
+			}
+			expand := func(s string) string { return strings.ReplaceAll(s, "{{root}}", root) }
+
+			// The git client drops the environment, so a wrapper sets the system config.
+			bin := t.TempDir()
+			system := filepath.Join(bin, "system")
+			require.NoError(t, os.WriteFile(system, []byte(expand(tc.system)), 0o644))
+			wrapper := fmt.Sprintf("#!/bin/sh\nexport GIT_CONFIG_SYSTEM=%s\nexec %s \"$@\"\n", shellQuote(system), shellQuote(gitBin))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			home := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(expand(tc.global)), 0o644))
+			t.Setenv("HOME", home)
+
+			key := testlib.MakeNewSSHKey(t, "")
+			var apks []config.APKBuild
+			for i, url := range tc.urls {
+				apks = append(apks, config.APKBuild{
+					Name:        fmt.Sprintf("foo%d", i),
+					Description: fmt.Sprintf("Package %d", i),
+					Homepage:    "https://example.com",
+					License:     "MIT",
+					URLTemplate: "https://example.com/{{ .ArtifactName }}",
+					GitURL:      expand(url),
+					PrivateKey:  key,
+					Directory:   "testing/foo",
+				})
+			}
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{Dist: t.TempDir(), ProjectName: "foo", APKBuilds: apks},
+				testctx.WithCurrentTag("v1.0.0"),
+				testctx.WithVersion("1.0.0"),
+			)
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			err := Pipe{}.Publish(ctx)
+			if tc.shared {
+				require.ErrorContains(t, err, `apkbuilds "foo0" and "foo1" both publish testing/foo/APKBUILD to `)
+				_, err = git.Run(t.Context(), "--git-dir", filepath.Join(root, "one.git"), "rev-parse", "--verify", "master")
+				require.Error(t, err, "nothing should be pushed")
+				return
+			}
+			require.NoError(t, err)
+			for i, repo := range []string{"one.git", "two.git"} {
+				require.Contains(t, catBareFile(t, filepath.Join(root, repo), "master", "testing/foo/APKBUILD"), fmt.Sprintf("pkgdesc='Package %d'", i))
+			}
+		})
+	}
+}
+
 func TestDefaultURLUsesReleaseIDs(t *testing.T) {
 	for name, urlTemplate := range map[string]string{
 		"release url": "",
