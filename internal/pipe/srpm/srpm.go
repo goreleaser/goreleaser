@@ -123,6 +123,12 @@ func (Pipe) Run(ctx *context.Context) error {
 		},
 	})
 
+	// expandEnv expands $VAR and ${VAR} using the goreleaser environment, for
+	// contents that set `expand: true`, as the nfpm pipe does.
+	expandEnv := func(s string) string {
+		return os.Expand(s, func(key string) string { return ctx.Env[key] })
+	}
+
 	// Add extra contents.
 	for _, content := range srpm.Contents {
 		if err := t.ApplyAll(
@@ -133,6 +139,10 @@ func (Pipe) Run(ctx *context.Context) error {
 			&content.FileInfo.MTime,
 		); err != nil {
 			return err
+		}
+		if content.Expand {
+			content.Source = expandEnv(content.Source)
+			content.Destination = expandEnv(content.Destination)
 		}
 		if content.FileInfo.MTime != "" {
 			var err error
