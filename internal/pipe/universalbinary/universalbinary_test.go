@@ -319,8 +319,8 @@ func TestRun(t *testing.T) {
 		checkUniversalBinary(t, unis[0])
 		require.True(t, artifact.MustExtra[bool](*unis[0], artifact.ExtraReplaces))
 		require.ElementsMatch(t, []artifact.UniversalSlice{
-			{Goarch: "amd64"},
-			{Goarch: "arm64"},
+			{Goarch: "amd64", BuildID: "foo"},
+			{Goarch: "arm64", BuildID: "foo"},
 		}, artifact.MustExtra[[]artifact.UniversalSlice](*unis[0], artifact.ExtraSlices))
 	})
 

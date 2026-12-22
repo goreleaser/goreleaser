@@ -377,16 +377,39 @@ func installFor(ctx *context.Context, cfg config.HomebrewBottle) ([]string, erro
 	return append(lines, split(extra)...), nil
 }
 
+// buildIDs returns the ids of the builds that produced b: its own, or for a
+// universal binary, each of its slices'.
+func buildIDs(b *artifact.Artifact) []string {
+	if b.Type != artifact.UniversalBinary {
+		return []string{artifact.BuildID(*b)}
+	}
+	var ids []string
+	for _, s := range artifact.ExtraOr(*b, artifact.ExtraSlices, []artifact.UniversalSlice{}) {
+		ids = append(ids, cmp.Or(s.BuildID, artifact.BuildID(*b)))
+	}
+	if len(ids) == 0 {
+		return []string{artifact.BuildID(*b)}
+	}
+	return ids
+}
+
 // goBuildLines returns the go build for one binary name. bins are that
 // binary's artifacts for every bottled target, all from the same build.
 func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifact) ([]string, error) {
 	bin := bins[0]
-	id := artifact.ExtraOr(*bin, artifact.ExtraID, "")
 	// The formula has one go build per binary name, so every target must
 	// come from the same build: two builds can share a binary name for
-	// disjoint targets with different main packages.
-	for _, b := range bins[1:] {
-		if other := artifact.ExtraOr(*b, artifact.ExtraID, ""); other != id {
+	// disjoint targets with different main packages. The build is the one
+	// that produced each binary or universal slice, not the ExtraID that
+	// selects it, which a universal binary and a multi-command build set to
+	// their own.
+	var ids []string
+	for _, b := range bins {
+		ids = append(ids, buildIDs(b)...)
+	}
+	id := ids[0]
+	for _, other := range ids[1:] {
+		if other != id {
 			return nil, fmt.Errorf("binary %q comes from builds %q and %q, which a single formula cannot reproduce; set install", bin.Name, id, other)
 		}
 	}

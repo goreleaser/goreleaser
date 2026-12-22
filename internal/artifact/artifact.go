@@ -268,6 +268,10 @@ const (
 	ExtraBuilder    = "Builder"
 	ExtraSlices     = "Slices" // []UniversalSlice of a UniversalBinary
 	ExtranDynLink   = "DynamicallyLinked"
+	// ExtraBuildID is the id of the build that produced a binary, when its
+	// ExtraID is another one: a build whose main matches several commands
+	// gives each binary its command's name as ExtraID.
+	ExtraBuildID = "BuildID"
 )
 
 // Extras represents the extra fields in an artifact.
@@ -280,6 +284,14 @@ type UniversalSlice struct {
 	Goamd64 string `json:"goamd64,omitempty"`
 	Goarm64 string `json:"goarm64,omitempty"`
 	Target  string `json:"target,omitempty"`
+	// BuildID is the id of the build that produced the slice; the
+	// universal binary has its own ExtraID.
+	BuildID string `json:"build_id,omitempty"`
+}
+
+// BuildID returns the id of the build that produced a binary.
+func BuildID(a Artifact) string {
+	return ExtraOr(a, ExtraBuildID, ExtraOr(a, ExtraID, ""))
 }
 
 func (e Extras) MarshalJSON() ([]byte, error) {

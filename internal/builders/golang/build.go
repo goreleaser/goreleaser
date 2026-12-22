@@ -628,6 +628,7 @@ func checkBuildElipsis(
 		a := getBinaryArtifact(t, build, name, path, options.Ext)
 		if len(mains) > 1 && build.InternalDefaults.ID {
 			a.Extra[artifact.ExtraID] = bin
+			a.Extra[artifact.ExtraBuildID] = build.ID
 		}
 		binaries = append(binaries, a)
 	}

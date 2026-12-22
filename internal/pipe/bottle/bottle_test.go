@@ -996,3 +996,52 @@ func TestFormulaLdflagsBuildEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestFormulaUniversalBinaryOwnID builds from source the binary a universal
+// binary with its own id merged: the build is the one that produced the
+// slices, not the universal binary's id.
+func TestFormulaUniversalBinaryOwnID(t *testing.T) {
+	ctx := setup(t, baseConfig(), true)
+	targets := []string{"linux_amd64_v1", "linux_arm64_v8.0"}
+	for _, a := range ctx.Artifacts.Filter(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))).List() {
+		cpu := macho.CpuArm64
+		a.Target = "darwin_arm64_v8.0"
+		if a.Goarch == "amd64" {
+			cpu, a.Goamd64, a.Target = macho.CpuAmd64, "v1", "darwin_amd64_v1"
+		}
+		targets = append(targets, a.Target)
+		require.NoError(t, os.WriteFile(a.Path, thinMachO(cpu), 0o755))
+	}
+	ctx.Config.Builds[0].Targets = targets
+	ctx.Config.UniversalBinaries = []config.UniversalBinary{{ID: "foo-universal", IDs: []string{"foo"}, Replace: true}}
+	require.NoError(t, universalbinary.Pipe{}.Default(ctx))
+	require.NoError(t, universalbinary.Pipe{}.Run(ctx))
+	unis := ctx.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List()
+	require.Len(t, unis, 1)
+	require.Equal(t, "foo-universal", unis[0].ID())
+
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, " arm64_monterey:")
+	require.Contains(t, out, `system "go", "build", *std_go_args(ldflags:), "./cmd/foo"`)
+}
+
+// TestFormulaMultiCommandBuild builds from source a binary of a build whose
+// main matches several commands, which gives each binary its command's name
+// as its id.
+func TestFormulaMultiCommandBuild(t *testing.T) {
+	t.Chdir(writeModule(t))
+	ctx := setup(t, baseConfig(), true)
+	ctx.Config.Builds[0].ID = "project"
+	ctx.Config.Builds[0].Main = "./..."
+	ctx.Config.Builds[0].InternalDefaults.ID = true
+	for _, a := range ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List() {
+		a.Extra[artifact.ExtraID] = "foo" // the command's name
+		a.Extra[artifact.ExtraBuildID] = "project"
+	}
+	require.NoError(t, Archive{}.Run(ctx))
+	out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+	require.NoError(t, err)
+	require.Contains(t, out, `system "go", "build", *std_go_args(ldflags:), "./cmd/foo"`)
+}

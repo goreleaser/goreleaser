@@ -890,6 +890,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     "",
 				artifact.ExtraBinary:  "a",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -905,6 +906,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     "",
 				artifact.ExtraBinary:  "foo",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -920,6 +922,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".exe",
 				artifact.ExtraBinary:  "a",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -935,6 +938,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".exe",
 				artifact.ExtraBinary:  "foo",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -949,6 +953,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".wasm",
 				artifact.ExtraBinary:  "a",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -963,6 +968,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".wasm",
 				artifact.ExtraBinary:  "foo",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 	}
@@ -1636,6 +1642,9 @@ func TestCheckBuildElipsisWithProxiedSubpathMain(t *testing.T) {
 	for _, b := range binaries {
 		require.NotContains(t, b.Path, "github.com/foo/bar")
 		require.Equal(t, filepath.Dir(options.Path), filepath.Dir(b.Path))
+		// Each command gets its own ID, and keeps the build's.
+		require.Equal(t, b.Name, b.ID())
+		require.Equal(t, "foo", artifact.BuildID(*b))
 	}
 }
 
