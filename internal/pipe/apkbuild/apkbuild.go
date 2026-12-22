@@ -698,6 +698,8 @@ func doPublish(ctx *context.Context, file *artifact.Artifact, cfg config.APKBuil
 	if err := uploader.CreateFiles(ctx, author, repo, message, []client.RepoFile{{
 		Path:    path.Join(cfg.Directory, file.Name),
 		Content: content,
+		// checkSharedPaths cannot see the links that the repository tracks.
+		RejectSymlinks: true,
 	}}); err != nil {
 		return err
 	}

@@ -80,6 +80,10 @@ type RepoFile struct {
 	Content    []byte
 	Path       string
 	Identifier string // for the use of the caller.
+
+	// RejectSymlinks makes the git client fail instead of writing through a
+	// symbolic link of the repository.
+	RejectSymlinks bool
 }
 
 // FileCreator can create the given file to some code repository.

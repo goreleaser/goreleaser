@@ -853,6 +853,83 @@ func TestPublishPathAliases(t *testing.T) {
 	}
 }
 
+func TestPublishTrackedSymlink(t *testing.T) {
+	testlib.SkipIfWindows(t, "git for windows checks out symlinks as plain files by default")
+	for name, tc := range map[string]struct {
+		link, target string
+		dirs         []string
+		wantErr      string
+	}{
+		"directory":        {link: "current", target: "testing/foo", dirs: []string{"testing/foo", "current"}, wantErr: `"current" is a symbolic link`},
+		"parent directory": {link: "current", target: "testing", dirs: []string{"testing/foo", "current/foo"}, wantErr: `"current" is a symbolic link`},
+		"file":             {link: "current/APKBUILD", target: "../testing/foo/APKBUILD", dirs: []string{"testing/foo", "current"}, wantErr: `"current/APKBUILD" is a symbolic link`},
+		"unrelated":        {link: "current", target: "testing/foo", dirs: []string{"testing/foo", "testing/bar"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := testlib.GitMakeBareRepository(t)
+			work := filepath.Join(t.TempDir(), "work")
+			gitRun := func(args ...string) {
+				t.Helper()
+				_, err := git.Run(t.Context(), args...)
+				require.NoError(t, err)
+			}
+			gitRun("clone", repo, work)
+			require.NoError(t, os.MkdirAll(filepath.Join(work, "testing/foo"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(work, "testing/foo/APKBUILD"), []byte("original"), 0o644))
+			link := filepath.Join(work, tc.link)
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+			require.NoError(t, os.Symlink(tc.target, link))
+			gitRun("-C", work, "add", "-A")
+			gitRun("-C", work, "-c", "user.name=foo", "-c", "user.email=foo@example.com", "-c", "commit.gpgSign=false", "commit", "-m", "init")
+			gitRun("-C", work, "push", "origin", "HEAD:master")
+
+			key := testlib.MakeNewSSHKey(t, "")
+			var apks []config.APKBuild
+			for i, dir := range tc.dirs {
+				apks = append(apks, config.APKBuild{
+					Name:        fmt.Sprintf("foo%d", i),
+					Description: fmt.Sprintf("Package %d", i),
+					Homepage:    "https://example.com",
+					License:     "MIT",
+					URLTemplate: "https://example.com/{{ .ArtifactName }}",
+					GitURL:      repo,
+					PrivateKey:  key,
+					Directory:   dir,
+				})
+			}
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{Dist: t.TempDir(), ProjectName: "foo", APKBuilds: apks},
+				testctx.WithCurrentTag("v1.0.0"),
+				testctx.WithVersion("1.0.0"),
+			)
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			err := Pipe{}.Publish(ctx)
+			require.Contains(t, catBareFile(t, repo, "master", "testing/foo/APKBUILD"), `pkgdesc='Package 0'`)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, catBareFile(t, repo, "master", "testing/bar/APKBUILD"), `pkgdesc='Package 1'`)
+		})
+	}
+}
+
 func TestPublishLocalRepositories(t *testing.T) {
 	for name, repos := range map[string][]string{
 		"template characters in path": {"pkg{{.git"},

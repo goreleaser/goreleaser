@@ -159,6 +159,7 @@ apkbuilds:
     # Directory in which APKBUILD will be created inside the Git repository.
     # This is useful for aports-style repositories containing multiple packages.
     # Entries that publish to the same repository need different directories.
+    # It cannot be, or be inside, a symbolic link of the repository.
     #
     # Default: '.'.
     # Templates: allowed.
