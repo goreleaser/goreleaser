@@ -1409,3 +1409,72 @@ func TestGiteaPublishRelease(t *testing.T) {
 	ctx := testctx.Wrap(t.Context())
 	require.NoError(t, client.PublishRelease(ctx, "123"))
 }
+
+func TestGiteaChangelogUsesGitAuthorWhenAccountIsEmpty(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		if strings.HasSuffix(r.URL.Path, "api/v1/version") {
+			fmt.Fprint(w, `{"version":"1.22.0"}`)
+		}
+		if r.URL.Path == "/api/v1/repos/someone/something/compare/v1.0.0...v1.1.0" {
+			bts, err := json.Marshal(gitea.Compare{
+				TotalCommits: 1,
+				Commits: []*gitea.Commit{
+					{
+						CommitMeta: &gitea.CommitMeta{
+							SHA: "c8488dc825debca26ade35aefca234b142a515c9",
+						},
+						// A Gitea user with no display name and a hidden email,
+						// which the API returns as an empty name and email.
+						Author: &gitea.User{
+							UserName: "janedoe",
+						},
+						RepoCommit: &gitea.RepoCommit{
+							Message: "fix: impl something",
+							Author: &gitea.CommitUser{
+								Name:  "Jane Doe",
+								Email: "jane@example.com",
+							},
+						},
+					},
+				},
+			})
+			assert.NoError(t, err)
+			_, err = w.Write(bts)
+			assert.NoError(t, err)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		GiteaURLs: config.GiteaURLs{
+			API: srv.URL,
+		},
+	})
+
+	client, err := newGitea(ctx, "test-token")
+	require.NoError(t, err)
+	repo := Repo{
+		Owner:  "someone",
+		Name:   "something",
+		Branch: "somebranch",
+	}
+
+	result, err := client.Changelog(ctx, repo, "v1.0.0", "v1.1.0")
+	require.NoError(t, err)
+	require.Equal(t, []ChangelogItem{
+		{
+			SHA:     "c8488dc825debca26ade35aefca234b142a515c9",
+			Message: "fix: impl something",
+			Authors: []Author{{
+				Username: "janedoe",
+				Name:     "Jane Doe",
+				Email:    "jane@example.com",
+			}},
+			AuthorUsername: "janedoe",
+			AuthorName:     "Jane Doe",
+			AuthorEmail:    "jane@example.com",
+		},
+	}, result)
+}
