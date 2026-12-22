@@ -88,6 +88,18 @@ let
     {{- end }}
   };
   {{- end }}
+
+  {{- if not .Install }}
+  installMap = {
+    {{- range $plat, $install := .Installs }}
+    {{ $plat }} = ''
+      {{- range $index, $element := $install }}
+      {{ . -}}
+      {{- end }}
+    '';
+    {{- end }}
+  };
+  {{- end }}
 in
 stdenvNoCC.mkDerivation {
   pname = "{{ .Name }}";
@@ -111,6 +123,8 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     {{- range $index, $element := .Install }}
     {{ . -}}
+    {{- else }}
+    ${installMap.${system}}
     {{- end }}
     runHook postInstall
   '';

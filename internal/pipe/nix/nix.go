@@ -302,11 +302,6 @@ func preparePkg(
 		nix.URLTemplate = url
 	}
 
-	installs, err := installs(ctx, nix, archives[0])
-	if err != nil {
-		return "", err
-	}
-
 	postInstall, err := postInstall(ctx, nix, archives[0])
 	if err != nil {
 		return "", err
@@ -336,7 +331,7 @@ func preparePkg(
 	data := templateData{
 		Name:              nix.Name,
 		Version:           ctx.Version,
-		Install:           installs,
+		Installs:          map[string][]string{},
 		PostInstall:       postInstall,
 		Archives:          map[string]Archive{},
 		SourceRoots:       map[string]string{},
@@ -364,6 +359,11 @@ func preparePkg(
 			Sha: sha,
 		}
 
+		install, err := installs(ctx, nix, art)
+		if err != nil {
+			return "", err
+		}
+
 		goarm := art.Goarm
 		if art.Goarch == "arm" && goarm == "" {
 			// non-go builders (e.g. zig) do not set Goarm.
@@ -381,6 +381,7 @@ func preparePkg(
 			if plat == "" {
 				return "", errors.New("invalid platform: " + key)
 			}
+			data.Installs[plat] = install
 			platforms[plat] = true
 		}
 	}
@@ -389,6 +390,14 @@ func preparePkg(
 		data.SourceRoot = roots[0]
 	}
 	data.Platforms = slices.Sorted(maps.Keys(platforms))
+
+	// Only write the install commands per system if they are not all the same.
+	first := data.Installs[data.Platforms[0]]
+	if !slices.ContainsFunc(data.Platforms, func(plat string) bool {
+		return !slices.Equal(data.Installs[plat], first)
+	}) {
+		data.Install = first
+	}
 
 	return doBuildPkg(ctx, data)
 }
@@ -580,7 +589,8 @@ func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]s
 		}
 	}
 
-	log.WithField("install", strings.Join(result, " ")).
+	log.WithField("archive", art.Name).
+		WithField("install", strings.Join(result, " ")).
 		Info("guessing install")
 
 	return append(result, split(extraInstall)...), nil

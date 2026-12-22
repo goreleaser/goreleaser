@@ -972,6 +972,48 @@ func TestPreparePkgBinaryInSubdirectory(t *testing.T) {
 	})
 }
 
+func TestPreparePkgBinaryInSubdirectoryPerSystem(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	hashes := fakeHasher{}
+	for _, goos := range []string{"darwin", "linux"} {
+		archiveName := "foo_" + goos + "_arm64.tar.gz"
+		archivePath := filepath.Join(folder, "dist", archiveName)
+		require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+		require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+		hashes[archiveName] = "sha-" + goos
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:   archiveName,
+			Path:   archivePath,
+			Goos:   goos,
+			Goarch: "arm64",
+			Type:   artifact.UploadableArchive,
+			Extra: map[string]any{
+				artifact.ExtraID:       "foo",
+				artifact.ExtraFormat:   "tar.gz",
+				artifact.ExtraBinaries: []string{goos + "/foo"},
+			},
+		})
+	}
+
+	content, err := preparePkg(ctx, config.Nix{
+		Name:    "foo",
+		IDs:     []string{"foo"},
+		Goamd64: "v1",
+	}, client.NewMock(), hashes)
+	require.NoError(t, err)
+	golden.RequireEqualExt(t, []byte(content), ".nix")
+}
+
 func TestPreparePkgArmWithoutGoarm(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(

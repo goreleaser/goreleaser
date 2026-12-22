@@ -13,6 +13,7 @@ type templateData struct {
 	Name              string
 	Version           string
 	Install           []string
+	Installs          map[string][]string
 	PostInstall       []string
 	SourceRoot        string
 	SourceRoots       map[string]string
