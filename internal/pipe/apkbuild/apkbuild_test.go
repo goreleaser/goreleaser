@@ -588,6 +588,7 @@ func TestPublishSharedRepository(t *testing.T) {
 		"same path localhost url":    {urls: [2]string{"", "localhost"}, space: true, posix: true},
 		"same path uppercase host":   {urls: [2]string{"", "LOCALHOST"}, space: true, posix: true},
 		"same path other host":       {urls: [2]string{"", "example.invalid"}, space: true, posix: true},
+		"same path without .git":     {urls: [2]string{"nosuffix", "escaped"}, space: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.posix {
@@ -612,6 +613,8 @@ func TestPublishSharedRepository(t *testing.T) {
 					url = "file://" + strings.ReplaceAll(repo, " ", "%20")
 				case "localhost", "LOCALHOST", "example.invalid":
 					url = "file://" + url + strings.ReplaceAll(repo, " ", "%20")
+				case "nosuffix":
+					url = strings.TrimSuffix(repo, ".git")
 				case "nokey":
 					url = repo
 					pkey = ""
@@ -665,7 +668,7 @@ func TestPublishSharedRepository(t *testing.T) {
 			err := Pipe{}.Publish(ctx)
 			switch name {
 			case "same path", "same path templated", "same path file url", "same path escaped file url",
-				"same path localhost url", "same path uppercase host", "same path other host":
+				"same path localhost url", "same path uppercase host", "same path other host", "same path without .git":
 				require.ErrorContains(t, err, `apkbuilds "foo" and "bar" both publish APKBUILD to `)
 				require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
@@ -680,6 +683,60 @@ func TestPublishSharedRepository(t *testing.T) {
 				require.NoError(t, err)
 				require.Contains(t, catBareFile(t, repo, "master", "testing/foo/APKBUILD"), `pkgdesc='foo package'`)
 				require.Contains(t, catBareFile(t, repo, "master", "testing/bar/APKBUILD"), `pkgdesc='bar package'`)
+			}
+		})
+	}
+}
+
+func TestPublishLocalRepositories(t *testing.T) {
+	for name, repos := range map[string][]string{
+		"template characters in path": {"pkg{{.git"},
+		"names differ only by .git":   {"pkg", "pkg.git"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.ToSlash(t.TempDir())
+			key := testlib.MakeNewSSHKey(t, "")
+			env := map[string]string{}
+			var apks []config.APKBuild
+			for i, repo := range repos {
+				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", root+"/"+repo)
+				require.NoError(t, err)
+				envName := fmt.Sprintf("APKBUILD_REPO_%d", i)
+				env[envName] = root + "/" + repo
+				apks = append(apks, config.APKBuild{
+					Name:        fmt.Sprintf("foo%d", i),
+					Description: fmt.Sprintf("Package %d", i),
+					Homepage:    "https://example.com",
+					License:     "MIT",
+					URLTemplate: "https://example.com/{{ .ArtifactName }}",
+					GitURL:      "{{ .Env." + envName + " }}",
+					PrivateKey:  key,
+				})
+			}
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{Dist: t.TempDir(), ProjectName: "foo", APKBuilds: apks},
+				testctx.WithCurrentTag("v1.0.0"),
+				testctx.WithVersion("1.0.0"),
+				testctx.WithEnv(env),
+			)
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+			require.NoError(t, Pipe{}.Publish(ctx))
+			for i, repo := range repos {
+				require.Contains(t, catBareFile(t, root+"/"+repo, "master", "APKBUILD"), fmt.Sprintf("pkgdesc='Package %d'", i))
 			}
 		})
 	}

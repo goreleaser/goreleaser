@@ -500,7 +500,7 @@ func (Pipe) Publish(ctx *context.Context) error {
 		if err != nil {
 			return err
 		}
-		dest := destination{localRepoPath(cfg.GitURL), strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
+		dest := destination{localRepoPath(ctx, cfg.GitURL), strings.TrimPrefix(path.Join("/", cfg.Directory, file.Name), "/")}
 		if owner, ok := owners[dest]; ok {
 			return fmt.Errorf("apkbuilds %q and %q both publish %s to %s: set a different directory", owner, file.ID(), dest.path, safeURL(ctx, cfg.GitURL))
 		}
@@ -547,8 +547,8 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	return cfg, nil
 }
 
-// localRepoPath makes a local path and its file:// forms compare equal.
-func localRepoPath(raw string) string {
+// localRepoPath makes the local paths and file:// URLs of a repository compare equal.
+func localRepoPath(ctx *context.Context, raw string) string {
 	p := raw
 	if rest, ok := strings.CutPrefix(raw, "file://"); ok {
 		unescaped, err := url.PathUnescape(rest)
@@ -561,10 +561,17 @@ func localRepoPath(raw string) string {
 			p = p[i:]
 		}
 	}
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
+	if !filepath.IsAbs(p) {
+		return raw
 	}
-	return raw
+	p = filepath.Clean(p)
+	// Git tries these suffixes, in this order, to find a local repository.
+	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
+		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
+			return filepath.Clean(strings.TrimSpace(dir))
+		}
+	}
+	return p
 }
 
 func safeURL(ctx *context.Context, url string) string {
@@ -585,7 +592,8 @@ func doPublish(ctx *context.Context, file *artifact.Artifact, cfg config.APKBuil
 	repo := client.RepoFromRef(config.RepoRef{
 		Git: config.GitRepoRef{
 			PrivateKey: cfg.PrivateKey,
-			URL:        cfg.GitURL,
+			// The client applies templates to the URL, which is already rendered.
+			URL:        fmt.Sprintf("{{ %q }}", cfg.GitURL),
 			SSHCommand: cfg.GitSSHCommand,
 		},
 		Name: fmt.Sprintf("%x", sha256.Sum256([]byte(cfg.GitURL))),
