@@ -359,7 +359,7 @@ func preparePkg(
 			Sha: sha,
 		}
 
-		install, err := installs(ctx, nix, art)
+		install, err := installs(ctx, nix, archives[0], art)
 		if err != nil {
 			return "", err
 		}
@@ -558,8 +558,12 @@ func postInstall(ctx *context.Context, nix config.Nix, art *artifact.Artifact) (
 	return split(applied), nil
 }
 
-func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	tpl := tmpl.New(ctx).WithArtifact(art)
+// installs returns the install commands for the given archive.
+//
+// The install and extra_install templates always use the first archive, same as
+// post_install, so they agree with each other on every system.
+func installs(ctx *context.Context, nix config.Nix, first, art *artifact.Artifact) ([]string, error) {
+	tpl := tmpl.New(ctx).WithArtifact(first)
 
 	extraInstall, err := tpl.Apply(nix.ExtraInstall)
 	if err != nil {
@@ -577,7 +581,9 @@ func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]s
 	result := []string{"mkdir -p $out/bin"}
 	binInstallFormat := binInstallFormats(nix)
 	sources := map[string]string{}
-	for _, bin := range artifact.MustExtra[[]string](*art, artifact.ExtraBinaries) {
+	// the binaries are in the order their builds finished.
+	bins := slices.Sorted(slices.Values(artifact.MustExtra[[]string](*art, artifact.ExtraBinaries)))
+	for _, bin := range bins {
 		// the binary might be inside a folder in the archive, e.g. `bin/foo`.
 		name := path.Base(filepath.ToSlash(bin))
 		if other, ok := sources[name]; ok {

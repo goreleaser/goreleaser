@@ -1014,6 +1014,88 @@ func TestPreparePkgBinaryInSubdirectoryPerSystem(t *testing.T) {
 	golden.RequireEqualExt(t, []byte(content), ".nix")
 }
 
+func TestPreparePkgInstallPerSystem(t *testing.T) {
+	prepare := func(tb testing.TB, nix config.Nix, binaries map[string][]string) string {
+		tb.Helper()
+		folder := tb.TempDir()
+		ctx := testctx.WrapWithCfg(
+			tb.Context(),
+			config.Project{
+				Dist:        folder,
+				ProjectName: "foo",
+			},
+			testctx.WithVersion("1.2.1"),
+			testctx.WithCurrentTag("v1.2.1"),
+		)
+		hashes := fakeHasher{}
+		for _, goos := range []string{"darwin", "linux"} {
+			archiveName := "foo_" + goos + "_arm64.tar.gz"
+			hashes[archiveName] = "sha-" + goos
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:   archiveName,
+				Path:   filepath.Join(folder, archiveName),
+				Goos:   goos,
+				Goarch: "arm64",
+				Type:   artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:       "foo",
+					artifact.ExtraFormat:   "tar.gz",
+					artifact.ExtraBinaries: binaries[goos],
+				},
+			})
+		}
+		nix.Name = "foo"
+		nix.IDs = []string{"foo"}
+		nix.Goamd64 = "v1"
+		content, err := preparePkg(ctx, nix, client.NewMock(), hashes)
+		require.NoError(tb, err)
+		return content
+	}
+
+	t.Run("custom hooks use the same archive", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			Install:      `touch "$out/{{ .ArtifactName }}"`,
+			ExtraInstall: `touch "$out/{{ .ArtifactName }}.extra"`,
+			PostInstall:  `test -f "$out/{{ .ArtifactName }}"`,
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.Contains(t, content, `touch "$out/foo_darwin_arm64.tar.gz"`)
+		require.Contains(t, content, `touch "$out/foo_darwin_arm64.tar.gz.extra"`)
+		require.Contains(t, content, `test -f "$out/foo_darwin_arm64.tar.gz"`)
+		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("extra install with per system default commands", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			ExtraInstall: `touch "$out/{{ .ArtifactName }}"`,
+			PostInstall:  `test -f "$out/{{ .ArtifactName }}"`,
+		}, map[string][]string{
+			"darwin": {"darwin/foo"},
+			"linux":  {"linux/foo"},
+		})
+		require.Contains(t, content, "cp -vr ./darwin/foo $out/bin/foo")
+		require.Contains(t, content, "cp -vr ./linux/foo $out/bin/foo")
+		require.Equal(t, 2, strings.Count(content, `touch "$out/foo_darwin_arm64.tar.gz"`))
+		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("binaries order does not matter", func(t *testing.T) {
+		sorted := prepare(t, config.Nix{}, map[string][]string{
+			"darwin": {"bin/bar", "bin/foo"},
+			"linux":  {"bin/bar", "bin/foo"},
+		})
+		reversed := prepare(t, config.Nix{}, map[string][]string{
+			"darwin": {"bin/bar", "bin/foo"},
+			"linux":  {"bin/foo", "bin/bar"},
+		})
+		require.NotContains(t, sorted, "installMap")
+		require.Equal(t, sorted, reversed)
+	})
+}
+
 func TestPreparePkgArmWithoutGoarm(t *testing.T) {
 	folder := t.TempDir()
 	ctx := testctx.WrapWithCfg(
