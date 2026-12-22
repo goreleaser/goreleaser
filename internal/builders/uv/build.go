@@ -117,18 +117,18 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	// options.Path will be dist/projectname-all-all/projectname.
 
 	var buildFlags []string
-	var art *artifact.Artifact
+	var toArtifact func(pyproject.PyProject, config.Build, api.Options) (*artifact.Artifact, error)
 	switch build.Buildmode {
 	case "wheel", "":
 		buildFlags = []string{"--wheel"}
-		art = wheel(proj, build, options)
-		log.WithField("wheel", art.Name).
+		toArtifact = wheel
+		log.WithField("wheel", proj.Name()).
 			WithField("target", options.Target.String()).
 			Info("building")
 	case "sdist":
 		buildFlags = []string{"--sdist"}
-		art = sdist(proj, build, options)
-		log.WithField("sdist", art.Name).
+		toArtifact = sdist
+		log.WithField("sdist", proj.Name()).
 			WithField("target", options.Target.String()).
 			Info("building")
 	default:
@@ -171,6 +171,11 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 
+	art, err := toArtifact(proj, build, options)
+	if err != nil {
+		return fmt.Errorf("uv: could not find the built package: %w", err)
+	}
+
 	if err := base.ChTimes(build, tpl, art); err != nil {
 		return err
 	}
@@ -179,8 +184,11 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	return nil
 }
 
-func wheel(proj pyproject.PyProject, build config.Build, options api.Options) *artifact.Artifact {
-	name := fmt.Sprintf("%s-%s-py3-none-any.whl", proj.Name(), proj.Project.Version)
+func wheel(proj pyproject.PyProject, build config.Build, options api.Options) (*artifact.Artifact, error) {
+	name, err := proj.FindBuilt(filepath.Dir(options.Path), "-none-any.whl")
+	if err != nil {
+		return nil, err
+	}
 	return &artifact.Artifact{
 		Type:   artifact.PyWheel,
 		Name:   name,
@@ -193,11 +201,14 @@ func wheel(proj pyproject.PyProject, build config.Build, options api.Options) *a
 			artifact.ExtraID:      build.ID,
 			artifact.ExtraBuilder: "uv",
 		},
-	}
+	}, nil
 }
 
-func sdist(proj pyproject.PyProject, build config.Build, options api.Options) *artifact.Artifact {
-	name := fmt.Sprintf("%s-%s.tar.gz", proj.Name(), proj.Project.Version)
+func sdist(proj pyproject.PyProject, build config.Build, options api.Options) (*artifact.Artifact, error) {
+	name, err := proj.FindBuilt(filepath.Dir(options.Path), ".tar.gz")
+	if err != nil {
+		return nil, err
+	}
 	return &artifact.Artifact{
 		Type:   artifact.PySdist,
 		Name:   name,
@@ -210,5 +221,5 @@ func sdist(proj pyproject.PyProject, build config.Build, options api.Options) *a
 			artifact.ExtraID:      build.ID,
 			artifact.ExtraBuilder: "uv",
 		},
-	}
+	}, nil
 }

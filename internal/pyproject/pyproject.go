@@ -2,6 +2,7 @@
 package pyproject
 
 import (
+	"fmt"
 	"os"
 	"strings"
 
@@ -36,6 +37,29 @@ func (p PyProject) IsPoetry() bool {
 // Name returns the project name.
 func (p PyProject) Name() string {
 	return normalizeName(p.Project.Name)
+}
+
+// FindBuilt returns the name of the file with the given suffix that the build
+// tool created for the project in dir.
+//
+// The version in the name can't be known upfront: tools normalize it, each in
+// their own way, and it might not even be in the pyproject.toml file.
+func (p PyProject) FindBuilt(dir, suffix string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	prefix := p.Name() + "-"
+	var found []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) && strings.HasSuffix(entry.Name(), suffix) {
+			found = append(found, entry.Name())
+		}
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("expected a single %s*%s file in %s, found %d: %v", prefix, suffix, dir, len(found), found)
+	}
+	return found[0], nil
 }
 
 func normalizeName(name string) string {

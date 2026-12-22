@@ -1,6 +1,8 @@
 package pyproject
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,6 +57,49 @@ func TestNormalizeName(t *testing.T) {
 			require.Equal(t, expected, proj.Name())
 		})
 	}
+}
+
+func TestFindBuilt(t *testing.T) {
+	var proj PyProject
+	proj.Project.Name = "my-pkg"
+
+	dir := t.TempDir()
+	for _, name := range []string{
+		".gitignore",
+		"my_pkg-1.0.0rc1-py3-none-any.whl",
+		"my_pkg-1.0.0rc1-cp313-cp313-win_amd64.whl",
+		"my_pkg-1.0.0rc1.tar.gz",
+		"my_pkg_extra-2.0.0.tar.gz",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+	}
+
+	t.Run("wheel", func(t *testing.T) {
+		name, err := proj.FindBuilt(dir, "-none-any.whl")
+		require.NoError(t, err)
+		require.Equal(t, "my_pkg-1.0.0rc1-py3-none-any.whl", name)
+	})
+
+	t.Run("sdist", func(t *testing.T) {
+		name, err := proj.FindBuilt(dir, ".tar.gz")
+		require.NoError(t, err)
+		require.Equal(t, "my_pkg-1.0.0rc1.tar.gz", name)
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		_, err := proj.FindBuilt(dir, ".zip")
+		require.ErrorContains(t, err, "found 0")
+	})
+
+	t.Run("more than one", func(t *testing.T) {
+		_, err := proj.FindBuilt(dir, ".whl")
+		require.ErrorContains(t, err, "found 2")
+	})
+
+	t.Run("no such dir", func(t *testing.T) {
+		_, err := proj.FindBuilt(filepath.Join(dir, "nope"), ".whl")
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 }
 
 func TestIsPoetry(t *testing.T) {
