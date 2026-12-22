@@ -52,7 +52,7 @@ class CustomRequire < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this custom_require
     EOS
   end

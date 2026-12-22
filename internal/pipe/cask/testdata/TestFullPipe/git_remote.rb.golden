@@ -50,7 +50,7 @@ cask "git_remote" do
 
   zap :not_required
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     don't do this git_remote
   EOS
 end

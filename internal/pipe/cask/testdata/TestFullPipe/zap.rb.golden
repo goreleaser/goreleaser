@@ -74,7 +74,7 @@ cask "zap" do
       "trash3",
     ]
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     don't do this zap
   EOS
 end

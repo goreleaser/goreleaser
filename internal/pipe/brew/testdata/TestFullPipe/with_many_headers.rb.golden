@@ -63,7 +63,7 @@ class WithManyHeaders < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this with_many_headers
     EOS
   end

@@ -51,7 +51,7 @@ class GitRemote < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this git_remote
     EOS
   end

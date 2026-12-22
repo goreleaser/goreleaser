@@ -129,6 +129,18 @@ func TestFullFormulae(t *testing.T) {
 	golden.RequireEqualRb(t, []byte(formulae))
 }
 
+// TestFormulaCaveatsAreLiteral keeps a caveat that looks like Ruby
+// interpolation from being evaluated when Homebrew loads the formula: a
+// single-quoted heredoc is not interpolated.
+func TestFormulaCaveatsAreLiteral(t *testing.T) {
+	data := defaultTemplateData
+	data.Caveats = []string{"Run #$HOME, #{hello} and #@ivar"}
+	formulae, err := doBuildFormula(testctx.WrapWithCfg(t.Context(), config.Project{ProjectName: "foo"}), data)
+	require.NoError(t, err)
+	require.Contains(t, formulae, "<<~'EOS'")
+	require.Contains(t, formulae, "Run #$HOME, #{hello} and #@ivar")
+}
+
 func TestFullFormulaeLinuxOnly(t *testing.T) {
 	data := defaultTemplateData
 	data.MacOSPackages = []releasePackage{}

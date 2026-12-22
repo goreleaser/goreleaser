@@ -51,7 +51,7 @@ class CustomDownloadStrategy < Formula
   end
 
   def caveats
-    <<~EOS
+    <<~'EOS'
       don't do this custom_download_strategy
     EOS
   end

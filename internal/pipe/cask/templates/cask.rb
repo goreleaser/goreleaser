@@ -96,7 +96,7 @@ cask "{{ .Name }}" do
 
   {{- with .Caveats }}
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     {{- range (split .) }}
     {{ . -}}
     {{- end }}

@@ -77,7 +77,7 @@ cask "url_parameters_curl" do
 
   zap :not_required
 
-  caveats <<~EOS
+  caveats <<~'EOS'
     don't do this url_parameters_curl
   EOS
 end
