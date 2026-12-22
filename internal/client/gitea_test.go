@@ -939,6 +939,10 @@ func TestGiteaChangelog(t *testing.T) {
 						},
 						RepoCommit: &gitea.RepoCommit{
 							Message: "feat: impl something\n\nnsome other lines",
+							Author: &gitea.CommitUser{
+								Name:  "John Doe",
+								Email: "nope@nope.nope",
+							},
 						},
 					},
 				},

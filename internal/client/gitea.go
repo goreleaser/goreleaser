@@ -114,12 +114,20 @@ func (c *giteaClient) Changelog(ctx *context.Context, repo Repo, prev, current s
 			Message: strings.Split(commit.RepoCommit.Message, "\n")[0],
 		}
 
-		if author := commit.Author; author != nil {
-			item.Authors = append(item.Authors, Author{
-				Name:     author.FullName,
-				Email:    author.Email,
-				Username: author.UserName,
-			})
+		// The Gitea account of a commit author can carry no display name and no
+		// email, since Gitea hides the email on request, and it is the account
+		// rather than the git author. Take the name and email from the commit
+		// and keep the account login, as the GitHub client does.
+		var author Author
+		if commit.RepoCommit != nil && commit.RepoCommit.Author != nil {
+			author.Name = commit.RepoCommit.Author.Name
+			author.Email = commit.RepoCommit.Author.Email
+		}
+		if commit.Author != nil {
+			author.Username = commit.Author.UserName
+		}
+		if author != (Author{}) {
+			item.Authors = append(item.Authors, author)
 		}
 
 		item.Authors = append(item.Authors, changelog.ExtractCoAuthors(commit.RepoCommit.Message)...)
