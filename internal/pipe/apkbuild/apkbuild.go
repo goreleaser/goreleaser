@@ -571,6 +571,12 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 	if _, err := git.RunWithEnv(ctx, gitClientEnv, "init", root); err != nil {
 		return fmt.Errorf("could not create a repository to resolve git urls: %w", err)
 	}
+	// Git resolves the symlinks and the case of its working directory.
+	top, err := git.RunWithEnv(ctx, gitClientEnv, "-C", root, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("could not resolve the directory of the checkouts: %w", err)
+	}
+	parent = path.Dir(strings.TrimSuffix(top, "\n"))
 
 	type repository struct {
 		path string
@@ -578,11 +584,11 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 	}
 	var repos []repository
 	for i, u := range uploads {
-		target, err := pushURL(ctx, root, strconv.Itoa(i), u.cfg.GitURL)
+		target, err := pushURL(ctx, root, strconv.Itoa(i), cloneURL(ctx, parent, u.cfg.GitURL))
 		if err != nil {
 			return fmt.Errorf("could not resolve git url %s: %w", safeURL(ctx, u.cfg.GitURL), err)
 		}
-		repo := repository{path: localRepoPath(ctx, parent, target)}
+		repo := repository{path: localRepoPath(ctx, root, target)}
 		if filepath.IsAbs(repo.path) {
 			repo.info, _ = os.Stat(repo.path) // the clone reports a missing repository
 		}
@@ -609,6 +615,19 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 // gitClientEnv makes git read the same config as the git client, which sets
 // GIT_SSH_COMMAND and drops the rest of the environment, HOME included.
 var gitClientEnv = []string{"GIT_SSH_COMMAND=ssh"}
+
+// cloneURL returns the URL that git clone records when it runs in parent: it
+// makes the relative path of a local repository absolute, but does not clean it.
+func cloneURL(ctx *context.Context, parent, raw string) string {
+	if filepath.IsAbs(raw) || strings.Contains(raw, "://") {
+		return raw
+	}
+	p := parent + "/" + raw
+	if _, ok := findGitDir(ctx, p); !ok {
+		return raw // it can be an scp-like address, such as host:repo.git
+	}
+	return p
+}
 
 // pushURL returns the URL that git pushes to after it applies the insteadOf
 // and pushInsteadOf rewrites. It adds a remote to dir and does not contact it.
@@ -647,8 +666,8 @@ func repoFilePath(dir, name string) string {
 }
 
 // localRepoPath makes the local paths and file:// URLs of a repository compare equal.
-// Git clones from parent, so relative paths start there.
-func localRepoPath(ctx *context.Context, parent, raw string) string {
+// Git pushes from a checkout, so relative paths start in dir, which is next to the checkouts.
+func localRepoPath(ctx *context.Context, dir, raw string) string {
 	p := raw
 	if rest, ok := strings.CutPrefix(raw, "file://"); ok {
 		unescaped, err := url.PathUnescape(rest)
@@ -672,20 +691,28 @@ func localRepoPath(ctx *context.Context, parent, raw string) string {
 	}
 	relative := !filepath.IsAbs(p)
 	if relative {
-		p = parent + "/" + p
+		p = dir + "/" + p
 	}
-	// Do not clean the path: it would drop a ".." that follows a symlink.
-	p = strings.TrimRight(filepath.ToSlash(p), "/")
-	// Git tries these suffixes, in this order, to find a local repository.
-	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
-		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
-			return strings.TrimSuffix(dir, "\n")
-		}
+	if gitDir, ok := findGitDir(ctx, p); ok {
+		return gitDir
 	}
 	if relative {
 		return raw // it can be an scp-like address, such as host:repo.git
 	}
 	return filepath.Clean(p)
+}
+
+// findGitDir returns the git directory of the local repository at p.
+func findGitDir(ctx *context.Context, p string) (string, bool) {
+	// Do not clean the path: it would drop a ".." that follows a symlink.
+	p = strings.TrimRight(filepath.ToSlash(p), "/")
+	// Git tries these suffixes, in this order, to find a local repository.
+	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
+		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
+			return strings.TrimSuffix(dir, "\n"), true
+		}
+	}
+	return "", false
 }
 
 func safeURL(ctx *context.Context, url string) string {

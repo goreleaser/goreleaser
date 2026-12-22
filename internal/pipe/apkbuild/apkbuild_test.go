@@ -1,6 +1,7 @@
 package apkbuild
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -994,8 +995,9 @@ func TestPublishRewrittenURLs(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, tc := range map[string]struct {
-		system, global string // git config, {{root}} is the parent of both repositories.
+		system, global string // git config, {{root}} is the parent of both repositories and of the checkouts.
 		urls           [2]string
+		dist           string // defaults to "dist", which is the name on disk.
 		shared         bool
 	}{
 		"insteadOf": {
@@ -1012,6 +1014,28 @@ func TestPublishRewrittenURLs(t *testing.T) {
 			system: "[url \"file://{{root}}/\"]\n\tinsteadOf = packages://\n",
 			urls:   [2]string{"{{root}}/one.git", "packages://two.git"},
 		},
+		// The clone records the absolute path of a relative URL.
+		"pushInsteadOf of the absolute path of a relative url": {
+			system: "[url \"{{root}}/two.git\"]\n\tpushInsteadOf = {{root}}/one.git\n",
+			urls:   [2]string{"one.git", "{{root}}/two.git"},
+			shared: true,
+		},
+		"pushInsteadOf with another case in dist": {
+			system: "[url \"{{root}}/two.git\"]\n\tpushInsteadOf = {{root}}/one.git\n",
+			urls:   [2]string{"one.git", "{{root}}/two.git"},
+			dist:   "DIST",
+			shared: true,
+		},
+		"pushInsteadOf of a relative url": {
+			system: "[url \"{{root}}/two.git\"]\n\tpushInsteadOf = one.git\n",
+			urls:   [2]string{"one.git", "{{root}}/two.git"},
+		},
+		// The push runs in the checkout, so a relative path starts there.
+		"pushInsteadOf to a relative path": {
+			system: "[url \"../two.git\"]\n\tpushInsteadOf = {{root}}/one.git\n",
+			urls:   [2]string{"{{root}}/one.git", "{{root}}/two.git"},
+			shared: true,
+		},
 		// The git client does not pass HOME to git, so the clone ignores this file.
 		"insteadOf in the global config": {
 			global: "[url \"{{root}}/one.git\"]\n\tinsteadOf = {{root}}/two.git\n",
@@ -1019,10 +1043,16 @@ func TestPublishRewrittenURLs(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
+			tmp, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			root := filepath.Join(tmp, "dist", "git")
 			for _, repo := range []string{"one.git", "two.git"} {
 				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", filepath.Join(root, repo))
 				require.NoError(t, err)
+			}
+			dist := filepath.Join(tmp, cmp.Or(tc.dist, "dist"))
+			if _, err := os.Stat(dist); err != nil {
+				t.Skip("the filesystem is case-sensitive")
 			}
 			expand := func(s string) string { return strings.ReplaceAll(s, "{{root}}", root) }
 
@@ -1053,7 +1083,7 @@ func TestPublishRewrittenURLs(t *testing.T) {
 			}
 			ctx := testctx.WrapWithCfg(
 				t.Context(),
-				config.Project{Dist: t.TempDir(), ProjectName: "foo", APKBuilds: apks},
+				config.Project{Dist: dist, ProjectName: "foo", APKBuilds: apks},
 				testctx.WithCurrentTag("v1.0.0"),
 				testctx.WithVersion("1.0.0"),
 			)
@@ -1072,11 +1102,13 @@ func TestPublishRewrittenURLs(t *testing.T) {
 			require.NoError(t, Pipe{}.Default(ctx))
 			require.NoError(t, runAll(ctx, client.NewMock()))
 
-			err := Pipe{}.Publish(ctx)
+			err = Pipe{}.Publish(ctx)
 			if tc.shared {
 				require.ErrorContains(t, err, `apkbuilds "foo0" and "foo1" both publish testing/foo/APKBUILD to `)
-				_, err = git.Run(t.Context(), "--git-dir", filepath.Join(root, "one.git"), "rev-parse", "--verify", "master")
-				require.Error(t, err, "nothing should be pushed")
+				for _, repo := range []string{"one.git", "two.git"} {
+					_, err = git.Run(t.Context(), "--git-dir", filepath.Join(root, repo), "rev-parse", "--verify", "master")
+					require.Error(t, err, "nothing should be pushed")
+				}
 				return
 			}
 			require.NoError(t, err)
