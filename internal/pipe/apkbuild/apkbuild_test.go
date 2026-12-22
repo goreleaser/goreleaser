@@ -692,8 +692,12 @@ func TestPublishLocalRepositories(t *testing.T) {
 	for name, repos := range map[string][]string{
 		"template characters in path": {"pkg{{.git"},
 		"names differ only by .git":   {"pkg", "pkg.git"},
+		"trailing space in path":      {"pkg", "pkg "},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "trailing space in path" {
+				testlib.SkipIfWindows(t, "windows drops trailing spaces from paths")
+			}
 			root := filepath.ToSlash(t.TempDir())
 			key := testlib.MakeNewSSHKey(t, "")
 			env := map[string]string{}

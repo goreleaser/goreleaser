@@ -568,7 +568,7 @@ func localRepoPath(ctx *context.Context, raw string) string {
 	// Git tries these suffixes, in this order, to find a local repository.
 	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
 		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
-			return filepath.Clean(strings.TrimSpace(dir))
+			return filepath.Clean(strings.TrimSuffix(dir, "\n"))
 		}
 	}
 	return p
