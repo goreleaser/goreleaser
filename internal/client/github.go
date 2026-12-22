@@ -198,14 +198,15 @@ func (c *githubClient) Changelog(ctx *context.Context, repo Repo, prev, current 
 			return nil, err
 		}
 		for _, commit := range result.Commits {
-			var authors []Author
-			if author := commit.GetAuthor(); author != nil {
-				authors = append(authors, Author{
-					Name:     author.GetName(),
-					Email:    author.GetEmail(),
-					Username: author.GetLogin(),
-				})
-			}
+			// commit.Author is the linked GitHub account, which only has
+			// the login (and is nil if the email isn't linked to any
+			// account), so the name and email come from the git commit.
+			gitAuthor := commit.GetCommit().GetAuthor()
+			authors := []Author{{
+				Name:     gitAuthor.GetName(),
+				Email:    gitAuthor.GetEmail(),
+				Username: commit.GetAuthor().GetLogin(),
+			}}
 			coauthors := changelog.ExtractCoAuthors(commit.Commit.GetMessage())
 			authors = append(authors, c.authorsLookup(coauthors)...)
 			log = append(log, fillDeprecated(ChangelogItem{
