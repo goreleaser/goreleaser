@@ -203,6 +203,7 @@ func TestRunPipeContentsTemplates(t *testing.T) {
 	ctx.Version = "1.0.0"
 	ctx.Git = context.GitInfo{FullCommit: "abc123"}
 	ctx.Env["PATCH_FILE"] = extraPatch
+	ctx.Env["PATCH_NAME"] = "fix-build"
 	ctx.Env["PATCH_OWNER"] = "mockbuild"
 	ctx.Artifacts.Add(&artifact.Artifact{
 		Name: "example-1.0.0.tar.gz",
@@ -285,7 +286,7 @@ func TestRunPipeContentsExpand(t *testing.T) {
 			Contents: []config.NFPMContent{
 				{
 					Source:      "$PATCH_FILE",
-					Destination: "fix-build.patch",
+					Destination: "${PATCH_NAME}.patch",
 					Expand:      true,
 				},
 			},
@@ -306,4 +307,35 @@ func TestRunPipeContentsExpand(t *testing.T) {
 
 	sourceRPMs := ctx.Artifacts.Filter(artifact.ByType(artifact.SourceRPM)).List()
 	require.Len(t, sourceRPMs, 1)
+}
+
+func TestExpandContentEnv(t *testing.T) {
+	env := map[string]string{"PATCH_FILE": "/tmp/fix.patch", "PATCH_NAME": "fix-build"}
+
+	t.Run("expand", func(t *testing.T) {
+		content := config.NFPMContent{
+			Source:      "$PATCH_FILE",
+			Destination: "${PATCH_NAME}.patch",
+			Expand:      true,
+		}
+		expandContentEnv(&content, env)
+		require.Equal(t, "/tmp/fix.patch", content.Source)
+		require.Equal(t, "fix-build.patch", content.Destination)
+	})
+
+	t.Run("no expand", func(t *testing.T) {
+		content := config.NFPMContent{
+			Source:      "$PATCH_FILE",
+			Destination: "${PATCH_NAME}.patch",
+		}
+		expandContentEnv(&content, env)
+		require.Equal(t, "$PATCH_FILE", content.Source)
+		require.Equal(t, "${PATCH_NAME}.patch", content.Destination)
+	})
+
+	t.Run("unset variable", func(t *testing.T) {
+		content := config.NFPMContent{Source: "$UNSET", Expand: true}
+		expandContentEnv(&content, env)
+		require.Empty(t, content.Source)
+	})
 }
