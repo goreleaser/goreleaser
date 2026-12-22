@@ -89,7 +89,7 @@ let
   };
   {{- end }}
 
-  {{- if not .Install }}
+  {{- if .Installs }}
   installMap = {
     {{- range $plat, $install := .Installs }}
     {{ $plat }} = ''
@@ -123,7 +123,8 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     {{- range $index, $element := .Install }}
     {{ . -}}
-    {{- else }}
+    {{- end }}
+    {{- if .Installs }}
     ${installMap.${system}}
     {{- end }}
     runHook postInstall

@@ -302,8 +302,13 @@ func preparePkg(
 		nix.URLTemplate = url
 	}
 
-	postInstall, err := postInstall(ctx, nix, archives[0])
-	if err != nil {
+	// Apply the hooks only once, so they are the same on every system.
+	install, extraInstall, postInstall := nix.Install, nix.ExtraInstall, nix.PostInstall
+	if err := tmpl.New(ctx).WithArtifact(archives[0]).ApplyAll(
+		&install,
+		&extraInstall,
+		&postInstall,
+	); err != nil {
 		return "", err
 	}
 
@@ -332,7 +337,7 @@ func preparePkg(
 		Name:              nix.Name,
 		Version:           ctx.Version,
 		Installs:          map[string][]string{},
-		PostInstall:       postInstall,
+		PostInstall:       split(postInstall),
 		Archives:          map[string]Archive{},
 		SourceRoots:       map[string]string{},
 		Description:       nix.Description,
@@ -359,10 +364,14 @@ func preparePkg(
 			Sha: sha,
 		}
 
-		install, err := installs(ctx, nix, archives[0], art)
-		if err != nil {
-			return "", err
+		archInstall := split(install)
+		if install == "" {
+			archInstall, err = defaultInstall(nix, art)
+			if err != nil {
+				return "", err
+			}
 		}
+		archInstall = append(archInstall, split(extraInstall)...)
 
 		goarm := art.Goarm
 		if art.Goarch == "arm" && goarm == "" {
@@ -381,7 +390,7 @@ func preparePkg(
 			if plat == "" {
 				return "", errors.New("invalid platform: " + key)
 			}
-			data.Installs[plat] = install
+			data.Installs[plat] = archInstall
 			platforms[plat] = true
 		}
 	}
@@ -397,6 +406,7 @@ func preparePkg(
 		return !slices.Equal(data.Installs[plat], first)
 	}) {
 		data.Install = first
+		data.Installs = nil
 	}
 
 	return doBuildPkg(ctx, data)
@@ -550,34 +560,9 @@ func doBuildPkg(ctx *context.Context, data templateData) (string, error) {
 	return out.String(), nil
 }
 
-func postInstall(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	applied, err := tmpl.New(ctx).WithArtifact(art).Apply(nix.PostInstall)
-	if err != nil {
-		return nil, err
-	}
-	return split(applied), nil
-}
-
-// installs returns the install commands for the given archive.
-//
-// The install and extra_install templates always use the first archive, same as
-// post_install, so they agree with each other on every system.
-func installs(ctx *context.Context, nix config.Nix, first, art *artifact.Artifact) ([]string, error) {
-	tpl := tmpl.New(ctx).WithArtifact(first)
-
-	extraInstall, err := tpl.Apply(nix.ExtraInstall)
-	if err != nil {
-		return nil, err
-	}
-
-	install, err := tpl.Apply(nix.Install)
-	if err != nil {
-		return nil, err
-	}
-	if install != "" {
-		return append(split(install), split(extraInstall)...), nil
-	}
-
+// defaultInstall returns the commands that install the binaries of the given
+// archive, used when there is no custom install.
+func defaultInstall(nix config.Nix, art *artifact.Artifact) ([]string, error) {
 	result := []string{"mkdir -p $out/bin"}
 	binInstallFormat := binInstallFormats(nix)
 	sources := map[string]string{}
@@ -599,7 +584,7 @@ func installs(ctx *context.Context, nix config.Nix, first, art *artifact.Artifac
 		WithField("install", strings.Join(result, " ")).
 		Info("guessing install")
 
-	return append(result, split(extraInstall)...), nil
+	return result, nil
 }
 
 func binInstallFormats(nix config.Nix) []string {

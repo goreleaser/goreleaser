@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -1080,6 +1081,41 @@ func TestPreparePkgInstallPerSystem(t *testing.T) {
 		require.Contains(t, content, "cp -vr ./linux/foo $out/bin/foo")
 		require.Equal(t, 2, strings.Count(content, `touch "$out/foo_darwin_arm64.tar.gz"`))
 		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("hooks are templated once", func(t *testing.T) {
+		now := `{{ time "15:04:05.000000000" }}`
+		times := regexp.MustCompile(`\d{2}:\d{2}:\d{2}\.\d{9}`)
+
+		content := prepare(t, config.Nix{
+			Install: "echo " + now,
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.Len(t, times.FindAllString(content, -1), 1)
+
+		content = prepare(t, config.Nix{
+			ExtraInstall: "echo " + now,
+		}, map[string][]string{
+			"darwin": {"darwin/foo"},
+			"linux":  {"linux/foo"},
+		})
+		found := times.FindAllString(content, -1)
+		require.Len(t, found, 2)
+		require.Equal(t, found[0], found[1])
+	})
+
+	t.Run("blank custom install", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			Install: "{{ if false }}foo{{ end }}\n",
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.NotContains(t, content, "$out/bin")
 	})
 
 	t.Run("binaries order does not matter", func(t *testing.T) {
