@@ -302,13 +302,13 @@ func preparePkg(
 		nix.URLTemplate = url
 	}
 
-	installs, err := installs(ctx, nix, archives[0])
-	if err != nil {
-		return "", err
-	}
-
-	postInstall, err := postInstall(ctx, nix, archives[0])
-	if err != nil {
+	// Apply the hooks only once, so they are the same on every system.
+	install, extraInstall, postInstall := nix.Install, nix.ExtraInstall, nix.PostInstall
+	if err := tmpl.New(ctx).WithArtifact(archives[0]).ApplyAll(
+		&install,
+		&extraInstall,
+		&postInstall,
+	); err != nil {
 		return "", err
 	}
 
@@ -336,8 +336,8 @@ func preparePkg(
 	data := templateData{
 		Name:              nix.Name,
 		Version:           ctx.Version,
-		Install:           installs,
-		PostInstall:       postInstall,
+		Installs:          map[string][]string{},
+		PostInstall:       split(postInstall),
 		Archives:          map[string]Archive{},
 		SourceRoots:       map[string]string{},
 		Description:       nix.Description,
@@ -364,6 +364,15 @@ func preparePkg(
 			Sha: sha,
 		}
 
+		archInstall := split(install)
+		if install == "" {
+			archInstall, err = defaultInstall(nix, art)
+			if err != nil {
+				return "", err
+			}
+		}
+		archInstall = append(archInstall, split(extraInstall)...)
+
 		goarm := art.Goarm
 		if art.Goarch == "arm" && goarm == "" {
 			// non-go builders (e.g. zig) do not set Goarm.
@@ -381,6 +390,7 @@ func preparePkg(
 			if plat == "" {
 				return "", errors.New("invalid platform: " + key)
 			}
+			data.Installs[plat] = archInstall
 			platforms[plat] = true
 		}
 	}
@@ -389,6 +399,15 @@ func preparePkg(
 		data.SourceRoot = roots[0]
 	}
 	data.Platforms = slices.Sorted(maps.Keys(platforms))
+
+	// Only write the install commands per system if they are not all the same.
+	first := data.Installs[data.Platforms[0]]
+	if !slices.ContainsFunc(data.Platforms, func(plat string) bool {
+		return !slices.Equal(data.Installs[plat], first)
+	}) {
+		data.Install = first
+		data.Installs = nil
+	}
 
 	return doBuildPkg(ctx, data)
 }
@@ -541,46 +560,35 @@ func doBuildPkg(ctx *context.Context, data templateData) (string, error) {
 	return out.String(), nil
 }
 
-func postInstall(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	applied, err := tmpl.New(ctx).WithArtifact(art).Apply(nix.PostInstall)
-	if err != nil {
-		return nil, err
-	}
-	return split(applied), nil
-}
-
-func installs(ctx *context.Context, nix config.Nix, art *artifact.Artifact) ([]string, error) {
-	tpl := tmpl.New(ctx).WithArtifact(art)
-
-	extraInstall, err := tpl.Apply(nix.ExtraInstall)
-	if err != nil {
-		return nil, err
-	}
-
-	install, err := tpl.Apply(nix.Install)
-	if err != nil {
-		return nil, err
-	}
-	if install != "" {
-		return append(split(install), split(extraInstall)...), nil
-	}
-
+// defaultInstall returns the commands that install the binaries of the given
+// archive, used when there is no custom install.
+func defaultInstall(nix config.Nix, art *artifact.Artifact) ([]string, error) {
 	result := []string{"mkdir -p $out/bin"}
 	binInstallFormat := binInstallFormats(nix)
-	for _, bin := range artifact.MustExtra[[]string](*art, artifact.ExtraBinaries) {
+	sources := map[string]string{}
+	// the binaries are in the order their builds finished.
+	bins := slices.Sorted(slices.Values(artifact.MustExtra[[]string](*art, artifact.ExtraBinaries)))
+	for _, bin := range bins {
+		// the binary might be inside a folder in the archive, e.g. `bin/foo`.
+		name := path.Base(filepath.ToSlash(bin))
+		if other, ok := sources[name]; ok {
+			return nil, fmt.Errorf("%s: binaries %q and %q would both be installed as $out/bin/%s, set install to install them", art.Name, other, bin, name)
+		}
+		sources[name] = bin
 		for _, format := range binInstallFormat {
-			result = append(result, fmt.Sprintf(format, bin))
+			result = append(result, fmt.Sprintf(format, bin, name))
 		}
 	}
 
-	log.WithField("install", strings.Join(result, " ")).
+	log.WithField("archive", art.Name).
+		WithField("install", strings.Join(result, " ")).
 		Info("guessing install")
 
-	return append(result, split(extraInstall)...), nil
+	return result, nil
 }
 
 func binInstallFormats(nix config.Nix) []string {
-	formats := []string{"cp -vr ./%[1]s $out/bin/%[1]s"}
+	formats := []string{"cp -vr ./%[1]s $out/bin/%[2]s"}
 	if len(nix.Dependencies) == 0 {
 		return formats
 	}
@@ -612,7 +620,7 @@ func binInstallFormats(nix config.Nix) []string {
 	depString := strings.Join(depStrings, " ++ ")
 	return append(
 		formats,
-		"wrapProgram $out/bin/%[1]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
+		"wrapProgram $out/bin/%[2]s --prefix PATH : ${lib.makeBinPath ("+depString+")}",
 	)
 }
 

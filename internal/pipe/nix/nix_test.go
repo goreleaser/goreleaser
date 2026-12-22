@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -918,6 +919,217 @@ func TestPreparePkgInstallPhaseRunsHooks(t *testing.T) {
 	require.Contains(t, content, `  postInstall = ''
     printf 'post-install ran\n' > "$out/post-install.marker"
   '';`)
+}
+
+func TestPreparePkgBinaryInSubdirectory(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	archiveName := "foo_linux_amd64v1.tar.gz"
+	archivePath := filepath.Join(folder, "dist", archiveName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+	require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+	art := &artifact.Artifact{
+		Name:    archiveName,
+		Path:    archivePath,
+		Goos:    "linux",
+		Goarch:  "amd64",
+		Goamd64: "v1",
+		Type:    artifact.UploadableArchive,
+		Extra: map[string]any{
+			artifact.ExtraID:       "foo",
+			artifact.ExtraFormat:   "tar.gz",
+			artifact.ExtraBinaries: []string{"bin/foo"},
+		},
+	}
+	ctx.Artifacts.Add(art)
+
+	cfg := config.Nix{
+		Name:         "foo",
+		IDs:          []string{"foo"},
+		Goamd64:      "v1",
+		Dependencies: []config.NixDependency{{Name: "fish"}},
+	}
+	content, err := preparePkg(ctx, cfg, client.NewMock(), fakeHasher{archiveName: "sha"})
+	require.NoError(t, err)
+	require.Contains(t, content, `
+    mkdir -p $out/bin
+    cp -vr ./bin/foo $out/bin/foo
+    wrapProgram $out/bin/foo --prefix PATH : ${lib.makeBinPath ([ fish ])}
+`)
+
+	t.Run("same name", func(t *testing.T) {
+		art.Extra[artifact.ExtraBinaries] = []string{"bin/foo", "libexec/foo"}
+		_, err := preparePkg(ctx, cfg, client.NewMock(), fakeHasher{archiveName: "sha"})
+		require.ErrorContains(t, err, `binaries "bin/foo" and "libexec/foo" would both be installed as $out/bin/foo`)
+	})
+}
+
+func TestPreparePkgBinaryInSubdirectoryPerSystem(t *testing.T) {
+	folder := t.TempDir()
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist:        folder,
+			ProjectName: "foo",
+		},
+		testctx.WithVersion("1.2.1"),
+		testctx.WithCurrentTag("v1.2.1"),
+	)
+
+	hashes := fakeHasher{}
+	for _, goos := range []string{"darwin", "linux"} {
+		archiveName := "foo_" + goos + "_arm64.tar.gz"
+		archivePath := filepath.Join(folder, "dist", archiveName)
+		require.NoError(t, os.MkdirAll(filepath.Dir(archivePath), 0o755))
+		require.NoError(t, os.WriteFile(archivePath, nil, 0o644))
+		hashes[archiveName] = "sha-" + goos
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:   archiveName,
+			Path:   archivePath,
+			Goos:   goos,
+			Goarch: "arm64",
+			Type:   artifact.UploadableArchive,
+			Extra: map[string]any{
+				artifact.ExtraID:       "foo",
+				artifact.ExtraFormat:   "tar.gz",
+				artifact.ExtraBinaries: []string{goos + "/foo"},
+			},
+		})
+	}
+
+	content, err := preparePkg(ctx, config.Nix{
+		Name:    "foo",
+		IDs:     []string{"foo"},
+		Goamd64: "v1",
+	}, client.NewMock(), hashes)
+	require.NoError(t, err)
+	golden.RequireEqualExt(t, []byte(content), ".nix")
+}
+
+func TestPreparePkgInstallPerSystem(t *testing.T) {
+	prepare := func(tb testing.TB, nix config.Nix, binaries map[string][]string) string {
+		tb.Helper()
+		folder := tb.TempDir()
+		ctx := testctx.WrapWithCfg(
+			tb.Context(),
+			config.Project{
+				Dist:        folder,
+				ProjectName: "foo",
+			},
+			testctx.WithVersion("1.2.1"),
+			testctx.WithCurrentTag("v1.2.1"),
+		)
+		hashes := fakeHasher{}
+		for _, goos := range []string{"darwin", "linux"} {
+			archiveName := "foo_" + goos + "_arm64.tar.gz"
+			hashes[archiveName] = "sha-" + goos
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:   archiveName,
+				Path:   filepath.Join(folder, archiveName),
+				Goos:   goos,
+				Goarch: "arm64",
+				Type:   artifact.UploadableArchive,
+				Extra: map[string]any{
+					artifact.ExtraID:       "foo",
+					artifact.ExtraFormat:   "tar.gz",
+					artifact.ExtraBinaries: binaries[goos],
+				},
+			})
+		}
+		nix.Name = "foo"
+		nix.IDs = []string{"foo"}
+		nix.Goamd64 = "v1"
+		content, err := preparePkg(ctx, nix, client.NewMock(), hashes)
+		require.NoError(tb, err)
+		return content
+	}
+
+	t.Run("custom hooks use the same archive", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			Install:      `touch "$out/{{ .ArtifactName }}"`,
+			ExtraInstall: `touch "$out/{{ .ArtifactName }}.extra"`,
+			PostInstall:  `test -f "$out/{{ .ArtifactName }}"`,
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.Contains(t, content, `touch "$out/foo_darwin_arm64.tar.gz"`)
+		require.Contains(t, content, `touch "$out/foo_darwin_arm64.tar.gz.extra"`)
+		require.Contains(t, content, `test -f "$out/foo_darwin_arm64.tar.gz"`)
+		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("extra install with per system default commands", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			ExtraInstall: `touch "$out/{{ .ArtifactName }}"`,
+			PostInstall:  `test -f "$out/{{ .ArtifactName }}"`,
+		}, map[string][]string{
+			"darwin": {"darwin/foo"},
+			"linux":  {"linux/foo"},
+		})
+		require.Contains(t, content, "cp -vr ./darwin/foo $out/bin/foo")
+		require.Contains(t, content, "cp -vr ./linux/foo $out/bin/foo")
+		require.Equal(t, 2, strings.Count(content, `touch "$out/foo_darwin_arm64.tar.gz"`))
+		require.NotContains(t, content, `$out/foo_linux_arm64.tar.gz`)
+	})
+
+	t.Run("hooks are templated once", func(t *testing.T) {
+		now := `{{ time "15:04:05.000000000" }}`
+		times := regexp.MustCompile(`\d{2}:\d{2}:\d{2}\.\d{9}`)
+
+		content := prepare(t, config.Nix{
+			Install: "echo " + now,
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.Len(t, times.FindAllString(content, -1), 1)
+
+		content = prepare(t, config.Nix{
+			ExtraInstall: "echo " + now,
+		}, map[string][]string{
+			"darwin": {"darwin/foo"},
+			"linux":  {"linux/foo"},
+		})
+		found := times.FindAllString(content, -1)
+		require.Len(t, found, 2)
+		require.Equal(t, found[0], found[1])
+	})
+
+	t.Run("blank custom install", func(t *testing.T) {
+		content := prepare(t, config.Nix{
+			Install: "{{ if false }}foo{{ end }}\n",
+		}, map[string][]string{
+			"darwin": {"foo"},
+			"linux":  {"foo"},
+		})
+		require.NotContains(t, content, "installMap")
+		require.NotContains(t, content, "$out/bin")
+	})
+
+	t.Run("binaries order does not matter", func(t *testing.T) {
+		sorted := prepare(t, config.Nix{}, map[string][]string{
+			"darwin": {"bin/bar", "bin/foo"},
+			"linux":  {"bin/bar", "bin/foo"},
+		})
+		reversed := prepare(t, config.Nix{}, map[string][]string{
+			"darwin": {"bin/bar", "bin/foo"},
+			"linux":  {"bin/foo", "bin/bar"},
+		})
+		require.NotContains(t, sorted, "installMap")
+		require.Equal(t, sorted, reversed)
+	})
 }
 
 func TestPreparePkgArmWithoutGoarm(t *testing.T) {

@@ -1,1 +1,1 @@
-cp -vr ./%[1]s $out/bin/%[1]s
+cp -vr ./%[1]s $out/bin/%[2]s

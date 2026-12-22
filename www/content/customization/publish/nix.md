@@ -93,7 +93,7 @@ nix:
 
     # Custom install script.
     #
-    # Default: 'mkdir -p $out/bin; cp -vr $binary $out/bin/$binary', and
+    # Default: 'mkdir -p $out/bin; cp -vr $binary $out/bin/$(basename $binary)', and
     #   `makeWrapper` if `dependencies` were provided.
     # Templates: allowed.
     install: |
