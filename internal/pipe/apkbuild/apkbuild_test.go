@@ -585,6 +585,8 @@ func TestPublishSharedRepository(t *testing.T) {
 		"first skip_upload":          {urls: [2]string{"skip", ""}},
 		"same path with credentials": {urls: [2]string{credURL, credURL}},
 		"same path file url":         {urls: [2]string{"", "file"}},
+		"same path file url slashes": {urls: [2]string{"", "file slashes"}},
+		"same path relative":         {urls: [2]string{"", "relative"}},
 		"first without key":          {urls: [2]string{"nokey", ""}},
 		"same path escaped file url": {urls: [2]string{"", "escaped"}, space: true},
 		"same path localhost url":    {urls: [2]string{"", "localhost"}, space: true, posix: true},
@@ -609,6 +611,7 @@ func TestPublishSharedRepository(t *testing.T) {
 				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", repo)
 				require.NoError(t, err)
 			}
+			dist := t.TempDir()
 			key := testlib.MakeNewSSHKey(t, "")
 			apk := func(name, url, dir string) config.APKBuild {
 				var skip string
@@ -618,6 +621,13 @@ func TestPublishSharedRepository(t *testing.T) {
 					url = repo
 				case "file":
 					url = "file://" + repo
+				case "file slashes":
+					url = "file:///" + strings.TrimPrefix(repo, "/")
+				case "relative":
+					// Git resolves it from the directory that contains the checkouts.
+					rel, err := filepath.Rel(filepath.Join(dist, "git"), repo)
+					require.NoError(t, err)
+					url = filepath.ToSlash(rel)
 				case "escaped":
 					url = "file://" + strings.ReplaceAll(repo, " ", "%20")
 				case "localhost", "LOCALHOST", "example.invalid":
@@ -655,7 +665,7 @@ func TestPublishSharedRepository(t *testing.T) {
 			ctx := testctx.WrapWithCfg(
 				t.Context(),
 				config.Project{
-					Dist:        t.TempDir(),
+					Dist:        dist,
 					ProjectName: "foo",
 					APKBuilds: []config.APKBuild{
 						apk("foo", tc.urls[0], tc.dirs[0]),
@@ -683,11 +693,13 @@ func TestPublishSharedRepository(t *testing.T) {
 
 			err := Pipe{}.Publish(ctx)
 			switch name {
-			case "same path", "same path templated", "same path file url", "same path escaped file url",
+			case "same path", "same path templated", "same path file url", "same path file url slashes", "same path relative", "same path escaped file url",
 				"same path localhost url", "same path uppercase host", "same path other host", "same path without .git",
 				"same path symlink", "same path symlink parent", "same path backslash dir":
 				require.ErrorContains(t, err, fmt.Sprintf(`apkbuilds "foo" and "bar" both publish %s to `, path.Join(tc.dirs[0], "APKBUILD")))
-				require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
+				if tc.urls[1] != "relative" {
+					require.Contains(t, err.Error(), strings.ReplaceAll(repo, " ", "%20"))
+				}
 				_, err = git.Run(t.Context(), "--git-dir", repo, "rev-parse", "--verify", "master")
 				require.Error(t, err, "nothing should be pushed")
 			case "dir is a file":
@@ -709,13 +721,71 @@ func TestPublishSharedRepository(t *testing.T) {
 	}
 }
 
+func TestPublishDirectoryOutsideRepository(t *testing.T) {
+	for dir, wantErr := range map[string]bool{
+		"../esc":            true,
+		"testing/../../esc": true,
+		"/../ok":            false,
+		"testing/../ok":     false,
+		"/ok":               false,
+	} {
+		t.Run(dir, func(t *testing.T) {
+			repo := testlib.GitMakeBareRepository(t)
+			ctx := testctx.WrapWithCfg(
+				t.Context(),
+				config.Project{
+					Dist:        t.TempDir(),
+					ProjectName: "foo",
+					APKBuilds: []config.APKBuild{{
+						Name:        "foo",
+						Description: "foo package",
+						Homepage:    "https://example.com",
+						License:     "MIT",
+						URLTemplate: "https://example.com/{{ .ArtifactName }}",
+						GitURL:      repo,
+						PrivateKey:  testlib.MakeNewSSHKey(t, ""),
+						Directory:   dir,
+					}},
+				},
+				testctx.WithCurrentTag("v1.0.0"),
+				testctx.WithVersion("1.0.0"),
+			)
+			addArtifact(t, ctx, artifact.Artifact{
+				Name:    "foo_linux_amd64",
+				Goos:    "linux",
+				Goarch:  "amd64",
+				Goamd64: "v1",
+				Type:    artifact.UploadableBinary,
+				Extra: map[string]any{
+					artifact.ExtraID:     "foo",
+					artifact.ExtraFormat: "binary",
+					artifact.ExtraBinary: "foo",
+				},
+			})
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.NoError(t, runAll(ctx, client.NewMock()))
+
+			err := Pipe{}.Publish(ctx)
+			if wantErr {
+				require.EqualError(t, err, fmt.Sprintf("directory %q is outside the repository", dir))
+				require.NoDirExists(t, filepath.Join(ctx.Config.Dist, "git"))
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, catBareFile(t, repo, "master", "ok/APKBUILD"), `pkgdesc='foo package'`)
+		})
+	}
+}
+
 func TestPublishPathAliases(t *testing.T) {
 	for name, tc := range map[string]struct {
 		dirs, repos [2]string
+		relative    bool
 	}{
-		"directory case":    {dirs: [2]string{"Testing", "testing"}, repos: [2]string{"pkg.git", "pkg.git"}},
-		"directory unicode": {dirs: [2]string{"caf\u00e9", "cafe\u0301"}, repos: [2]string{"pkg.git", "pkg.git"}},
-		"repository case":   {dirs: [2]string{"testing", "testing"}, repos: [2]string{"pkg.git", "PKG.git"}},
+		"directory case":           {dirs: [2]string{"Testing", "testing"}, repos: [2]string{"pkg.git", "pkg.git"}},
+		"directory unicode":        {dirs: [2]string{"caf\u00e9", "cafe\u0301"}, repos: [2]string{"pkg.git", "pkg.git"}},
+		"repository case":          {dirs: [2]string{"testing", "testing"}, repos: [2]string{"pkg.git", "PKG.git"}},
+		"relative repository case": {dirs: [2]string{"testing", "testing"}, repos: [2]string{"pkg.git", "PKG.git"}, relative: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.ToSlash(t.TempDir())
@@ -724,25 +794,32 @@ func TestPublishPathAliases(t *testing.T) {
 			_, err := os.Stat(filepath.Join(root, "probe", tc.repos[1], tc.dirs[1]))
 			aliased := err == nil
 
+			dist := t.TempDir()
 			key := testlib.MakeNewSSHKey(t, "")
 			var apks []config.APKBuild
 			for i, repo := range tc.repos {
 				_, err := git.Run(t.Context(), "-c", "init.defaultBranch=master", "init", "--bare", root+"/"+repo)
 				require.NoError(t, err)
+				url := root + "/" + repo
+				if tc.relative {
+					rel, err := filepath.Rel(filepath.Join(dist, "git"), url)
+					require.NoError(t, err)
+					url = filepath.ToSlash(rel)
+				}
 				apks = append(apks, config.APKBuild{
 					Name:        fmt.Sprintf("foo%d", i),
 					Description: fmt.Sprintf("Package %d", i),
 					Homepage:    "https://example.com",
 					License:     "MIT",
 					URLTemplate: "https://example.com/{{ .ArtifactName }}",
-					GitURL:      root + "/" + repo,
+					GitURL:      url,
 					PrivateKey:  key,
 					Directory:   tc.dirs[i],
 				})
 			}
 			ctx := testctx.WrapWithCfg(
 				t.Context(),
-				config.Project{Dist: t.TempDir(), ProjectName: "foo", APKBuilds: apks},
+				config.Project{Dist: dist, ProjectName: "foo", APKBuilds: apks},
 				testctx.WithCurrentTag("v1.0.0"),
 				testctx.WithVersion("1.0.0"),
 			)

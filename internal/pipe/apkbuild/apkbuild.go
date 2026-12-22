@@ -541,6 +541,10 @@ func publishConfig(ctx *context.Context, file *artifact.Artifact) (config.APKBui
 	if key == "" {
 		return cfg, pipe.Skip("apkbuild.private_key is empty")
 	}
+	// The git client accepts a leading slash, and writes wherever ".." leads.
+	if !filepath.IsLocal(strings.TrimLeft(filepath.ToSlash(path.Join(cfg.Directory, file.Name)), "/")) {
+		return cfg, fmt.Errorf("directory %q is outside the repository", cfg.Directory)
+	}
 	return cfg, nil
 }
 
@@ -551,7 +555,10 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 	if len(uploads) < 2 {
 		return nil
 	}
-	parent := filepath.Join(ctx.Config.Dist, "git")
+	parent, err := filepath.Abs(filepath.Join(ctx.Config.Dist, "git"))
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
@@ -567,7 +574,7 @@ func checkSharedPaths(ctx *context.Context, uploads []upload) (err error) {
 	}
 	var repos []repository
 	for _, u := range uploads {
-		repo := repository{path: localRepoPath(ctx, u.cfg.GitURL)}
+		repo := repository{path: localRepoPath(ctx, parent, u.cfg.GitURL)}
 		if filepath.IsAbs(repo.path) {
 			repo.info, _ = os.Stat(repo.path) // the clone reports a missing repository
 		}
@@ -618,7 +625,8 @@ func repoFilePath(dir, name string) string {
 }
 
 // localRepoPath makes the local paths and file:// URLs of a repository compare equal.
-func localRepoPath(ctx *context.Context, raw string) string {
+// Git clones from parent, so relative paths start there.
+func localRepoPath(ctx *context.Context, parent, raw string) string {
 	p := raw
 	if rest, ok := strings.CutPrefix(raw, "file://"); ok {
 		unescaped, err := url.PathUnescape(rest)
@@ -630,9 +638,19 @@ func localRepoPath(ctx *context.Context, raw string) string {
 		if i := strings.IndexByte(p, '/'); i > 0 && runtime.GOOS != "windows" {
 			p = p[i:]
 		}
-	}
-	if !filepath.IsAbs(p) {
+		// On Windows, file:///C:/repo and file://C:/repo are the same path.
+		if drive := strings.TrimPrefix(p, "/"); filepath.VolumeName(drive) != "" {
+			p = drive
+		}
+		if !filepath.IsAbs(p) {
+			return raw
+		}
+	} else if strings.Contains(p, "://") {
 		return raw
+	}
+	relative := !filepath.IsAbs(p)
+	if relative {
+		p = parent + "/" + p
 	}
 	// Do not clean the path: it would drop a ".." that follows a symlink.
 	p = strings.TrimRight(filepath.ToSlash(p), "/")
@@ -641,6 +659,9 @@ func localRepoPath(ctx *context.Context, raw string) string {
 		if dir, err := git.Run(ctx, "rev-parse", "--resolve-git-dir", p+suffix); err == nil {
 			return strings.TrimSuffix(dir, "\n")
 		}
+	}
+	if relative {
+		return raw // it can be an scp-like address, such as host:repo.git
 	}
 	return filepath.Clean(p)
 }
