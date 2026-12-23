@@ -88,12 +88,8 @@ func NewGitHubReleaseNotesGenerator(ctx *context.Context, token string) (Release
 
 // newGitHub returns a github client implementation.
 func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
-	ts := oauth2.StaticTokenSource(
-		&oauth2.Token{AccessToken: token},
-	)
-
-	httpClient := oauth2.NewClient(ctx, ts)
-	base := httpClient.Transport.(*oauth2.Transport).Base
+	httpClient := oauth2.NewClient(ctx, nil)
+	base := httpClient.Transport
 	if base == nil || reflect.ValueOf(base).IsNil() {
 		base = http.DefaultTransport
 	}
@@ -103,11 +99,6 @@ func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
 		InsecureSkipVerify: ctx.Config.GitHubURLs.SkipTLSVerify,
 	}
 	transport.Proxy = http.ProxyFromEnvironment
-	httpClient.Transport.(*oauth2.Transport).Base = transport
-	if token == "" {
-		// An empty bearer header gets 401 where an anonymous request works.
-		httpClient.Transport = transport
-	}
 
 	baseURL, err := tmpl.New(ctx).Apply(ctx.Config.GitHubURLs.API)
 	if err != nil {
@@ -119,8 +110,14 @@ func newGitHub(ctx *context.Context, token string) (*githubClient, error) {
 	}
 
 	opts := []github.ClientOptionsFunc{
-		github.WithHTTPClient(httpClient),
+		github.WithTransport(transport),
 		github.WithMaxSecondaryRateLimitRetryAfterDuration(maxSecondaryRateLimitWait),
+	}
+	if httpClient.Timeout > 0 {
+		opts = append(opts, github.WithTimeout(httpClient.Timeout))
+	}
+	if token != "" {
+		opts = append(opts, github.WithAuthToken(token))
 	}
 	if baseURL != "" {
 		if uploadURL == "" {

@@ -3062,7 +3062,7 @@ func githubTestClient(t *testing.T, handler http.HandlerFunc, opts ...github.Cli
 	t.Helper()
 	transport := &githubTestTransport{handler: handler}
 	api, err := github.NewClient(append(
-		[]github.ClientOptionsFunc{github.WithHTTPClient(&http.Client{Transport: transport})},
+		[]github.ClientOptionsFunc{github.WithTransport(transport)},
 		opts...,
 	)...)
 	require.NoError(t, err)
