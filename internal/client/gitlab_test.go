@@ -1044,6 +1044,54 @@ func TestGitLabCheckUseJobToken(t *testing.T) {
 	}
 }
 
+func TestGitLabProjectIDWithoutOwner(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		if serveGitLabVersion(w, r) {
+			return
+		}
+
+		switch r.URL.Path {
+		case "/api/v4/projects/123456789":
+			_, err := io.Copy(w, strings.NewReader(`{ "default_branch": "main" }`))
+			assert.NoError(t, err)
+		case "/api/v4/projects/123456789/merge_requests":
+			_, err := io.Copy(w, strings.NewReader(`{"web_url": "https://gitlab.com/someone/something/merge_requests/1"}`))
+			assert.NoError(t, err)
+		case "/api/v4/projects/123456789/milestones":
+			serveTestFile(t, w, "testdata/gitlab/milestones.json")
+		case "/api/v4/projects/123456789/milestones/12":
+			serveTestFile(t, w, "testdata/gitlab/milestone.json")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			t.Error("unhandled request: " + r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		GitLabURLs: config.GitLabURLs{
+			API: srv.URL,
+		},
+	})
+	client, err := newGitLab(ctx, "test-token")
+	require.NoError(t, err)
+
+	repo := Repo{Name: "123456789"}
+
+	t.Run("open pull request", func(t *testing.T) {
+		t.Parallel()
+		head := Repo{Name: repo.Name, Branch: "foo"}
+		require.NoError(t, prErr(client.OpenPullRequest(ctx, Repo{}, head, "some title", false)))
+	})
+
+	t.Run("close milestone", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, client.CloseMilestone(ctx, repo, "10.0"))
+	})
+}
+
 func TestGitLabOpenPullRequestCrossRepo(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

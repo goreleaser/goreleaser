@@ -290,7 +290,7 @@ func (c *gitlabClient) CloseMilestone(ctx *context.Context, repo Repo, title str
 
 	_, _, err = gitlabDo(ctx, func() (*gitlab.Milestone, *gitlab.Response, error) {
 		return c.client.Milestones.UpdateMilestone(
-			repo.String(),
+			gitlabProjectID(repo),
 			milestone.ID,
 			opts,
 		)
@@ -845,7 +845,7 @@ func (c *gitlabClient) getMilestoneByTitle(ctx *context.Context, repo Repo, titl
 
 	for {
 		milestones, resp, err := gitlabDo(ctx, func() ([]*gitlab.Milestone, *gitlab.Response, error) {
-			return c.client.Milestones.ListMilestones(repo.String(), opts)
+			return c.client.Milestones.ListMilestones(gitlabProjectID(repo), opts)
 		})
 		if err != nil {
 			return nil, err
@@ -948,7 +948,7 @@ func (c *gitlabClient) OpenPullRequest(
 	}
 
 	pr, _, err := gitlabDo(ctx, func() (*gitlab.MergeRequest, *gitlab.Response, error) {
-		return c.client.MergeRequests.CreateMergeRequest(fmt.Sprintf("%s/%s", head.Owner, head.Name), mrOptions)
+		return c.client.MergeRequests.CreateMergeRequest(gitlabProjectID(head), mrOptions)
 	})
 	if err != nil {
 		return "", fmt.Errorf("could not create pull request: %w", err)
