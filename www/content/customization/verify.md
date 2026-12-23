@@ -106,7 +106,8 @@ verify:
 ```
 
 The `retry` block uses the same shape as the
-[global retry configuration](/customization/general/retry/).
+[global retry configuration](/customization/general/retry/), and any field you
+do not set falls back to it.
 
 ### Available variable names
 
