@@ -77,14 +77,23 @@ Homebrew reads before it pours a bottle: its download and installed size, the
 executables in it, and what it was built for. The bottles are still uploaded to
 the release.
 
-A version's tag is never moved to other bottles, because a formula already in
-the tap finds its bottle by checksum in that tag's index. Pushing the same
-bottles again is harmless. If a release of the same version builds different
-bottles, GoReleaser fails, unless `release.replace_existing_artifacts` is set:
-then they go up as the next bottle rebuild (`<version>-1`, `<version>-2`, …), as
-Homebrew republishes a bottle, and the formula names that `rebuild`. The
-formula published before keeps pouring its own bottles until the tap is
-updated.
+A release does not move a version's tag to other bottles, because a formula
+already in the tap finds its bottle by checksum in that tag's index. Pushing
+the same bottles again is harmless. If a release of the same version builds
+different bottles, GoReleaser fails, unless `release.replace_existing_artifacts`
+is set: then they go up as the next bottle rebuild (`<version>-1`,
+`<version>-2`, …), as Homebrew republishes a bottle, and the formula names that
+`rebuild`. The formula published before keeps pouring its own bottles until the
+tap is updated.
+
+> [!WARNING]
+> Run one release of a version at a time. GoReleaser picks the bottle rebuild
+> by reading the tags that already exist, and the registry cannot lock a tag,
+> so two jobs publishing different bottles for the same version at once can
+> both pick the same rebuild. The second push then moves that tag, and the
+> formula the first job wrote can no longer find its bottles. If your CI can
+> start more than one release of a version, serialize them, for example with a
+> GitHub Actions `concurrency` group keyed on the tag.
 
 GoReleaser logs in with your Docker credentials (`docker login ghcr.io`), or
 with `GITHUB_TOKEN` when there are none. The token needs the `packages: write`

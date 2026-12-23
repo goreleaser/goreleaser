@@ -125,10 +125,16 @@ const maxRebuild = 100
 //
 // A published formula finds its bottle by looking its checksum up in the
 // index its version tag names, so moving that tag to other bottles breaks it,
-// even while the old bottle's blob is still there. So a tag is never moved:
-// bottles that differ from the ones a tag already lists go up as the next
-// rebuild instead, the way Homebrew republishes a bottle, and every formula
-// written before keeps working.
+// even while the old bottle's blob is still there. So a release does not move
+// a tag: bottles that differ from the ones a tag already lists go up as the
+// next rebuild instead, the way Homebrew republishes a bottle, and every
+// formula written before keeps working.
+//
+// That holds for one release at a time only. The rebuild is chosen by reading
+// the tags, and the push is an unconditional manifest PUT, because the
+// distribution spec has no conditional one, so two concurrent releases of the
+// same version with different bottles can both choose the same rebuild and the
+// later push moves its tag. The docs ask users to serialize such releases.
 func pushBottles(ctx *context.Context, cfg config.HomebrewBottle, registry string) (int, error) {
 	repo, err := name.NewRepository(fmt.Sprintf("%s/%s/%s", registry, cfg.Bottles.GitHubPackages, packagesImage(cfg.Name)))
 	if err != nil {
