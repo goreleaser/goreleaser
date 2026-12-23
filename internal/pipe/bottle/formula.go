@@ -368,7 +368,7 @@ func installFor(ctx *context.Context, cfg config.HomebrewBottle) ([]string, erro
 	}
 	var lines []string
 	for _, name := range names {
-		l, err := goBuildLines(ctx, cfg.Name, byName[name])
+		l, err := goBuildLines(ctx, cfg, byName[name])
 		if err != nil {
 			return nil, err
 		}
@@ -378,13 +378,13 @@ func installFor(ctx *context.Context, cfg config.HomebrewBottle) ([]string, erro
 }
 
 // buildIDs returns the ids of the builds that produced b: its own, or for a
-// universal binary, each of its slices'.
-func buildIDs(b *artifact.Artifact) []string {
+// universal binary, each bottled slice's.
+func buildIDs(b *artifact.Artifact, cfg config.HomebrewBottle) []string {
 	if b.Type != artifact.UniversalBinary {
 		return []string{artifact.BuildID(*b)}
 	}
 	var ids []string
-	for _, s := range artifact.ExtraOr(*b, artifact.ExtraSlices, []artifact.UniversalSlice{}) {
+	for _, s := range bottledSlices(b, cfg) {
 		ids = append(ids, cmp.Or(s.BuildID, artifact.BuildID(*b)))
 	}
 	if len(ids) == 0 {
@@ -393,19 +393,37 @@ func buildIDs(b *artifact.Artifact) []string {
 	return ids
 }
 
+// commandNames returns the names b was built under, without the extension:
+// its own, or for a universal binary, each bottled slice's, which a
+// replacing name_template does not change.
+func commandNames(b *artifact.Artifact, cfg config.HomebrewBottle) []string {
+	ext := artifact.ExtraOr(*b, artifact.ExtraExt, "")
+	if b.Type != artifact.UniversalBinary {
+		return []string{strings.TrimSuffix(b.Name, ext)}
+	}
+	var names []string
+	for _, s := range bottledSlices(b, cfg) {
+		names = append(names, strings.TrimSuffix(cmp.Or(s.Name, b.Name), ext))
+	}
+	if len(names) == 0 {
+		return []string{strings.TrimSuffix(b.Name, ext)}
+	}
+	return names
+}
+
 // goBuildLines returns the go build for one binary name. bins are that
 // binary's artifacts for every bottled target, all from the same build.
-func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifact) ([]string, error) {
+func goBuildLines(ctx *context.Context, cfg config.HomebrewBottle, bins []*artifact.Artifact) ([]string, error) {
 	bin := bins[0]
 	// The formula has one go build per binary name, so every target must
 	// come from the same build: two builds can share a binary name for
 	// disjoint targets with different main packages. The build is the one
-	// that produced each binary or universal slice, not the ExtraID that
-	// selects it, which a universal binary and a multi-command build set to
-	// their own.
+	// that produced each binary or bottled universal slice, not the ExtraID
+	// that selects it, which a universal binary and a multi-command build
+	// set to their own.
 	var ids []string
 	for _, b := range bins {
-		ids = append(ids, buildIDs(b)...)
+		ids = append(ids, buildIDs(b, cfg)...)
 	}
 	id := ids[0]
 	for _, other := range ids[1:] {
@@ -427,7 +445,7 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 
 	var targets []targetBuild
 	for _, b := range bins {
-		tb, err := targetBuilds(ctx, id, build, b)
+		tb, err := targetBuilds(ctx, cfg, id, build, b)
 		if err != nil {
 			return nil, err
 		}
@@ -456,8 +474,19 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 	main := cmp.Or(build.UnproxiedMain, build.Main, ".")
 	if strings.HasSuffix(main, "/...") {
 		// go build -o <file> rejects a pattern matching several packages,
-		// so build the main package GoReleaser resolved for this binary.
-		resolved, err := resolveMain(dir, main, bin)
+		// so build the main package GoReleaser resolved for this binary:
+		// the command each target was built as, which a universal binary's
+		// name_template may have renamed. The output keeps the bottled name.
+		var cmds []string
+		for _, b := range bins {
+			cmds = append(cmds, commandNames(b, cfg)...)
+		}
+		for _, other := range cmds[1:] {
+			if other != cmds[0] {
+				return nil, fmt.Errorf("binary %q is built from commands %q and %q, which a single formula cannot reproduce; set install", bin.Name, cmds[0], other)
+			}
+		}
+		resolved, err := resolveMain(dir, main, cmds[0])
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w; set install", id, err)
 		}
@@ -489,7 +518,7 @@ func goBuildLines(ctx *context.Context, formula string, bins []*artifact.Artifac
 		args = append(args, "ldflags:")
 	}
 	// std_go_args writes to bin/<formula name> by default.
-	if bin.Name != formula {
+	if bin.Name != cfg.Name {
 		args = append(args, fmt.Sprintf("output: bin/%s", rubyQuote(bin.Name)))
 	}
 	stdArgs := "*std_go_args"
@@ -541,33 +570,34 @@ type targetBuild struct {
 	env    []string // build.env, rendered as the Go builder rendered it
 }
 
-// targetBuilds returns every Go build that produced b: its own target for a
-// binary, and each darwin target of the build for a universal binary, which
-// records no target because it merges the darwin slices.
-func targetBuilds(ctx *context.Context, id string, build config.Build, b *artifact.Artifact) ([]targetBuild, error) {
+// targetBuilds returns every Go build that produced a bottled b: its own
+// target for a binary, and the target of each bottled slice for a universal
+// binary, whose own target is darwin_all. A slice the bottle CPU filter
+// leaves out is not in any bottle, so the formula need not reproduce it.
+func targetBuilds(ctx *context.Context, cfg config.HomebrewBottle, id string, build config.Build, b *artifact.Artifact) ([]targetBuild, error) {
 	if b.Type != artifact.UniversalBinary {
 		if b.Target == "" {
 			return nil, fmt.Errorf("build %q: binary %q has no build target; set install", id, b.Name)
 		}
-		tb, err := newTargetBuild(ctx, build, b, b.Target)
+		tb, err := newTargetBuild(ctx, build, b, b.Target, "")
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w", id, err)
 		}
 		return []targetBuild{tb}, nil
 	}
 	var tbs []targetBuild
-	for _, target := range build.Targets {
-		if !strings.HasPrefix(target, "darwin_") {
-			continue
+	for _, s := range bottledSlices(b, cfg) {
+		if s.Target == "" {
+			return nil, fmt.Errorf("build %q: universal binary %q does not record the target of its %s slice; set install", id, b.Name, s.Goarch)
 		}
-		tb, err := newTargetBuild(ctx, build, b, target)
+		tb, err := newTargetBuild(ctx, build, b, s.Target, s.Name)
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w", id, err)
 		}
 		tbs = append(tbs, tb)
 	}
 	if len(tbs) == 0 {
-		return nil, fmt.Errorf("build %q: no darwin target for universal binary %q; set install", id, b.Name)
+		return nil, fmt.Errorf("build %q: universal binary %q has no bottled slice; set install", id, b.Name)
 	}
 	return tbs, nil
 }
@@ -577,9 +607,9 @@ func targetBuilds(ctx *context.Context, id string, build config.Build, b *artifa
 // on the template's env, and tmpl.New shares ctx.Env, so one target's value
 // would otherwise be read back by the next), with the target's build options
 // (.Name, .Path, .Ext, .Target) and the fields of the binary that build
-// produced. For a universal binary that is the slice, rebuilt from b and the
-// target.
-func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifact, target string) (targetBuild, error) {
+// produced. For a universal binary that is the slice, rebuilt from b, the
+// target and the slice's recorded name, when there is one.
+func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifact, target, sliceName string) (targetBuild, error) {
 	parsed, err := golang.Default.Parse(target)
 	if err != nil {
 		return targetBuild{}, fmt.Errorf("%w; set install", err)
@@ -594,9 +624,10 @@ func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifa
 		// The universal binary's Extra is a copy of one slice's, so its
 		// ExtraBinary names that slice. Rebuild Extra as the Go builder sets
 		// it for this target, so .Binary is this slice's own.
+		name := cmp.Or(sliceName, opts.Name)
 		bin = &artifact.Artifact{
 			Type:    artifact.Binary,
-			Name:    opts.Name,
+			Name:    name,
 			Path:    opts.Path,
 			Goos:    t.Goos,
 			Goarch:  t.Goarch,
@@ -604,7 +635,7 @@ func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifa
 			Goarm64: t.Goarm64,
 			Target:  t.Target,
 			Extra: map[string]any{
-				artifact.ExtraBinary:  strings.TrimSuffix(filepath.Base(opts.Name), opts.Ext),
+				artifact.ExtraBinary:  strings.TrimSuffix(filepath.Base(name), opts.Ext),
 				artifact.ExtraExt:     opts.Ext,
 				artifact.ExtraID:      build.ID,
 				artifact.ExtraBuilder: "go",
@@ -737,13 +768,12 @@ func splitQuotedRaw(s string) ([]string, bool) {
 }
 
 // resolveMain returns the main package an ellipsis pattern resolved to for
-// bin, the same way the Go builder names the binaries it finds.
-func resolveMain(dir, pattern string, bin *artifact.Artifact) (string, error) {
+// the command name, the same way the Go builder names the binaries it finds.
+func resolveMain(dir, pattern, name string) (string, error) {
 	mains, err := gomain.All(dir, pattern)
 	if err != nil {
 		return "", err
 	}
-	name := strings.TrimSuffix(bin.Name, artifact.ExtraOr(*bin, artifact.ExtraExt, ""))
 	pkg, ok := mains[name]
 	if !ok {
 		return "", fmt.Errorf("%q matches no main package named %q", pattern, name)

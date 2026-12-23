@@ -190,6 +190,7 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 			Goamd64: f.Goamd64,
 			Goarm64: f.Goarm64,
 			Target:  f.Target,
+			Name:    f.Name,
 			BuildID: artifact.BuildID(*f),
 		})
 		inputs = append(inputs, input{

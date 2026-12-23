@@ -159,19 +159,29 @@ func universalTags(art *artifact.Artifact, cfg config.HomebrewBottle) ([]string,
 	if len(merged) == 0 {
 		return nil, fmt.Errorf("universal binary %s does not record its slices", art.Path)
 	}
-	eligible := byCPU(cfg)
 	var tags []string
-	for _, s := range merged {
+	for _, s := range bottledSlices(art, cfg) {
+		tags = append(tags, tagsFor(art.Goos, s.Goarch, cfg.Bottles.MacOS)...)
+	}
+	return tags, nil
+}
+
+// bottledSlices returns the slices of a universal binary that cfg bottles:
+// those byCPU accepts. The formula reproduces only these.
+func bottledSlices(art *artifact.Artifact, cfg config.HomebrewBottle) []artifact.UniversalSlice {
+	eligible := byCPU(cfg)
+	var out []artifact.UniversalSlice
+	for _, s := range artifact.ExtraOr(*art, artifact.ExtraSlices, []artifact.UniversalSlice{}) {
 		if eligible(&artifact.Artifact{
 			Goos:    art.Goos,
 			Goarch:  s.Goarch,
 			Goamd64: s.Goamd64,
 			Goarm64: s.Goarm64,
 		}) {
-			tags = append(tags, tagsFor(art.Goos, s.Goarch, cfg.Bottles.MacOS)...)
+			out = append(out, s)
 		}
 	}
-	return tags, nil
+	return out
 }
 
 // bottleFilename is the asset name Homebrew downloads from a non-GitHub

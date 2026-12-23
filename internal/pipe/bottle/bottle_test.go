@@ -2,6 +2,7 @@ package bottle
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"debug/macho"
 	"encoding/binary"
@@ -662,8 +663,8 @@ func TestFormulaBuildOptionsInEnv(t *testing.T) {
 }
 
 // TestFormulaReplacingUniversalBinary renders CGO_ENABLED for a universal
-// binary that replaced the darwin slices. It records no target, so the
-// formula renders each darwin target of the build, as the slices were built.
+// binary that replaced the darwin slices. Its own target is darwin_all, so
+// the formula renders the recorded target of each slice, as it was built.
 func TestFormulaReplacingUniversalBinary(t *testing.T) {
 	for name, tt := range map[string]struct {
 		env     []string
@@ -693,7 +694,10 @@ func TestFormulaReplacingUniversalBinary(t *testing.T) {
 					artifact.ExtraID:       "foo",
 					artifact.ExtraBinary:   "foo",
 					artifact.ExtraReplaces: true,
-					artifact.ExtraSlices:   []artifact.UniversalSlice{{Goarch: "amd64", Goamd64: "v1"}, {Goarch: "arm64", Goarm64: "v8.0"}},
+					artifact.ExtraSlices: []artifact.UniversalSlice{
+						{Goarch: "amd64", Goamd64: "v1", Target: "darwin_amd64_v1"},
+						{Goarch: "arm64", Goarm64: "v8.0", Target: "darwin_arm64_v8.0"},
+					},
 				},
 			})
 			require.NoError(t, Archive{}.Run(ctx))
@@ -740,13 +744,122 @@ func TestFormulaUniversalBinarySliceBinary(t *testing.T) {
 			artifact.ExtraExt:      "",
 			artifact.ExtraBuilder:  "go",
 			artifact.ExtraReplaces: true,
-			artifact.ExtraSlices:   []artifact.UniversalSlice{{Goarch: "amd64", Goamd64: "v1"}, {Goarch: "arm64", Goarm64: "v8.0"}},
+			artifact.ExtraSlices: []artifact.UniversalSlice{
+				{Goarch: "amd64", Goamd64: "v1", Target: "darwin_amd64_v1"},
+				{Goarch: "arm64", Goarm64: "v8.0", Target: "darwin_arm64_v8.0"},
+			},
 		},
 	})
 	require.NoError(t, Archive{}.Run(ctx))
 	_, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
 	require.ErrorContains(t, err, "different CGO_ENABLED per target")
 	require.ErrorContains(t, err, "set install")
+}
+
+// addUniversal replaces the darwin binaries with a universal binary named
+// name, merged from slices.
+func addUniversal(t *testing.T, ctx *context.Context, name string, slices []artifact.UniversalSlice) {
+	t.Helper()
+	require.NoError(t, ctx.Artifacts.Remove(artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("darwin"))))
+	path := filepath.Join(ctx.Config.Dist, name+"_darwin_all", name)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("universal"), 0o755))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Type:   artifact.UniversalBinary,
+		Name:   name,
+		Path:   path,
+		Goos:   "darwin",
+		Goarch: "all",
+		Extra: map[string]any{
+			artifact.ExtraID:       "foo",
+			artifact.ExtraBinary:   name,
+			artifact.ExtraExt:      "",
+			artifact.ExtraBuilder:  "go",
+			artifact.ExtraReplaces: true,
+			artifact.ExtraSlices:   slices,
+		},
+	})
+}
+
+// TestFormulaUniversalBinaryUnbottledSlice checks only the slices that get a
+// bottle tag. With goamd64 left at v1, a v3 Intel slice is in no bottle, so
+// its ldflags and its build do not have to match the bottled slices'.
+func TestFormulaUniversalBinaryUnbottledSlice(t *testing.T) {
+	for name, intelBuild := range map[string]string{
+		"ldflags": "",
+		"build":   "other",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Config.Builds[0].Ldflags = []string{"-X main.version={{ .Version }}", `{{ if eq .Env.GOAMD64 "v3" }}-X main.cpu=v3{{ end }}`}
+			ctx.Config.Builds[0].Targets = []string{"darwin_amd64_v3", "darwin_arm64_v8.0", "linux_amd64_v1", "linux_arm64_v8.0"}
+			addUniversal(t, ctx, "foo", []artifact.UniversalSlice{
+				{Goarch: "amd64", Goamd64: "v3", Target: "darwin_amd64_v3", Name: "foo", BuildID: cmp.Or(intelBuild, "foo")},
+				{Goarch: "arm64", Goarm64: "v8.0", Target: "darwin_arm64_v8.0", Name: "foo", BuildID: "foo"},
+			})
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			require.NoError(t, err)
+			require.Contains(t, out, " arm64_monterey:")
+			require.NotContains(t, out, " monterey:")
+			require.NotContains(t, out, "main.cpu")
+		})
+	}
+}
+
+// TestFormulaRenamedUniversalBinary builds from source the command a
+// universal binary was merged from, not the one its name_template names:
+// with main ./... finding cmd/foo and cmd/bar, a universal binary of foo
+// renamed to bar holds foo, so the formula builds ./cmd/foo into bin/bar.
+func TestFormulaRenamedUniversalBinary(t *testing.T) {
+	dir := writeModule(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "bar"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "bar", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
+	t.Chdir(dir)
+
+	for name, tt := range map[string]struct {
+		armSlice string
+		wantErr  string
+	}{
+		"renamed":           {armSlice: "foo"},
+		"slices disagree":   {armSlice: "bar", wantErr: `built from commands "foo" and "bar"`},
+		"no recorded names": {armSlice: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Config.Builds[0].ID = "project"
+			ctx.Config.Builds[0].Main = "./..."
+			ctx.Config.Builds[0].InternalDefaults.ID = true
+			ctx.Config.Builds[0].Targets = []string{"darwin_amd64_v1", "darwin_arm64_v8.0", "linux_amd64_v1", "linux_arm64_v8.0"}
+			for _, a := range ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List() {
+				a.Extra[artifact.ExtraBuildID] = "project"
+			}
+			intelSlice := "foo"
+			if tt.armSlice == "" {
+				intelSlice = ""
+			}
+			addUniversal(t, ctx, "bar", []artifact.UniversalSlice{
+				{Goarch: "amd64", Goamd64: "v1", Target: "darwin_amd64_v1", Name: intelSlice, BuildID: "project"},
+				{Goarch: "arm64", Goarm64: "v8.0", Target: "darwin_arm64_v8.0", Name: tt.armSlice, BuildID: "project"},
+			})
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "set install")
+				return
+			}
+			require.NoError(t, err)
+			if tt.armSlice == "" {
+				// Without recorded names, the universal binary's own name is
+				// all there is, as before slices recorded them.
+				require.Contains(t, out, `*std_go_args(ldflags:, output: bin/"bar"), "./cmd/bar"`)
+				return
+			}
+			require.Contains(t, out, `*std_go_args(ldflags:, output: bin/"bar"), "./cmd/foo"`)
+			require.NotContains(t, out, `"./cmd/bar"`)
+		})
+	}
 }
 
 // TestFormulaBinaryWithoutTarget asks for install when a binary carries no

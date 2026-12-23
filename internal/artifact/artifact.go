@@ -284,6 +284,9 @@ type UniversalSlice struct {
 	Goamd64 string `json:"goamd64,omitempty"`
 	Goarm64 string `json:"goarm64,omitempty"`
 	Target  string `json:"target,omitempty"`
+	// Name is the slice binary's own name, which the universal binary's
+	// name_template may replace.
+	Name string `json:"name,omitempty"`
 	// BuildID is the id of the build that produced the slice; the
 	// universal binary has its own ExtraID.
 	BuildID string `json:"build_id,omitempty"`
