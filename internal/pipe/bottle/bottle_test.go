@@ -7,6 +7,7 @@ import (
 	"debug/macho"
 	"encoding/binary"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -803,6 +804,56 @@ func TestFormulaUniversalBinaryUnbottledSlice(t *testing.T) {
 			require.Contains(t, out, " arm64_monterey:")
 			require.NotContains(t, out, " monterey:")
 			require.NotContains(t, out, "main.cpu")
+		})
+	}
+}
+
+// TestFormulaMultiCommandLinkerValues gives every command of a multi-command
+// build the linker values the release build gave it. With main ./...
+// finding cmd/bar and cmd/foo, the Go builder runs one go build for both and
+// renders build.env and ldflags once, with the first command by package
+// path, bar: foo's bottled binary has label=bar and the CGO setting bar
+// rendered, so its source build must too.
+func TestFormulaMultiCommandLinkerValues(t *testing.T) {
+	dir := writeModule(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "bar"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "bar", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
+	t.Chdir(dir)
+
+	for name, tt := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"ldflags": {want: `ldflags = "-X main.label=bar"`},
+		"env":     {env: []string{`CGO_ENABLED={{ if eq .Binary "bar" }}0{{ else }}1{{ end }}`}, want: `with_env(CGO_ENABLED: "0") do`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setup(t, baseConfig(), true)
+			ctx.Config.Builds[0].ID = "project"
+			ctx.Config.Builds[0].Main = "./..."
+			ctx.Config.Builds[0].InternalDefaults.ID = true
+			ctx.Config.Builds[0].Env = tt.env
+			ctx.Config.Builds[0].Ldflags = []string{"-X main.label={{ .Binary }}"}
+			for _, foo := range ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List() {
+				foo.Extra[artifact.ExtraID] = "foo"
+				foo.Extra[artifact.ExtraBuildID] = "project"
+				bar := *foo
+				bar.Name = "bar"
+				bar.Path = filepath.Join(filepath.Dir(foo.Path), "bar")
+				bar.Extra = maps.Clone(foo.Extra)
+				bar.Extra[artifact.ExtraID] = "bar"
+				bar.Extra[artifact.ExtraBinary] = "bar"
+				require.NoError(t, os.WriteFile(bar.Path, []byte("bar"), 0o755))
+				ctx.Artifacts.Add(&bar)
+			}
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			require.NoError(t, err)
+			require.Contains(t, out, `*std_go_args(ldflags:), "./cmd/foo"`)
+			require.Contains(t, out, `*std_go_args(ldflags:, output: bin/"bar"), "./cmd/bar"`)
+			require.Equal(t, 2, strings.Count(out, tt.want), out)
+			require.NotContains(t, out, "main.label=foo")
+			require.NotContains(t, out, `CGO_ENABLED: "1"`)
 		})
 	}
 }

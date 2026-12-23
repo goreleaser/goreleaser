@@ -443,9 +443,21 @@ func goBuildLines(ctx *context.Context, cfg config.HomebrewBottle, bins []*artif
 		return nil, err
 	}
 
+	dir := cmp.Or(build.UnproxiedDir, build.Dir)
+	main := cmp.Or(build.UnproxiedMain, build.Main, ".")
+	var mains map[string]string
+	if strings.HasSuffix(main, "/...") {
+		found, err := gomain.All(dir, main)
+		if err != nil {
+			return nil, fmt.Errorf("build %q: %w; set install", id, err)
+		}
+		mains = found
+	}
+	lead := leadCommand(mains)
+
 	var targets []targetBuild
 	for _, b := range bins {
-		tb, err := targetBuilds(ctx, cfg, id, build, b)
+		tb, err := targetBuilds(ctx, cfg, id, build, b, lead)
 		if err != nil {
 			return nil, err
 		}
@@ -470,9 +482,7 @@ func goBuildLines(ctx *context.Context, cfg config.HomebrewBottle, bins []*artif
 		}
 		ldflags = l
 	}
-	dir := cmp.Or(build.UnproxiedDir, build.Dir)
-	main := cmp.Or(build.UnproxiedMain, build.Main, ".")
-	if strings.HasSuffix(main, "/...") {
+	if mains != nil {
 		// go build -o <file> rejects a pattern matching several packages,
 		// so build the main package GoReleaser resolved for this binary:
 		// the command each target was built as, which a universal binary's
@@ -486,7 +496,7 @@ func goBuildLines(ctx *context.Context, cfg config.HomebrewBottle, bins []*artif
 				return nil, fmt.Errorf("binary %q is built from commands %q and %q, which a single formula cannot reproduce; set install", bin.Name, cmds[0], other)
 			}
 		}
-		resolved, err := resolveMain(dir, main, cmds[0])
+		resolved, err := resolveMain(mains, main, cmds[0])
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w; set install", id, err)
 		}
@@ -574,12 +584,12 @@ type targetBuild struct {
 // target for a binary, and the target of each bottled slice for a universal
 // binary, whose own target is darwin_all. A slice the bottle CPU filter
 // leaves out is not in any bottle, so the formula need not reproduce it.
-func targetBuilds(ctx *context.Context, cfg config.HomebrewBottle, id string, build config.Build, b *artifact.Artifact) ([]targetBuild, error) {
+func targetBuilds(ctx *context.Context, cfg config.HomebrewBottle, id string, build config.Build, b *artifact.Artifact, lead string) ([]targetBuild, error) {
 	if b.Type != artifact.UniversalBinary {
 		if b.Target == "" {
 			return nil, fmt.Errorf("build %q: binary %q has no build target; set install", id, b.Name)
 		}
-		tb, err := newTargetBuild(ctx, build, b, b.Target, "")
+		tb, err := newTargetBuild(ctx, build, b, b.Target, "", lead)
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w", id, err)
 		}
@@ -590,7 +600,7 @@ func targetBuilds(ctx *context.Context, cfg config.HomebrewBottle, id string, bu
 		if s.Target == "" {
 			return nil, fmt.Errorf("build %q: universal binary %q does not record the target of its %s slice; set install", id, b.Name, s.Goarch)
 		}
-		tb, err := newTargetBuild(ctx, build, b, s.Target, s.Name)
+		tb, err := newTargetBuild(ctx, build, b, s.Target, s.Name, lead)
 		if err != nil {
 			return nil, fmt.Errorf("build %q: %w", id, err)
 		}
@@ -608,8 +618,11 @@ func targetBuilds(ctx *context.Context, cfg config.HomebrewBottle, id string, bu
 // would otherwise be read back by the next), with the target's build options
 // (.Name, .Path, .Ext, .Target) and the fields of the binary that build
 // produced. For a universal binary that is the slice, rebuilt from b, the
-// target and the slice's recorded name, when there is one.
-func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifact, target, sliceName string) (targetBuild, error) {
+// target and the slice's recorded name, when there is one. When lead is set,
+// the build's main matched several commands, which one go build invocation
+// built together: the Go builder renders build.env and ldflags once for it,
+// with the lead command's binary, so every command gets the same values.
+func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifact, target, sliceName, lead string) (targetBuild, error) {
 	parsed, err := golang.Default.Parse(target)
 	if err != nil {
 		return targetBuild{}, fmt.Errorf("%w; set install", err)
@@ -641,6 +654,9 @@ func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifa
 				artifact.ExtraBuilder: "go",
 			},
 		}
+	}
+	if lead != "" {
+		bin = leadArtifact(bin, build.ID, lead)
 	}
 	env, err := base.TemplateEnv(build.Env, tmpl.New(ctx).
 		WithBuildOptions(*opts).
@@ -767,13 +783,38 @@ func splitQuotedRaw(s string) ([]string, bool) {
 	return fields, true
 }
 
-// resolveMain returns the main package an ellipsis pattern resolved to for
-// the command name, the same way the Go builder names the binaries it finds.
-func resolveMain(dir, pattern, name string) (string, error) {
-	mains, err := gomain.All(dir, pattern)
-	if err != nil {
-		return "", err
+// leadCommand returns the command whose binary the Go builder renders a
+// multi-command invocation's build.env and ldflags with: the first by main
+// package path, as checkBuildElipsis orders them. It is "" when the build
+// has one command, which renders with its own binary.
+func leadCommand(mains map[string]string) string {
+	if len(mains) < 2 {
+		return ""
 	}
+	return slices.SortedFunc(maps.Keys(mains), func(a, b string) int {
+		return strings.Compare(mains[a], mains[b])
+	})[0]
+}
+
+// leadArtifact returns bin as the lead command's binary for the same target,
+// as checkBuildElipsis builds it: named for the command, next to bin, with
+// the command's name as its id.
+func leadArtifact(bin *artifact.Artifact, buildID, lead string) *artifact.Artifact {
+	ext := artifact.ExtraOr(*bin, artifact.ExtraExt, "")
+	a := *bin
+	a.Name = lead + ext
+	a.Path = filepath.Join(filepath.Dir(bin.Path), lead+ext)
+	a.Extra = maps.Clone(bin.Extra)
+	a.Extra[artifact.ExtraBinary] = lead
+	a.Extra[artifact.ExtraID] = lead
+	a.Extra[artifact.ExtraBuildID] = buildID
+	return &a
+}
+
+// resolveMain returns the main package an ellipsis pattern resolved to for
+// the command name, from the commands it found, keyed by name as the Go
+// builder names the binaries.
+func resolveMain(mains map[string]string, pattern, name string) (string, error) {
 	pkg, ok := mains[name]
 	if !ok {
 		return "", fmt.Errorf("%q matches no main package named %q", pattern, name)
