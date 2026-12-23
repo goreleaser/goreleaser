@@ -100,7 +100,7 @@ kos:
 
     # Tag to build and push.
     # Empty tags are ignored, but at least one tag must be non-empty when
-    # publishing {{< g_inline_version "v2.21-unreleased" >}}.
+    # publishing {{< g_inline_version "v2.20.7" >}}.
     # Snapshots do not need any tag, as the image is loaded into the local
     # daemon tagged with its digest.
     #

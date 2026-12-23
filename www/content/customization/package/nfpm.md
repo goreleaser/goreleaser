@@ -269,7 +269,7 @@ nfpms:
       # Expansion runs after templating.
       #
       # Default: false.
-      # {{< g_inline_version "v2.21-unreleased" >}}
+      # {{< g_inline_version "v2.20.7" >}}
       - src: ./README.md
         dst: /usr/share/doc/${DOC_NAME}
         expand: true
