@@ -2,6 +2,7 @@ package bottle
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/caarlos0/log"
@@ -244,6 +246,11 @@ func writeBottle(dst, name, version string, mtime time.Time, bins []*artifact.Ar
 	for _, file := range files {
 		entries = append(entries, entry{file.Src, path.Join(keg, path.Clean(file.Dst))})
 	}
+	// Builds finish, and add their binaries, in any order: write the
+	// entries in path order so the same inputs always give the same bytes.
+	slices.SortFunc(entries, func(a, b entry) int {
+		return cmp.Or(strings.Compare(a.dst, b.dst), strings.Compare(a.src, b.src))
+	})
 	paths := map[string]string{}
 	for _, e := range entries {
 		if other, ok := paths[e.dst]; ok {

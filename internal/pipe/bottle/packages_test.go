@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -484,4 +485,50 @@ func TestPublishChangedBottles(t *testing.T) {
 	again, err = publish(second, true)
 	require.NoError(t, err)
 	require.Equal(t, changed, again, "the same bottles keep their rebuild")
+}
+
+// TestPublishBinaryOrder publishes the same bottles with their binaries added
+// in opposite orders, as two builds for one platform finishing in either
+// order would add them. The bottles, their checksums and the registry tag
+// stay the same.
+func TestPublishBinaryOrder(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	srv := httptest.NewServer(registry.New())
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	pushRegistry = host
+	t.Cleanup(func() { pushRegistry = packagesRegistry })
+
+	publish := func(barFirst bool) (string, error) {
+		ctx := setup(t, packagesConfig("blairham/tap"), true)
+		linux := artifact.And(artifact.ByType(artifact.Binary), artifact.ByGoos("linux"), artifact.ByGoarch("amd64"))
+		foo := ctx.Artifacts.Filter(linux).List()[0]
+		bar := *foo
+		bar.Name = "bar"
+		bar.Path = filepath.Join(filepath.Dir(foo.Path), "bar")
+		bar.Extra = maps.Clone(foo.Extra)
+		bar.Extra[artifact.ExtraBinary] = "bar"
+		require.NoError(t, os.WriteFile(bar.Path, []byte("bar"), 0o755))
+		if barFirst {
+			require.NoError(t, ctx.Artifacts.Remove(linux))
+			ctx.Artifacts.Add(&bar)
+			ctx.Artifacts.Add(foo)
+		} else {
+			ctx.Artifacts.Add(&bar)
+		}
+		runPackages(t, ctx)
+		cli := client.NewMock()
+		formula := ctx.Artifacts.Filter(artifact.ByType(artifact.HomebrewBottleFormula)).List()[0]
+		err := doPublish(ctx, formula, cli)
+		return cli.Content, err
+	}
+
+	published, err := publish(false)
+	require.NoError(t, err)
+	pourable(t, host, published)
+
+	reordered, err := publish(true)
+	require.NoError(t, err, "the same bottles in another order are not changed bottles")
+	require.Equal(t, published, reordered)
+	require.NotContains(t, reordered, "rebuild")
 }
