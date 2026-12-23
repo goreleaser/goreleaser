@@ -1,6 +1,7 @@
 package uv
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
-	"github.com/goreleaser/goreleaser/v2/internal/pyproject"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	api "github.com/goreleaser/goreleaser/v2/pkg/build"
@@ -80,30 +80,16 @@ func TestWithDefaults(t *testing.T) {
 }
 
 func TestArtifactNames(t *testing.T) {
-	var proj pyproject.PyProject
-	proj.Project.Name = "My..Pkg"
-	proj.Project.Version = "1.0.0-rc.1"
-
-	dir := t.TempDir()
-	for _, name := range []string{"my_pkg-1.0.0rc1-py3-none-any.whl", "my_pkg-1.0.0rc1.tar.gz"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
-	}
-
 	options := api.Options{
-		Path:   filepath.Join(dir, "my-pkg"),
+		Path:   filepath.Join("dist", "my-pkg-all-all", "my-pkg"),
 		Target: Target{},
 	}
 	build := config.Build{ID: "my-pkg"}
 
-	whl, err := wheel(proj, build, options)
-	require.NoError(t, err)
-	tgz, err := sdist(proj, build, options)
-	require.NoError(t, err)
-
 	testlib.RequireEqualArtifacts(t, []*artifact.Artifact{
 		{
-			Name:   "my_pkg-1.0.0rc1-py3-none-any.whl",
-			Path:   filepath.Join(dir, "my_pkg-1.0.0rc1-py3-none-any.whl"),
+			Name:   "my_pkg-0.1.0-py3-none-any.whl",
+			Path:   filepath.Join("dist", "my-pkg-all-all", "my_pkg-0.1.0-py3-none-any.whl"),
 			Goos:   "all",
 			Goarch: "all",
 			Target: "none-any",
@@ -115,8 +101,8 @@ func TestArtifactNames(t *testing.T) {
 			},
 		},
 		{
-			Name:   "my_pkg-1.0.0rc1.tar.gz",
-			Path:   filepath.Join(dir, "my_pkg-1.0.0rc1.tar.gz"),
+			Name:   "my_pkg-0.1.0.tar.gz",
+			Path:   filepath.Join("dist", "my-pkg-all-all", "my_pkg-0.1.0.tar.gz"),
 			Goos:   "all",
 			Goarch: "all",
 			Target: "none-any",
@@ -127,7 +113,10 @@ func TestArtifactNames(t *testing.T) {
 				artifact.ExtraID:      "my-pkg",
 			},
 		},
-	}, []*artifact.Artifact{whl, tgz})
+	}, []*artifact.Artifact{
+		wheel("my_pkg-0.1.0-py3-none-any.whl", build, options),
+		sdist("my_pkg-0.1.0.tar.gz", build, options),
+	})
 }
 
 func TestBuild(t *testing.T) {
@@ -216,4 +205,58 @@ func TestBuild(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, modTime.Equal(fi.ModTime()))
 	}
+}
+
+// Builds of the same project can share a directory with no_unique_dist_dir.
+func TestBuildSharedDist(t *testing.T) {
+	testlib.CheckPath(t, "uv")
+
+	folder := testlib.Mktmp(t)
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        filepath.Join(folder, "dist"),
+		ProjectName: "proj",
+	})
+	require.NoError(t, os.Mkdir(ctx.Config.Dist, 0o755)) // this happens on internal/pipe/build/ when in prod
+
+	for _, version := range []string{"1.0.0", "2.0.0-rc.1"} {
+		dir := filepath.Join(folder, version)
+		cmd := exec.CommandContext(t.Context(), "uv", "init", "--name", "proj", "--vcs", "none", dir)
+		_, err := cmd.CombinedOutput()
+		require.NoError(t, err)
+
+		pyproj := filepath.Join(dir, "pyproject.toml")
+		content, err := os.ReadFile(pyproj)
+		require.NoError(t, err)
+		content = bytes.Replace(content, []byte(`"0.1.0"`), []byte(`"`+version+`"`), 1)
+		require.NoError(t, os.WriteFile(pyproj, content, 0o644))
+
+		for _, mode := range []string{"wheel", "sdist"} {
+			build, err := Default.WithDefaults(config.Build{
+				ID:        version + "-" + mode,
+				Dir:       dir,
+				Buildmode: mode,
+			})
+			require.NoError(t, err)
+			require.NoError(t, Default.Build(ctx, build, api.Options{
+				Path:   filepath.Join(ctx.Config.Dist, "proj"),
+				Target: Target{},
+			}))
+		}
+	}
+
+	got := map[string]string{}
+	for _, art := range ctx.Artifacts.List() {
+		require.FileExists(t, art.Path)
+		got[art.ID()] = art.Name
+	}
+	require.Equal(t, map[string]string{
+		"1.0.0-wheel":      "proj-1.0.0-py3-none-any.whl",
+		"1.0.0-sdist":      "proj-1.0.0.tar.gz",
+		"2.0.0-rc.1-wheel": "proj-2.0.0rc1-py3-none-any.whl",
+		"2.0.0-rc.1-sdist": "proj-2.0.0rc1.tar.gz",
+	}, got)
+
+	leftovers, err := filepath.Glob(filepath.Join(ctx.Config.Dist, "uv-*"))
+	require.NoError(t, err)
+	require.Empty(t, leftovers)
 }

@@ -4,6 +4,7 @@ package uv
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -117,16 +118,19 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	// options.Path will be dist/projectname-all-all/projectname.
 
 	var buildFlags []string
-	var toArtifact func(pyproject.PyProject, config.Build, api.Options) (*artifact.Artifact, error)
+	var suffix string
+	var toArtifact func(string, config.Build, api.Options) *artifact.Artifact
 	switch build.Buildmode {
 	case "wheel", "":
 		buildFlags = []string{"--wheel"}
+		suffix = "-none-any.whl"
 		toArtifact = wheel
 		log.WithField("wheel", proj.Name()).
 			WithField("target", options.Target.String()).
 			Info("building")
 	case "sdist":
 		buildFlags = []string{"--sdist"}
+		suffix = ".tar.gz"
 		toArtifact = sdist
 		log.WithField("sdist", proj.Name()).
 			WithField("target", options.Target.String()).
@@ -148,10 +152,18 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 
 	root := filepath.Dir(options.Path)
 
+	// Other builds might use the same root, e.g. with no_unique_dist_dir, so
+	// this one gets its own directory to tell its files from theirs.
+	out, err := os.MkdirTemp(root, "uv-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(out)
+
 	command := []string{
 		uvbin,
 		build.Command,
-		"--out-dir", root,
+		"--out-dir", out,
 	}
 	command = append(command, buildFlags...)
 
@@ -171,10 +183,11 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 
-	art, err := toArtifact(proj, build, options)
+	name, err := proj.MoveBuilt(out, root, suffix)
 	if err != nil {
 		return fmt.Errorf("uv: could not find the built package: %w", err)
 	}
+	art := toArtifact(name, build, options)
 
 	if err := base.ChTimes(build, tpl, art); err != nil {
 		return err
@@ -184,11 +197,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	return nil
 }
 
-func wheel(proj pyproject.PyProject, build config.Build, options api.Options) (*artifact.Artifact, error) {
-	name, err := proj.FindBuilt(filepath.Dir(options.Path), "-none-any.whl")
-	if err != nil {
-		return nil, err
-	}
+func wheel(name string, build config.Build, options api.Options) *artifact.Artifact {
 	return &artifact.Artifact{
 		Type:   artifact.PyWheel,
 		Name:   name,
@@ -201,14 +210,10 @@ func wheel(proj pyproject.PyProject, build config.Build, options api.Options) (*
 			artifact.ExtraID:      build.ID,
 			artifact.ExtraBuilder: "uv",
 		},
-	}, nil
+	}
 }
 
-func sdist(proj pyproject.PyProject, build config.Build, options api.Options) (*artifact.Artifact, error) {
-	name, err := proj.FindBuilt(filepath.Dir(options.Path), ".tar.gz")
-	if err != nil {
-		return nil, err
-	}
+func sdist(name string, build config.Build, options api.Options) *artifact.Artifact {
 	return &artifact.Artifact{
 		Type:   artifact.PySdist,
 		Name:   name,
@@ -221,5 +226,5 @@ func sdist(proj pyproject.PyProject, build config.Build, options api.Options) (*
 			artifact.ExtraID:      build.ID,
 			artifact.ExtraBuilder: "uv",
 		},
-	}, nil
+	}
 }

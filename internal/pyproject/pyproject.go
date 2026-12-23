@@ -4,6 +4,7 @@ package pyproject
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -39,25 +40,31 @@ func (p PyProject) Name() string {
 	return normalizeName(p.Project.Name)
 }
 
-// FindBuilt returns the name of the file with the given suffix that the build
-// tool created for the project in dir.
+// MoveBuilt moves everything the build tool created in src to dst, and returns
+// the name of the file with the given suffix that belongs to the project.
 //
 // The version in the name can't be known upfront: tools normalize it, each in
 // their own way, and it might not even be in the pyproject.toml file.
-func (p PyProject) FindBuilt(dir, suffix string) (string, error) {
-	entries, err := os.ReadDir(dir)
+// This is why src should have the output of a single build, whereas dst may be
+// shared with others.
+func (p PyProject) MoveBuilt(src, dst, suffix string) (string, error) {
+	entries, err := os.ReadDir(src)
 	if err != nil {
 		return "", err
 	}
 	prefix := p.Name() + "-"
 	var found []string
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) && strings.HasSuffix(entry.Name(), suffix) {
-			found = append(found, entry.Name())
+		name := entry.Name()
+		if err := os.Rename(filepath.Join(src, name), filepath.Join(dst, name)); err != nil {
+			return "", err
+		}
+		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
+			found = append(found, name)
 		}
 	}
 	if len(found) != 1 {
-		return "", fmt.Errorf("expected a single %s*%s file in %s, found %d: %v", prefix, suffix, dir, len(found), found)
+		return "", fmt.Errorf("expected the build to create a single %s*%s file in %s, found %d: %v", prefix, suffix, dst, len(found), found)
 	}
 	return found[0], nil
 }

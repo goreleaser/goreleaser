@@ -59,45 +59,74 @@ func TestNormalizeName(t *testing.T) {
 	}
 }
 
-func TestFindBuilt(t *testing.T) {
+func TestMoveBuilt(t *testing.T) {
 	var proj PyProject
 	proj.Project.Name = "my-pkg"
 
-	dir := t.TempDir()
-	for _, name := range []string{
-		".gitignore",
-		"my_pkg-1.0.0rc1-py3-none-any.whl",
-		"my_pkg-1.0.0rc1-cp313-cp313-win_amd64.whl",
-		"my_pkg-1.0.0rc1.tar.gz",
-		"my_pkg_extra-2.0.0.tar.gz",
-	} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+	const (
+		wheel = "my_pkg-1.0.0rc1-py3-none-any.whl"
+		sdist = "my_pkg-1.0.0rc1.tar.gz"
+	)
+
+	setup := func(t *testing.T, names ...string) (string, string) {
+		t.Helper()
+		src, dst := t.TempDir(), t.TempDir()
+		for _, name := range names {
+			require.NoError(t, os.WriteFile(filepath.Join(src, name), nil, 0o644))
+		}
+		// from another build, using the same dst.
+		for _, name := range []string{"my_pkg-2.0.0-py3-none-any.whl", "my_pkg-2.0.0.tar.gz"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dst, name), nil, 0o644))
+		}
+		return src, dst
 	}
 
 	t.Run("wheel", func(t *testing.T) {
-		name, err := proj.FindBuilt(dir, "-none-any.whl")
+		src, dst := setup(t, ".gitignore", wheel)
+		name, err := proj.MoveBuilt(src, dst, "-none-any.whl")
 		require.NoError(t, err)
-		require.Equal(t, "my_pkg-1.0.0rc1-py3-none-any.whl", name)
+		require.Equal(t, wheel, name)
+		require.FileExists(t, filepath.Join(dst, wheel))
+		require.FileExists(t, filepath.Join(dst, ".gitignore"))
+		require.NoFileExists(t, filepath.Join(src, wheel))
 	})
 
 	t.Run("sdist", func(t *testing.T) {
-		name, err := proj.FindBuilt(dir, ".tar.gz")
+		src, dst := setup(t, sdist)
+		name, err := proj.MoveBuilt(src, dst, ".tar.gz")
 		require.NoError(t, err)
-		require.Equal(t, "my_pkg-1.0.0rc1.tar.gz", name)
+		require.Equal(t, sdist, name)
+		require.FileExists(t, filepath.Join(dst, sdist))
+	})
+
+	t.Run("other packages", func(t *testing.T) {
+		src, dst := setup(t, sdist, "my_pkg_extra-1.0.0.tar.gz")
+		name, err := proj.MoveBuilt(src, dst, ".tar.gz")
+		require.NoError(t, err)
+		require.Equal(t, sdist, name)
+		require.FileExists(t, filepath.Join(dst, "my_pkg_extra-1.0.0.tar.gz"))
 	})
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := proj.FindBuilt(dir, ".zip")
+		src, dst := setup(t, "my_pkg-1.0.0rc1-cp313-cp313-win_amd64.whl")
+		_, err := proj.MoveBuilt(src, dst, "-none-any.whl")
 		require.ErrorContains(t, err, "found 0")
 	})
 
 	t.Run("more than one", func(t *testing.T) {
-		_, err := proj.FindBuilt(dir, ".whl")
+		src, dst := setup(t, "my_pkg-1.0.0.tar.gz", sdist)
+		_, err := proj.MoveBuilt(src, dst, ".tar.gz")
 		require.ErrorContains(t, err, "found 2")
 	})
 
-	t.Run("no such dir", func(t *testing.T) {
-		_, err := proj.FindBuilt(filepath.Join(dir, "nope"), ".whl")
+	t.Run("no such src", func(t *testing.T) {
+		_, err := proj.MoveBuilt(filepath.Join(t.TempDir(), "nope"), t.TempDir(), ".whl")
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("no such dst", func(t *testing.T) {
+		src, _ := setup(t, wheel)
+		_, err := proj.MoveBuilt(src, filepath.Join(t.TempDir(), "nope"), ".whl")
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 }
