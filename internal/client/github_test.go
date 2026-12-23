@@ -17,7 +17,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -3062,7 +3062,7 @@ func githubTestClient(t *testing.T, handler http.HandlerFunc, opts ...github.Cli
 	t.Helper()
 	transport := &githubTestTransport{handler: handler}
 	api, err := github.NewClient(append(
-		[]github.ClientOptionsFunc{github.WithHTTPClient(&http.Client{Transport: transport})},
+		[]github.ClientOptionsFunc{github.WithTransport(transport)},
 		opts...,
 	)...)
 	require.NoError(t, err)
