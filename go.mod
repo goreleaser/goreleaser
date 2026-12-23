@@ -30,7 +30,7 @@ require (
 	github.com/docker/go-units v0.5.0
 	github.com/gobwas/glob v0.2.3
 	github.com/google/go-containerregistry v0.22.2-0.20261202162352-859c4c5e3ab3
-	github.com/google/go-github/v93 v93.0.0
+	github.com/google/go-github/v94 v94.0.0
 	github.com/google/ko v0.19.2
 	github.com/goreleaser/fileglob v1.4.1
 	github.com/goreleaser/go-shellwords v1.0.13
