@@ -899,8 +899,9 @@ func (c *gitlabClient) OpenPullRequest(
 		return "", fmt.Errorf("open merge request: %w", err)
 	}
 	var targetProjectID int64
-	if base.Owner != "" {
-		fullProjectPath := fmt.Sprintf("%s/%s", base.Owner, base.Name)
+	// without a head owner to inherit, a base name is a project ID
+	if base.Owner != "" || (head.Owner == "" && base.Name != "") {
+		fullProjectPath := gitlabProjectID(base)
 
 		p, res, err := gitlabDo(ctx, func() (*gitlab.Project, *gitlab.Response, error) {
 			return c.client.Projects.GetProject(fullProjectPath, nil)
