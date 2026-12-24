@@ -87,7 +87,7 @@ func splitChecksum(ctx *context.Context) error {
 			Path: filepath,
 			Name: filename,
 			Extra: map[string]any{
-				artifact.ExtraChecksumOf: art.Path,
+				artifact.ExtraChecksumOf: art.Name,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
 					return writeOne(ctx, *art, filepath, os.O_TRUNC)

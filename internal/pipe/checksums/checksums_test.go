@@ -157,7 +157,7 @@ func TestPipeSplit(t *testing.T) {
 	require.Len(t, checks, 3)
 
 	for _, check := range checks {
-		require.NotEmpty(t, check.Extra[artifact.ExtraChecksumOf])
+		require.Equal(t, strings.TrimSuffix(check.Name, ".sha256"), check.Extra[artifact.ExtraChecksumOf])
 		bts, err := os.ReadFile(check.Path)
 		require.NoError(t, err)
 		require.Equal(t, sum, string(bts))
