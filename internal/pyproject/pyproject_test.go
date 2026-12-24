@@ -91,6 +91,19 @@ func TestMoveBuilt(t *testing.T) {
 		require.NoFileExists(t, filepath.Join(src, wheel))
 	})
 
+	t.Run("keep existing gitignore", func(t *testing.T) {
+		src, dst := setup(t, wheel)
+		require.NoError(t, os.WriteFile(filepath.Join(src, ".gitignore"), []byte("*"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dst, ".gitignore"), []byte("!tracked.txt"), 0o644))
+		name, err := proj.MoveBuilt(src, dst, "-none-any.whl")
+		require.NoError(t, err)
+		require.Equal(t, wheel, name)
+		require.FileExists(t, filepath.Join(dst, wheel))
+		content, err := os.ReadFile(filepath.Join(dst, ".gitignore"))
+		require.NoError(t, err)
+		require.Equal(t, "!tracked.txt", string(content))
+	})
+
 	t.Run("sdist", func(t *testing.T) {
 		src, dst := setup(t, sdist)
 		name, err := proj.MoveBuilt(src, dst, ".tar.gz")

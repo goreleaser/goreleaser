@@ -56,7 +56,15 @@ func (p PyProject) MoveBuilt(src, dst, suffix string) (string, error) {
 	var found []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if err := os.Rename(filepath.Join(src, name), filepath.Join(dst, name)); err != nil {
+		target := filepath.Join(dst, name)
+		if name == ".gitignore" {
+			// uv creates one, but leaves an existing one alone. It might be from
+			// a hook, or from another build.
+			if _, err := os.Lstat(target); err == nil {
+				continue
+			}
+		}
+		if err := os.Rename(filepath.Join(src, name), target); err != nil {
 			return "", err
 		}
 		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
