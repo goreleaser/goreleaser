@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
+	"github.com/goreleaser/goreleaser/v2/internal/builders/base"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
 	api "github.com/goreleaser/goreleaser/v2/pkg/build"
@@ -259,4 +260,55 @@ func TestBuildSharedDist(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(ctx.Config.Dist, "uv-*"))
 	require.NoError(t, err)
 	require.Empty(t, leftovers)
+}
+
+// --clear is about the final directory, unless other builds might share it.
+func TestBuildClear(t *testing.T) {
+	testlib.CheckPath(t, "uv")
+
+	for name, tc := range map[string]struct {
+		noUniqueDistDir string
+		wantStale       bool
+	}{
+		"own dir":    {noUniqueDistDir: "false"},
+		"shared dir": {noUniqueDistDir: "true", wantStale: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := testlib.Mktmp(t)
+			cmd := exec.CommandContext(t.Context(), "uv", "init", "--name", "proj", "--vcs", "none")
+			cmd.Dir = folder
+			_, err := cmd.CombinedOutput()
+			require.NoError(t, err)
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist:        filepath.Join(folder, "dist"),
+				ProjectName: "proj",
+			})
+			build, err := Default.WithDefaults(config.Build{
+				ID:               "proj",
+				Binary:           "proj",
+				InternalDefaults: config.BuildInternalDefaults{Binary: true},
+				BuildDetails:     config.BuildDetails{Flags: []string{"--clear"}},
+				NoUniqueDistDir:  tc.noUniqueDistDir,
+			})
+			require.NoError(t, err)
+			opts, err := base.OptionsForTarget(ctx, build, Target{}, "")
+			require.NoError(t, err)
+
+			// this happens on internal/pipe/build/ and in a pre hook when in prod
+			root := filepath.Dir(opts.Path)
+			require.NoError(t, os.MkdirAll(root, 0o755))
+			stale := filepath.Join(root, "stale.whl")
+			require.NoError(t, os.WriteFile(stale, []byte("old"), 0o644))
+
+			require.NoError(t, Default.Build(ctx, build, *opts))
+
+			require.FileExists(t, filepath.Join(root, "proj-0.1.0-py3-none-any.whl"))
+			if tc.wantStale {
+				require.FileExists(t, stale)
+			} else {
+				require.NoFileExists(t, stale)
+			}
+		})
+	}
 }

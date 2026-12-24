@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
@@ -150,7 +151,19 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 
+	flags, err := tpl.Slice(build.Flags, tmpl.NonEmpty())
+	if err != nil {
+		return err
+	}
+
 	root := filepath.Dir(options.Path)
+
+	// poetry would only clear the directory created below.
+	if slices.Contains(flags, "--clean") {
+		if err := base.ClearTargetDir(ctx, build, root); err != nil {
+			return err
+		}
+	}
 
 	// Other builds might use the same root, e.g. with no_unique_dist_dir, so
 	// this one gets its own directory to tell its files from theirs.
@@ -173,11 +186,6 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 	env = append(env, tenv...)
-
-	flags, err := tpl.Slice(build.Flags, tmpl.NonEmpty())
-	if err != nil {
-		return err
-	}
 	command = append(command, flags...)
 
 	if err := base.Exec(ctx, command, env, build.Dir); err != nil {
