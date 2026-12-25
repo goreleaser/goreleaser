@@ -65,6 +65,11 @@ func splitChecksum(ctx *context.Context) error {
 		return err
 	}
 
+	names := map[string]int{}
+	for _, art := range artifactList {
+		names[art.Name]++
+	}
+
 	for _, art := range artifactList {
 		filename, err := tmpl.New(ctx).
 			WithArtifact(art).
@@ -82,12 +87,18 @@ func splitChecksum(ctx *context.Context) error {
 			}
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
+		// key by artifact name, unless several artifacts share it: then use
+		// the checksum file name, which is unique, so no digest is lost.
+		checksumOf := art.Name
+		if names[art.Name] > 1 {
+			checksumOf = filename
+		}
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.Checksum,
 			Path: filepath,
 			Name: filename,
 			Extra: map[string]any{
-				artifact.ExtraChecksumOf: art.Name,
+				artifact.ExtraChecksumOf: checksumOf,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
 					return writeOne(ctx, *art, filepath, os.O_TRUNC)
