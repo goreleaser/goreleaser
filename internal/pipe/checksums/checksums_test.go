@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,13 +171,19 @@ func TestPipeSplitDuplicateNames(t *testing.T) {
 	require.NoError(t, os.WriteFile(archive, []byte("archive"), 0o644))
 	notice := filepath.Join(dir, "NOTICE")
 	require.NoError(t, os.WriteFile(notice, []byte("notice"), 0o644))
+	// named like the NOTICE checksum file, from outside dist
+	other := filepath.Join(t.TempDir(), "other")
+	require.NoError(t, os.WriteFile(other, []byte("other"), 0o644))
 
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Dist: dir,
 		Checksum: config.Checksum{
 			Split:        true,
-			NameTemplate: `{{ if eq .ArtifactPath "` + notice + `" }}notice{{ else }}{{ .ArtifactName }}{{ end }}.{{ .Algorithm }}`,
-			ExtraFiles:   []config.ExtraFile{{Glob: notice, NameTemplate: "app.tar.gz"}},
+			NameTemplate: `{{ if eq .ArtifactPath ` + strconv.Quote(notice) + ` }}notice{{ else }}{{ .ArtifactName }}{{ end }}.{{ .Algorithm }}`,
+			ExtraFiles: []config.ExtraFile{
+				{Glob: notice, NameTemplate: "app.tar.gz"},
+				{Glob: other, NameTemplate: "notice.sha256"},
+			},
 		},
 	})
 	ctx.Artifacts.Add(&artifact.Artifact{Type: artifact.UploadableArchive, Name: "app.tar.gz", Path: archive})
@@ -192,7 +199,8 @@ func TestPipeSplitDuplicateNames(t *testing.T) {
 	}
 	require.Equal(t, map[string]string{
 		"app.tar.gz.sha256": "0eb3e36bfb24dcd9bb1d1bece1531216b59539a8fde17ee80224af0653c92aa3",
-		"notice.sha256":     "9368a7d21e018f64ae3327d2f25cd4d7693b2d85328e4bb680bcfcbd4c26b90e",
+		"notice.sha256-2":   "9368a7d21e018f64ae3327d2f25cd4d7693b2d85328e4bb680bcfcbd4c26b90e",
+		"notice.sha256":     "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa",
 	}, sums)
 }
 

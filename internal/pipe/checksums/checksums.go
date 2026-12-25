@@ -65,12 +65,8 @@ func splitChecksum(ctx *context.Context) error {
 		return err
 	}
 
-	names := map[string]int{}
-	for _, art := range artifactList {
-		names[art.Name]++
-	}
-
-	for _, art := range artifactList {
+	filenames := make([]string, len(artifactList))
+	for i, art := range artifactList {
 		filename, err := tmpl.New(ctx).
 			WithArtifact(art).
 			WithExtraFields(tmpl.Fields{
@@ -80,6 +76,12 @@ func splitChecksum(ctx *context.Context) error {
 		if err != nil {
 			return fmt.Errorf("name template: %w", err)
 		}
+		filenames[i] = filename
+	}
+
+	keys := checksumKeys(artifactList, filenames)
+	for i, art := range artifactList {
+		filename := filenames[i]
 		filepath := filepath.Join(ctx.Config.Dist, filename)
 		if err := writeOne(ctx, *art, filepath, os.O_EXCL); err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -87,18 +89,12 @@ func splitChecksum(ctx *context.Context) error {
 			}
 			return fmt.Errorf("%s: %w", art.Path, err)
 		}
-		// key by artifact name, unless several artifacts share it: then use
-		// the checksum file name, which is unique, so no digest is lost.
-		checksumOf := art.Name
-		if names[art.Name] > 1 {
-			checksumOf = filename
-		}
 		ctx.Artifacts.Add(&artifact.Artifact{
 			Type: artifact.Checksum,
 			Path: filepath,
 			Name: filename,
 			Extra: map[string]any{
-				artifact.ExtraChecksumOf: checksumOf,
+				artifact.ExtraChecksumOf: keys[i],
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
 					return writeOne(ctx, *art, filepath, os.O_TRUNC)
@@ -107,6 +103,45 @@ func splitChecksum(ctx *context.Context) error {
 		})
 	}
 	return nil
+}
+
+// checksumKeys returns the ExtraChecksumOf key of each split checksum: the
+// artifact name if it is unique, else the checksum file name (also unique).
+// A file name that matches another artifact's name gets a numeric suffix, so
+// every digest keeps its own key.
+func checksumKeys(arts []*artifact.Artifact, filenames []string) []string {
+	count := map[string]int{}
+	for _, art := range arts {
+		count[art.Name]++
+	}
+	keys := make([]string, len(arts))
+	used := map[string]bool{}
+	var clashes []int
+	for i, art := range arts {
+		switch {
+		case count[art.Name] == 1:
+			keys[i] = art.Name
+		case count[filenames[i]] == 1:
+			clashes = append(clashes, i)
+			continue
+		default:
+			keys[i] = filenames[i]
+		}
+		used[keys[i]] = true
+	}
+	// sorted, so the suffixes don't depend on the artifact order
+	slices.SortFunc(clashes, func(a, b int) int {
+		return cmp.Compare(filenames[a], filenames[b])
+	})
+	for _, i := range clashes {
+		key := filenames[i]
+		for n := 2; used[key]; n++ {
+			key = fmt.Sprintf("%s-%d", filenames[i], n)
+		}
+		keys[i] = key
+		used[key] = true
+	}
+	return keys
 }
 
 func singleChecksum(ctx *context.Context) error {
