@@ -2,12 +2,14 @@
 package universalbinary
 
 import (
+	"cmp"
 	"debug/macho"
 	"encoding/binary"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
@@ -125,6 +127,7 @@ func runHook(ctx *context.Context, opts *build.Options, hooks config.Hooks) erro
 }
 
 type input struct {
+	art    *artifact.Artifact
 	data   []byte
 	cpu    uint32
 	subcpu uint32
@@ -169,10 +172,8 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 		WithField("binary", path).
 		Infof("creating from %d binaries", len(binaries))
 
-	var inputs []input
-	var merged []artifact.UniversalSlice
-	slices := map[sliceKey]string{}
-	offset := int64(align)
+	inputs := make([]input, 0, len(binaries))
+	seen := map[sliceKey]string{}
 	for _, f := range binaries {
 		data, err := os.ReadFile(f.Path)
 		if err != nil {
@@ -181,10 +182,23 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 		cpu := binary.LittleEndian.Uint32(data[4:8])
 		subcpu := binary.LittleEndian.Uint32(data[8:12])
 		key := sliceKey{cpu: cpu, subcpu: subcpu}
-		if previous, ok := slices[key]; ok {
+		if previous, ok := seen[key]; ok {
 			return fmt.Errorf("duplicate darwin binary slice for cpu %d subtype %d: %s and %s", cpu, subcpu, previous, f.Path)
 		}
-		slices[key] = f.Path
+		seen[key] = f.Path
+		inputs = append(inputs, input{art: f, data: data, cpu: cpu, subcpu: subcpu})
+	}
+	// Builds finish, and add their binaries, in any order: lay the slices out
+	// by CPU type so the same thin binaries always give the same bytes. Each
+	// (cpu, subcpu) pair is unique, so the order is total.
+	slices.SortFunc(inputs, func(a, b input) int {
+		return cmp.Or(cmp.Compare(a.cpu, b.cpu), cmp.Compare(a.subcpu, b.subcpu))
+	})
+
+	merged := make([]artifact.UniversalSlice, 0, len(inputs))
+	offset := int64(align)
+	for i := range inputs {
+		f := inputs[i].art
 		merged = append(merged, artifact.UniversalSlice{
 			Goarch:  f.Goarch,
 			Goamd64: f.Goamd64,
@@ -193,13 +207,8 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 			Name:    f.Name,
 			BuildID: artifact.BuildID(*f),
 		})
-		inputs = append(inputs, input{
-			data:   data,
-			cpu:    cpu,
-			subcpu: subcpu,
-			offset: offset,
-		})
-		offset += int64(len(data))
+		inputs[i].offset = offset
+		offset += int64(len(inputs[i].data))
 		offset = (offset + align - 1) / align * align
 	}
 
@@ -257,7 +266,7 @@ func makeUniversalBinary(ctx *context.Context, opts *build.Options, unibin confi
 	}
 
 	extra := map[string]any{}
-	maps.Copy(extra, binaries[0].Extra)
+	maps.Copy(extra, inputs[0].art.Extra)
 	extra[artifact.ExtraReplaces] = unibin.Replace
 	extra[artifact.ExtraID] = unibin.ID
 	extra[artifact.ExtraSlices] = merged
