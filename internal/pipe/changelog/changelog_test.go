@@ -1129,6 +1129,7 @@ func TestAbbrev(t *testing.T) {
 
 		require.NoError(t, Pipe{}.Default(ctx))
 		require.NoError(t, Pipe{}.Run(ctx))
+		require.Contains(t, ctx.ReleaseNotes, "* added feature 1\n")
 	})
 
 	t.Run("abbrev 3", func(t *testing.T) {
@@ -1476,6 +1477,24 @@ func TestFormatEntry(t *testing.T) {
 		result, err := formatEntry(ctx, entry)
 		require.NoError(t, err)
 		require.Equal(t, "* abc1234: test commit", result)
+	})
+
+	t.Run("default format without sha", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Changelog: config.Changelog{
+				Use:    useGitHub,
+				Abbrev: -1,
+			},
+		})
+		require.NoError(t, Pipe{}.Default(ctx))
+		entry := Item{
+			SHA:            "abc1234567890",
+			Message:        "test commit",
+			AuthorUsername: "alice",
+		}
+		result, err := formatEntry(ctx, entry)
+		require.NoError(t, err)
+		require.Equal(t, "* test commit (@alice)", result)
 	})
 }
 
