@@ -79,7 +79,8 @@ func (a Archive) Add(f config.File) error {
 		header.Modified = f.Info.ParsedMTime
 	}
 	if f.Info.Mode != 0 {
-		header.SetMode(f.Info.Mode)
+		// keep the file type, otherwise a symlink becomes a regular file.
+		header.SetMode(info.Mode().Type() | f.Info.Mode)
 	}
 	w, err := a.z.CreateHeader(header)
 	if err != nil {
