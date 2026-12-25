@@ -135,7 +135,13 @@ func TestRubyQuote(t *testing.T) {
 // windows one that must be ignored, and a source archive.
 func setup(t *testing.T, cfg config.HomebrewBottle, withSource bool) *context.Context {
 	t.Helper()
-	dist := t.TempDir()
+	return setupIn(t, cfg, withSource, t.TempDir())
+}
+
+// setupIn is setup with its dist in the given directory. A dist inside the
+// working directory gets relative artifact paths, as in a real checkout.
+func setupIn(t *testing.T, cfg config.HomebrewBottle, withSource bool, dist string) *context.Context {
+	t.Helper()
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		ProjectName: "foo",
 		Dist:        dist,
@@ -853,6 +859,60 @@ func TestFormulaMultiCommandLinkerValues(t *testing.T) {
 			require.Contains(t, out, `*std_go_args(ldflags:, output: bin/"bar"), "./cmd/bar"`)
 			require.Equal(t, 2, strings.Count(out, tt.want), out)
 			require.NotContains(t, out, "main.label=foo")
+			require.NotContains(t, out, `CGO_ENABLED: "1"`)
+		})
+	}
+}
+
+// TestFormulaArtifactPathInCheckout renders build.env with each binary at the
+// absolute path the Go builder wrote it to. With dist inside the checkout,
+// Artifacts.Add stores that path relative to it, but the builder rendered
+// build.env before then, so .ArtifactPath was absolute: next to .Path.
+func TestFormulaArtifactPathInCheckout(t *testing.T) {
+	dir := writeModule(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "bar"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "bar", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
+	t.Chdir(dir)
+	// Getwd, not dir: on macOS the temporary directory is reached through a
+	// symlink, and Artifacts.Add only relativizes paths under Getwd's answer.
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+
+	for name, multi := range map[string]bool{"single command": false, "multi command": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := setupIn(t, baseConfig(), true, filepath.Join(cwd, "dist-"+strings.ReplaceAll(name, " ", "-")))
+			// The lead command of a multi-command build is bar, so compare
+			// directories: the builder writes every command next to .Path.
+			ctx.Config.Builds[0].Env = []string{`CGO_ENABLED={{ if eq (dir .ArtifactPath) (dir .Path) }}0{{ else }}1{{ end }}`}
+			if multi {
+				ctx.Config.Builds[0].ID = "project"
+				ctx.Config.Builds[0].Main = "./..."
+				ctx.Config.Builds[0].InternalDefaults.ID = true
+			}
+			for _, foo := range ctx.Artifacts.Filter(artifact.ByType(artifact.Binary)).List() {
+				require.False(t, filepath.IsAbs(foo.Path), "dist must be inside the checkout: %s", foo.Path)
+				if !multi {
+					continue
+				}
+				foo.Extra[artifact.ExtraID] = "foo"
+				foo.Extra[artifact.ExtraBuildID] = "project"
+				bar := *foo
+				bar.Name = "bar"
+				bar.Path = filepath.Join(filepath.Dir(foo.Path), "bar")
+				bar.Extra = maps.Clone(foo.Extra)
+				bar.Extra[artifact.ExtraID] = "bar"
+				bar.Extra[artifact.ExtraBinary] = "bar"
+				require.NoError(t, os.WriteFile(bar.Path, []byte("bar"), 0o755))
+				ctx.Artifacts.Add(&bar)
+			}
+			require.NoError(t, Archive{}.Run(ctx))
+			out, err := buildFormula(ctx, ctx.Config.HomebrewBottles[0], client.NewMock())
+			require.NoError(t, err)
+			want := 1
+			if multi {
+				want = 2
+			}
+			require.Equal(t, want, strings.Count(out, `with_env(CGO_ENABLED: "0") do`), out)
 			require.NotContains(t, out, `CGO_ENABLED: "1"`)
 		})
 	}

@@ -632,7 +632,11 @@ func newTargetBuild(ctx *context.Context, build config.Build, b *artifact.Artifa
 	if err != nil {
 		return targetBuild{}, err
 	}
-	bin := b
+	// The Go builder renders with the binary at its absolute output path,
+	// next to opts.Path, before Artifacts.Add makes the stored path relative
+	// to a dist inside the checkout: take the directory from opts, as
+	// checkBuildElipsis does, so .ArtifactPath reads the same here.
+	bin := withDir(b, filepath.Dir(opts.Path))
 	if b.Type == artifact.UniversalBinary {
 		// The universal binary's Extra is a copy of one slice's, so its
 		// ExtraBinary names that slice. Rebuild Extra as the Go builder sets
@@ -796,9 +800,17 @@ func leadCommand(mains map[string]string) string {
 	})[0]
 }
 
+// withDir returns a copy of bin moved to dir, keeping its file name.
+func withDir(bin *artifact.Artifact, dir string) *artifact.Artifact {
+	a := *bin
+	a.Path = filepath.Join(dir, filepath.Base(bin.Path))
+	return &a
+}
+
 // leadArtifact returns bin as the lead command's binary for the same target,
 // as checkBuildElipsis builds it: named for the command, next to bin, with
-// the command's name as its id.
+// the command's name as its id. bin's path must already be the absolute
+// output path the Go builder wrote it to.
 func leadArtifact(bin *artifact.Artifact, buildID, lead string) *artifact.Artifact {
 	ext := artifact.ExtraOr(*bin, artifact.ExtraExt, "")
 	a := *bin
