@@ -25,9 +25,10 @@ chocolateys:
 
     # IDs of the archives to use.
     # Empty means all IDs.
-    # Attention: Windows archives must be in the 'zip', 'tar', or 'gz' format.
-    # Other formats, including the default 'tar.gz', are ignored, as Chocolatey
-    # can't fully extract them.
+    # Attention: Windows archives must be in the 'zip', 'tar', 'gz', or
+    # 'xz' format.
+    # Compressed tarballs, including the default 'tar.gz', are ignored, as
+    # Chocolatey can't fully extract them.
     # A package can only have one archive per architecture, so if your build
     # produces several Windows archives for the same GOARCH, filter them here.
     ids:

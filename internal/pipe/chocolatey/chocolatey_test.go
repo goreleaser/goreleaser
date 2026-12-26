@@ -281,7 +281,7 @@ func Test_doRunArchiveFormats(t *testing.T) {
 		"txz":            {formats: []string{"txz"}, err: errNoWindowsArchive},
 		"tar.zst":        {formats: []string{"tar.zst"}, err: errNoWindowsArchive},
 		"tzst":           {formats: []string{"tzst"}, err: errNoWindowsArchive},
-		"xz":             {formats: []string{"xz"}, err: errNoWindowsArchive},
+		"xz":             {formats: []string{"xz"}, url: "app.xz"},
 		"zip and tar.gz": {formats: []string{"tar.gz", "zip"}, url: "app.zip"},
 		"zip and tar":    {formats: []string{"tar", "zip"}, err: errMultipleArchives},
 	} {
