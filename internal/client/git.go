@@ -120,6 +120,11 @@ func (g *gitClient) CreateFiles(
 
 	for _, file := range files {
 		location := filepath.Join(cwd, file.Path)
+		if file.RejectSymlinks {
+			if err := rejectSymlinks(cwd, file.Path); err != nil {
+				return fmt.Errorf("failed to write %s: %w", file.Path, err)
+			}
+		}
 		log.WithField("path", location).Info("writing")
 		rel, err := filepath.Rel(cwd, location)
 		if err != nil {
@@ -161,6 +166,26 @@ func (g *gitClient) CreateFile(ctx *context.Context, commitAuthor config.CommitA
 		Path:    path,
 		Content: content,
 	}})
+}
+
+// rejectSymlinks fails if name, or any of its parents inside root, is a
+// symbolic link.
+func rejectSymlinks(root, name string) error {
+	var current string
+	for elem := range strings.SplitSeq(filepath.ToSlash(filepath.Clean(name)), "/") {
+		current = filepath.Join(current, elem)
+		info, err := os.Lstat(filepath.Join(root, current))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%q is a symbolic link", filepath.ToSlash(current))
+		}
+	}
+	return nil
 }
 
 func keyPath(key string) (path string, cleanup func() error, err error) {
