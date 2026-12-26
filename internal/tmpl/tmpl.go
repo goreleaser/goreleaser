@@ -160,7 +160,8 @@ func (t *Template) SetEnv(single string) *Template {
 	}
 	// TODO: handle delete?
 	tt := t.copying()
-	envs := tt.fields[env].(context.Env)
+	// copy the env so the parent template and ctx.Env are left untouched
+	envs := tt.fields[env].(context.Env).Copy()
 	envs[k] = v
 	tt.fields[env] = envs
 	return tt

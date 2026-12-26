@@ -2,10 +2,12 @@ package tmpl
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"text/template"
 	"time"
@@ -245,6 +247,46 @@ func TestSetEnv(t *testing.T) {
 	out, err := tpl.Apply("{{ .Env.FOO }}-{{ .Env.BAR }}")
 	require.NoError(t, err)
 	require.Equal(t, "foo-bar", out)
+}
+
+func TestSetEnvDoesNotMutateParent(t *testing.T) {
+	t.Run("ctx env", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		ctx.Env = context.Env{"BASE": "1"}
+		base := New(ctx)
+		child := base.SetEnv("CHILD=2")
+
+		require.Equal(t, context.Env{"BASE": "1"}, ctx.Env)
+		out, err := base.Apply(`{{ isEnvSet "CHILD" }}`)
+		require.NoError(t, err)
+		require.Equal(t, "false", out)
+		out, err = child.Apply("{{ .Env.BASE }}-{{ .Env.CHILD }}")
+		require.NoError(t, err)
+		require.Equal(t, "1-2", out)
+	})
+
+	t.Run("nil ctx env", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		ctx.Env = nil
+		out, err := New(ctx).SetEnv("FOO=bar").Apply("{{ .Env.FOO }}")
+		require.NoError(t, err)
+		require.Equal(t, "bar", out)
+	})
+
+	t.Run("concurrent", func(t *testing.T) {
+		ctx := testctx.Wrap(t.Context())
+		ctx.Env = context.Env{"BASE": "1"}
+		base := New(ctx)
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				out, err := base.SetEnv(fmt.Sprintf("N=%d", i)).Apply("{{ .Env.BASE }}-{{ .Env.N }}")
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("1-%d", i), out)
+			})
+		}
+		wg.Wait()
+	})
 }
 
 func TestFuncMap(t *testing.T) {
