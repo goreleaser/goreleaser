@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	errNoWindowsArchive = errors.New("chocolatey requires at least one windows archive")
+	errNoWindowsArchive = errors.New("chocolatey requires at least one windows archive in the zip, tar, or gz format")
 	// a chocolateyinstall.ps1 may only have one url/checksum pair per
 	// architecture. This is a per-entry skip so a chocolatey entry with
 	// duplicate archives does not stop the ones after it, same as winget.
@@ -116,6 +116,9 @@ func doRun(ctx *context.Context, cl client.ReleaseURLTemplater, choco config.Cho
 	filters := []artifact.Filter{
 		artifact.ByGoos("windows"),
 		artifact.ByType(artifact.UploadableArchive),
+		// chocolatey extracts the download only once, so the other formats
+		// would install a package without the executable.
+		artifact.ByFormats("zip", "tar", "gz"),
 		artifact.Or(
 			artifact.And(
 				artifact.ByGoarch("amd64"),
