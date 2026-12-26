@@ -318,6 +318,10 @@ func TestRun(t *testing.T) {
 		require.Len(t, unis, 1)
 		checkUniversalBinary(t, unis[0])
 		require.True(t, artifact.MustExtra[bool](*unis[0], artifact.ExtraReplaces))
+		require.ElementsMatch(t, []artifact.UniversalSlice{
+			{Goarch: "amd64", Name: "fake", BuildID: "foo"},
+			{Goarch: "arm64", Name: "fake", BuildID: "foo"},
+		}, artifact.MustExtra[[]artifact.UniversalSlice](*unis[0], artifact.ExtraSlices))
 	})
 
 	t.Run("keeping", func(t *testing.T) {
@@ -524,6 +528,29 @@ func TestRunDuplicateCPUSlices(t *testing.T) {
 		unibins := ctx.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List()
 		require.Len(t, unibins, 1)
 		checkUniversalBinary(t, unibins[0])
+	})
+
+	// Builds finish in any order, so the same thin binaries must give the
+	// same universal binary whichever was added first: a bottle of it is
+	// checksummed, and a same-version rerun must reproduce that checksum.
+	t.Run("slice order does not depend on insertion order", func(t *testing.T) {
+		run := func(names ...string) ([]byte, []artifact.UniversalSlice) {
+			t.Helper()
+			ctx := newContext(names...)
+			require.NoError(t, Pipe{}.Run(ctx))
+			unibins := ctx.Artifacts.Filter(artifact.ByType(artifact.UniversalBinary)).List()
+			require.Len(t, unibins, 1)
+			data, err := os.ReadFile(unibins[0].Path)
+			require.NoError(t, err)
+			return data, artifact.ExtraOr(*unibins[0], artifact.ExtraSlices, []artifact.UniversalSlice{})
+		}
+		intelFirst, intelFirstSlices := run("amd64-v1", "arm64")
+		armFirst, armFirstSlices := run("arm64", "amd64-v1")
+		require.Equal(t, intelFirst, armFirst)
+		require.Equal(t, intelFirstSlices, armFirstSlices)
+		require.Len(t, intelFirstSlices, 2)
+		// CPU_TYPE_X86_64 (0x01000007) sorts before CPU_TYPE_ARM64 (0x0100000c).
+		require.Equal(t, "amd64", intelFirstSlices[0].Goarch)
 	})
 }
 

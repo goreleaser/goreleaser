@@ -305,7 +305,7 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		}
 	}
 	env = append(env, tenv...)
-	env = append(env, t.env()...)
+	env = append(env, t.Env()...)
 	if v := os.Getenv("GOCACHEPROG"); v != "" {
 		env = append(env, "GOCACHEPROG="+v)
 	}
@@ -628,6 +628,7 @@ func checkBuildElipsis(
 		a := getBinaryArtifact(t, build, name, path, options.Ext)
 		if len(mains) > 1 && build.InternalDefaults.ID {
 			a.Extra[artifact.ExtraID] = bin
+			a.Extra[artifact.ExtraBuildID] = build.ID
 		}
 		binaries = append(binaries, a)
 	}

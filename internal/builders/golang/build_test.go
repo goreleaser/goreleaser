@@ -187,13 +187,13 @@ func TestGoarmAbi(t *testing.T) {
 	t.Run("env reconstructs GOARM with float suffix", func(t *testing.T) {
 		got, err := Default.Parse("linux_arm_7,softfloat")
 		require.NoError(t, err)
-		require.Contains(t, got.(Target).env(), "GOARM=7,softfloat")
+		require.Contains(t, got.(Target).Env(), "GOARM=7,softfloat")
 	})
 
 	t.Run("env keeps plain GOARM", func(t *testing.T) {
 		got, err := Default.Parse("linux_arm_7")
 		require.NoError(t, err)
-		require.Contains(t, got.(Target).env(), "GOARM=7")
+		require.Contains(t, got.(Target).Env(), "GOARM=7")
 	})
 
 	t.Run("artifact carries clean Goarm and Abi extra", func(t *testing.T) {
@@ -214,7 +214,7 @@ func TestGoarmAbi(t *testing.T) {
 	t.Run("env reconstructs GOARM with hardfloat suffix", func(t *testing.T) {
 		got, err := Default.Parse("linux_arm_7,hardfloat")
 		require.NoError(t, err)
-		require.Contains(t, got.(Target).env(), "GOARM=7,hardfloat")
+		require.Contains(t, got.(Target).Env(), "GOARM=7,hardfloat")
 	})
 
 	t.Run("artifact carries hardfloat Abi extra", func(t *testing.T) {
@@ -890,6 +890,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     "",
 				artifact.ExtraBinary:  "a",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -905,6 +906,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     "",
 				artifact.ExtraBinary:  "foo",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -920,6 +922,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".exe",
 				artifact.ExtraBinary:  "a",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -935,6 +938,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".exe",
 				artifact.ExtraBinary:  "foo",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -949,6 +953,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".wasm",
 				artifact.ExtraBinary:  "a",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 		{
@@ -963,6 +968,7 @@ func TestBuildVariadic(t *testing.T) {
 				artifact.ExtraExt:     ".wasm",
 				artifact.ExtraBinary:  "foo",
 				artifact.ExtraBuilder: "go",
+				artifact.ExtraBuildID: "foo",
 			},
 		},
 	}
@@ -1636,6 +1642,9 @@ func TestCheckBuildElipsisWithProxiedSubpathMain(t *testing.T) {
 	for _, b := range binaries {
 		require.NotContains(t, b.Path, "github.com/foo/bar")
 		require.Equal(t, filepath.Dir(options.Path), filepath.Dir(b.Path))
+		// Each command gets its own ID, and keeps the build's.
+		require.Equal(t, b.Name, b.ID())
+		require.Equal(t, "foo", artifact.BuildID(*b))
 	}
 }
 
