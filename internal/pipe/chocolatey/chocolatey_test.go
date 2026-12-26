@@ -260,6 +260,67 @@ func Test_doRun(t *testing.T) {
 	}
 }
 
+// Install-ChocolateyZipPackage extracts the downloaded file only once, which
+// leaves the inner tar behind when it is a compressed tarball.
+func Test_doRunArchiveFormats(t *testing.T) {
+	folder := t.TempDir()
+	file := filepath.Join(folder, "archive")
+	require.NoError(t, os.WriteFile(file, []byte("lorem ipsum"), 0o644))
+
+	for name, tt := range map[string]struct {
+		formats []string
+		url     string
+		err     error
+	}{
+		"zip":            {formats: []string{"zip"}, url: "app.zip"},
+		"tar":            {formats: []string{"tar"}, url: "app.tar"},
+		"gz":             {formats: []string{"gz"}, url: "app.gz"},
+		"tar.gz":         {formats: []string{"tar.gz"}, err: errNoWindowsArchive},
+		"tgz":            {formats: []string{"tgz"}, err: errNoWindowsArchive},
+		"tar.xz":         {formats: []string{"tar.xz"}, err: errNoWindowsArchive},
+		"txz":            {formats: []string{"txz"}, err: errNoWindowsArchive},
+		"tar.zst":        {formats: []string{"tar.zst"}, err: errNoWindowsArchive},
+		"tzst":           {formats: []string{"tzst"}, err: errNoWindowsArchive},
+		"xz":             {formats: []string{"xz"}, url: "app.xz"},
+		"zip and tar.gz": {formats: []string{"tar.gz", "zip"}, url: "app.zip"},
+		"zip and tar":    {formats: []string{"tar", "zip"}, err: errMultipleArchives},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd = fakeCmd{execFn: func(string, ...string) ([]byte, error) { return nil, nil }}
+			t.Cleanup(func() { cmd = stdCmd{} })
+
+			dist := t.TempDir()
+			ctx := testctx.WrapWithCfg(t.Context(),
+				config.Project{Dist: dist},
+				testctx.WithCurrentTag("v1.0.1"),
+				testctx.WithVersion("1.0.1"))
+			for _, format := range tt.formats {
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Name:    "app." + format,
+					Path:    file,
+					Goos:    "windows",
+					Goarch:  "amd64",
+					Goamd64: "v1",
+					Type:    artifact.UploadableArchive,
+					Extra:   map[string]any{artifact.ExtraFormat: format},
+				})
+			}
+
+			err := doRun(ctx, client.NewMock(), config.Chocolatey{Name: "app", Goamd64: "v1"})
+			script := filepath.Join(dist, "app.choco", "tools", "chocolateyinstall.ps1")
+			if tt.err != nil {
+				require.ErrorIs(t, err, tt.err)
+				require.NoFileExists(t, script)
+				return
+			}
+			require.NoError(t, err)
+			content, err := os.ReadFile(script)
+			require.NoError(t, err)
+			require.Contains(t, string(content), "/"+tt.url+"'")
+		})
+	}
+}
+
 func Test_buildNuspec(t *testing.T) {
 	ctx := testctx.Wrap(t.Context(), testctx.WithVersion("1.12.3"))
 	choco := config.Chocolatey{
