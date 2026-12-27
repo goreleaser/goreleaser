@@ -67,6 +67,10 @@ func ValidateNonGoConfig(build config.Build, opts ...ValidateOption) error {
 		return errors.New("asmflags is not used for " + build.Builder)
 	}
 
+	if len(build.Gcflags) > 0 {
+		return errors.New("gcflags is not used for " + build.Builder)
+	}
+
 	if len(build.BuildDetailsOverrides) > 0 {
 		return errors.New("overrides is not used for " + build.Builder)
 	}
