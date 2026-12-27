@@ -222,7 +222,7 @@ func (t *Template) WithBuildOptions(opts build.Options) *Template {
 
 func buildOptsToFields(opts build.Options) Fields {
 	f := Fields{
-		target: opts.Target.String(),
+		target: "",
 		ext:    opts.Ext,
 		name:   opts.Name,
 		path:   opts.Path,
@@ -241,8 +241,11 @@ func buildOptsToFields(opts build.Options) Fields {
 		KeyRiscv64: "",
 		KeyAbi:     "",
 	}
-	for k, v := range opts.Target.Fields() {
-		f[k] = v
+	if opts.Target != nil {
+		f[target] = opts.Target.String()
+		for k, v := range opts.Target.Fields() {
+			f[k] = v
+		}
 	}
 	return f
 }
