@@ -729,6 +729,14 @@ func TestWithBuildOptions(t *testing.T) {
 	require.Equal(t, "name_./path_.ext_target_os_arch_amd64_arm_mips", out)
 }
 
+func TestWithBuildOptionsNilTarget(t *testing.T) {
+	out, err := New(testctx.Wrap(t.Context())).WithBuildOptions(build.Options{
+		Name: "demo",
+	}).Apply("{{.Name}}_{{.Target}}_{{.Os}}")
+	require.NoError(t, err)
+	require.Equal(t, "demo__", out)
+}
+
 func TestReuseTpl(t *testing.T) {
 	tp := New(testctx.Wrap(t.Context())).WithExtraFields(Fields{
 		"foo": "bar",
