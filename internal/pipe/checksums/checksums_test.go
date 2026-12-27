@@ -383,6 +383,18 @@ func TestDefaultKnownAlgorithm(t *testing.T) {
 	}
 }
 
+func TestDefaultDisabledInvalidAlgorithm(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Checksum: config.Checksum{
+			Disable:   true,
+			Algorithm: "sha2569",
+		},
+	})
+
+	// A disabled checksum pipe never reads the algorithm, so it must not fail.
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestDefaultSPlit(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Checksum: config.Checksum{

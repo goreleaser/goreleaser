@@ -1334,6 +1334,36 @@ func TestDefaultKnownFormats(t *testing.T) {
 	require.NoError(t, Pipe{}.Default(ctx))
 }
 
+func TestDefaultInvalidMetaFormat(t *testing.T) {
+	for _, format := range []string{"binary", "none"} {
+		t.Run(format, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Archives: []config.Archive{
+					{
+						Meta:    true,
+						Formats: []string{format},
+					},
+				},
+			})
+
+			require.ErrorContains(t, Pipe{}.Default(ctx), "invalid archive format for meta archive: "+format)
+		})
+	}
+}
+
+func TestDefaultValidMetaFormat(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Meta:    true,
+				Formats: []string{"tar.gz", "zip"},
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestFormatFor(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Archives: []config.Archive{

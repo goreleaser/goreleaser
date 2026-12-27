@@ -37,7 +37,9 @@ func (Pipe) Default(ctx *context.Context) error {
 	if cs.Algorithm == "" {
 		cs.Algorithm = "sha256"
 	}
-	if !artifact.ValidChecksumAlgorithm(cs.Algorithm) {
+	// The pipe is skipped when checksums are disabled, and a disabled pipe
+	// never reads the algorithm, so a stale value there must not fail.
+	if !cs.Disable && !artifact.ValidChecksumAlgorithm(cs.Algorithm) {
 		return fmt.Errorf("invalid checksum algorithm: %s", cs.Algorithm)
 	}
 	if cs.NameTemplate == "" {
