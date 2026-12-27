@@ -411,7 +411,7 @@ func (e ExpectedSingleEnvErr) Error() string {
 	return "expected {{ .Env.VAR_NAME }} only (no plain-text or other interpolation)"
 }
 
-var envOnlyRe = regexp.MustCompile(`^{{\s*\.Env\.[\p{L}_][\p{L}\p{N}_]*\s*}}$`)
+var envOnlyRe = regexp.MustCompile(`^{{\s*\.Env\.[\p{L}\p{Nd}_][\p{L}\p{N}_]*\s*}}$`)
 
 // ApplySingleEnvOnly enforces template to only contain a single environment variable
 // and nothing else.

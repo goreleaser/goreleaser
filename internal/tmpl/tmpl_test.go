@@ -548,6 +548,7 @@ func TestApplySingleEnvOnly(t *testing.T) {
 		Env: []string{
 			"FOO=value",
 			"BAR=another",
+			"١TOKEN=value",
 		},
 	})
 
@@ -579,6 +580,11 @@ func TestApplySingleEnvOnly(t *testing.T) {
 		{
 			"variable without spaces",
 			"{{.Env.FOO}}",
+			nil,
+		},
+		{
+			"variable starting with non-ASCII digit",
+			"{{.Env.١TOKEN}}",
 			nil,
 		},
 		{
