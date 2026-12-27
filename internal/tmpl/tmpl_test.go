@@ -597,6 +597,16 @@ func TestApplySingleEnvOnly(t *testing.T) {
 			ExpectedSingleEnvErr{},
 		},
 		{
+			"pipeline without spaces",
+			"{{.Env.FOO|len}}",
+			ExpectedSingleEnvErr{},
+		},
+		{
+			"pipeline function without spaces",
+			"{{.Env.FOO|urlquery}}",
+			ExpectedSingleEnvErr{},
+		},
+		{
 			"bad template",
 			"{{ .Env.NOPE }",
 			Error{},
