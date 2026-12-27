@@ -120,7 +120,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	}
 
 	command := []string{bun, build.Command}
-	tenv, err := base.TemplateEnv(build.Env, tpl)
+	tenv, tpl, err := base.TemplateEnv(build.Env, tpl)
 	if err != nil {
 		return err
 	}
