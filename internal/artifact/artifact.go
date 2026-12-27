@@ -359,6 +359,17 @@ func ExtraOr[T any](a Artifact, key string, or T) T {
 	return t
 }
 
+// ValidChecksumAlgorithm reports whether Checksum can calculate the given
+// algorithm.
+func ValidChecksumAlgorithm(algorithm string) bool {
+	switch algorithm {
+	case "blake2b", "blake2s", "blake3", "crc32", "md5", "sha224", "sha384",
+		"sha256", "sha1", "sha512", "sha3-224", "sha3-384", "sha3-256", "sha3-512":
+		return true
+	}
+	return false
+}
+
 // Checksum calculates the checksum of the artifact and sets it's Extra field.
 //
 //nolint:gosec

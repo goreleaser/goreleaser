@@ -74,6 +74,18 @@ func (Pipe) Default(ctx *context.Context) error {
 				over.Formats = append(over.Formats, over.Format)
 			}
 		}
+		for _, format := range archive.Formats {
+			if !validFormat(format) {
+				return fmt.Errorf("invalid archive format: %s", format)
+			}
+		}
+		for _, over := range archive.FormatOverrides {
+			for _, format := range over.Formats {
+				if !validFormat(format) {
+					return fmt.Errorf("invalid archive format override: %s", format)
+				}
+			}
+		}
 		if archive.ID == "" {
 			archive.ID = "default"
 		}
@@ -101,6 +113,11 @@ func (Pipe) Default(ctx *context.Context) error {
 		ids.Inc(archive.ID)
 	}
 	return ids.Validate()
+}
+
+// validFormat reports whether the archive pipe can produce the given format.
+func validFormat(format string) bool {
+	return archive.Valid(format) || format == "binary" || format == "none"
 }
 
 // Run the pipe.

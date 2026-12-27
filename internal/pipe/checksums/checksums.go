@@ -37,6 +37,9 @@ func (Pipe) Default(ctx *context.Context) error {
 	if cs.Algorithm == "" {
 		cs.Algorithm = "sha256"
 	}
+	if !artifact.ValidChecksumAlgorithm(cs.Algorithm) {
+		return fmt.Errorf("invalid checksum algorithm: %s", cs.Algorithm)
+	}
 	if cs.NameTemplate == "" {
 		if cs.Split {
 			cs.NameTemplate = "{{ .ArtifactName }}.{{ .Algorithm }}"

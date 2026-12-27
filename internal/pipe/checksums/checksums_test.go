@@ -355,6 +355,34 @@ func TestDefault(t *testing.T) {
 	require.Equal(t, "sha256", ctx.Config.Checksum.Algorithm)
 }
 
+func TestDefaultInvalidAlgorithm(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Checksum: config.Checksum{
+			Algorithm: "sha2569",
+		},
+	})
+
+	require.ErrorContains(t, Pipe{}.Default(ctx), "invalid checksum algorithm: sha2569")
+}
+
+func TestDefaultKnownAlgorithm(t *testing.T) {
+	for _, algorithm := range []string{
+		"blake2b", "blake2s", "blake3", "crc32", "md5", "sha224", "sha384",
+		"sha256", "sha1", "sha512", "sha3-224", "sha3-384", "sha3-256", "sha3-512",
+	} {
+		t.Run(algorithm, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Checksum: config.Checksum{
+					Algorithm: algorithm,
+				},
+			})
+
+			require.NoError(t, Pipe{}.Default(ctx))
+			require.Equal(t, algorithm, ctx.Config.Checksum.Algorithm)
+		})
+	}
+}
+
 func TestDefaultSPlit(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Checksum: config.Checksum{

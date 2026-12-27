@@ -1292,6 +1292,48 @@ func TestDefaultFormatBinary(t *testing.T) {
 	require.Equal(t, defaultBinaryNameTemplate, ctx.Config.Archives[0].NameTemplate)
 }
 
+func TestDefaultInvalidFormat(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Formats: []string{"tar.bogus"},
+			},
+		},
+	})
+
+	require.ErrorContains(t, Pipe{}.Default(ctx), "invalid archive format: tar.bogus")
+}
+
+func TestDefaultInvalidFormatOverride(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Formats: []string{"tar.gz"},
+				FormatOverrides: []config.FormatOverride{
+					{
+						Goos:    "windows",
+						Formats: []string{"tar.bogus"},
+					},
+				},
+			},
+		},
+	})
+
+	require.ErrorContains(t, Pipe{}.Default(ctx), "invalid archive format override: tar.bogus")
+}
+
+func TestDefaultKnownFormats(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Formats: []string{"tar.gz", "tar.xz", "tar.zst", "zip", "binary", "none", "tgz", "txz", "tzst", "tar", "gz", "xz"},
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestFormatFor(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Archives: []config.Archive{
