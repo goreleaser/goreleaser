@@ -82,10 +82,14 @@ func (Pipe) Default(ctx *context.Context) error {
 				return fmt.Errorf("invalid archive format: %s", format)
 			}
 		}
-		for _, over := range archive.FormatOverrides {
-			for _, format := range over.Formats {
-				if !validFormat(format, archive.Meta) {
-					return fmt.Errorf("invalid archive format override: %s", format)
+		// Run handles meta archives before packageFormats, so it never reads
+		// the overrides: validating them would reject configs that release.
+		if !archive.Meta {
+			for _, over := range archive.FormatOverrides {
+				for _, format := range over.Formats {
+					if !validFormat(format, false) {
+						return fmt.Errorf("invalid archive format override: %s", format)
+					}
 				}
 			}
 		}

@@ -1351,6 +1351,27 @@ func TestDefaultInvalidMetaFormat(t *testing.T) {
 	}
 }
 
+func TestDefaultMetaFormatOverrideIgnored(t *testing.T) {
+	// Run handles meta archives before packageFormats, so a format override is
+	// never read for them: a config that releases must pass check too.
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Meta:    true,
+				Formats: []string{"zip"},
+				FormatOverrides: []config.FormatOverride{
+					{
+						Goos:    "windows",
+						Formats: []string{"none"},
+					},
+				},
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestDefaultValidMetaFormat(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Archives: []config.Archive{
