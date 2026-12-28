@@ -492,6 +492,31 @@ func TestGitClientRemovesInlinePrivateKey(t *testing.T) {
 	})
 }
 
+func TestGitClientExistingBranch(t *testing.T) {
+	sshKey := testlib.MakeNewSSHKey(t, "")
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+	url := testlib.GitMakeBareRepository(t)
+
+	// each file is pushed from a new clone, as separate releases would do.
+	push := func(tb testing.TB, branch, file string) {
+		tb.Helper()
+		ctx := testctx.WrapWithCfg(tb.Context(), config.Project{Dist: tb.TempDir()})
+		repo := Repo{GitURL: url, PrivateKey: sshKey, Name: "test", Branch: branch}
+		require.NoError(tb, NewGitUploadClient(branch).CreateFile(ctx, author, repo, []byte(file), file, "add "+file))
+	}
+
+	push(t, "master", "a.txt")
+	push(t, "feat/x", "b.txt")
+
+	// "master" is what the clone checks out, "feat/x" only exists as a remote
+	// branch.
+	push(t, "master", "c.txt")
+	push(t, "feat/x", "d.txt")
+
+	require.Equal(t, "a.txt\nc.txt", gitInBare(t, url, "ls-tree", "--name-only", "-r", "master"))
+	require.Equal(t, "a.txt\nb.txt\nd.txt", gitInBare(t, url, "ls-tree", "--name-only", "-r", "feat/x"))
+}
+
 func TestGitClientUsesRepositorySpecificCheckout(t *testing.T) {
 	sshKey := testlib.MakeNewSSHKey(t, "")
 	author := config.CommitAuthor{
