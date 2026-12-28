@@ -101,6 +101,7 @@ func appendExtraFilesToArchive(ctx *context.Context, prefix, name, format string
 	if err != nil {
 		return err
 	}
+	defer arch.Close()
 
 	files, err := archivefiles.Eval(tmpl.New(ctx), ctx.Config.Source.Files)
 	if err != nil {

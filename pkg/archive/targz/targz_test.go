@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -170,14 +172,68 @@ func TestTarGzFileInfo(t *testing.T) {
 	require.Equal(t, 1, found)
 }
 
-func TestTarGzReproducibleAcrossCPUs(t *testing.T) {
-	// larger than pgzip's 1MB block size, so blocks are compressed concurrently.
+// largeFile is larger than the block size, so it takes multiple blocks.
+func largeFile(tb testing.TB) (string, []byte) {
+	tb.Helper()
 	var content bytes.Buffer
-	for i := range 500_000 {
+	for i := range 200_000 {
 		fmt.Fprintln(&content, i*i)
 	}
-	source := filepath.Join(t.TempDir(), "large.txt")
-	require.NoError(t, os.WriteFile(source, content.Bytes(), 0o644))
+	path := filepath.Join(tb.TempDir(), "large.txt")
+	require.NoError(tb, os.WriteFile(path, content.Bytes(), 0o644))
+	return path, content.Bytes()
+}
+
+var errDiskFull = errors.New("disk full")
+
+// failingWriter accepts only the gzip header.
+type failingWriter struct{ wrote bool }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.wrote {
+		return 0, errDiskFull
+	}
+	w.wrote = true
+	return len(p), nil
+}
+
+// synctest fails the tests below if any goroutine is left running.
+
+func TestCloseAfterWriteError(t *testing.T) {
+	source, _ := largeFile(t)
+	synctest.Test(t, func(t *testing.T) {
+		archive := New(&failingWriter{})
+		// the write error might only surface on close.
+		_ = archive.Add(config.File{
+			Source:      source,
+			Destination: "large.txt",
+		})
+		synctest.Wait()
+		require.ErrorIs(t, archive.Close(), errDiskFull)
+	})
+}
+
+func TestCopyWriteError(t *testing.T) {
+	// many more blocks than can be queued, so the write error surfaces while
+	// still copying. Zeroes are fast to compress.
+	path := filepath.Join(t.TempDir(), "zeroes")
+	require.NoError(t, os.WriteFile(path, make([]byte, 16*blockSize), 0o644))
+	var source bytes.Buffer
+	archive := New(&source)
+	require.NoError(t, archive.Add(config.File{
+		Source:      path,
+		Destination: "zeroes",
+	}))
+	require.NoError(t, archive.Close())
+
+	synctest.Test(t, func(t *testing.T) {
+		_, err := Copy(&source, &failingWriter{})
+		require.ErrorIs(t, err, errDiskFull)
+	})
+}
+
+func TestTarGzReproducibleAcrossCPUs(t *testing.T) {
+	source, content := largeFile(t)
 
 	create := func(procs int) []byte {
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
@@ -202,7 +258,7 @@ func TestTarGzReproducibleAcrossCPUs(t *testing.T) {
 	require.NoError(t, err)
 	got, err := io.ReadAll(r)
 	require.NoError(t, err)
-	require.True(t, bytes.Equal(content.Bytes(), got), "content should round-trip")
+	require.True(t, bytes.Equal(content, got), "content should round-trip")
 }
 
 func TestCopyInvalidTar(t *testing.T) {
