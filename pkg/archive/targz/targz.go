@@ -3,11 +3,11 @@
 package targz
 
 import (
-	"compress/gzip"
 	"io"
 
 	"github.com/goreleaser/goreleaser/v2/pkg/archive/tar"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
+	gzip "github.com/klauspost/pgzip"
 )
 
 // Archive as tar.gz.

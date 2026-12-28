@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -166,6 +168,41 @@ func TestTarGzFileInfo(t *testing.T) {
 		require.Equal(t, 0, next.Gid)
 	}
 	require.Equal(t, 1, found)
+}
+
+func TestTarGzReproducibleAcrossCPUs(t *testing.T) {
+	// larger than pgzip's 1MB block size, so blocks are compressed concurrently.
+	var content bytes.Buffer
+	for i := range 500_000 {
+		fmt.Fprintln(&content, i*i)
+	}
+	source := filepath.Join(t.TempDir(), "large.txt")
+	require.NoError(t, os.WriteFile(source, content.Bytes(), 0o644))
+
+	create := func(procs int) []byte {
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
+		var out bytes.Buffer
+		archive := New(&out)
+		require.NoError(t, archive.Add(config.File{
+			Source:      source,
+			Destination: "large.txt",
+		}))
+		require.NoError(t, archive.Close())
+		return out.Bytes()
+	}
+
+	single := create(1)
+	require.True(t, bytes.Equal(single, create(8)), "archive should not depend on the number of CPUs")
+
+	gzf, err := gzip.NewReader(bytes.NewReader(single))
+	require.NoError(t, err)
+	defer gzf.Close()
+	r := tar.NewReader(gzf)
+	_, err = r.Next()
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(content.Bytes(), got), "content should round-trip")
 }
 
 func TestCopyInvalidTar(t *testing.T) {
