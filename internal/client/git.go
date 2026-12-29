@@ -100,7 +100,10 @@ func (g *gitClient) CreateFiles(
 		}
 
 		if g.branch != "" {
-			if err := runGitCmd(ctx, cwd, env, "checkout", "--end-of-options", g.branch); err != nil {
+			// git before 2.43.1 does not support --end-of-options in checkout,
+			// and takes it as a path. As the value of -B, the branch is never
+			// parsed as an option either.
+			if err := runGitCmd(ctx, cwd, env, "checkout", "-B", g.branch, "refs/remotes/origin/"+g.branch); err != nil {
 				if err := runGitCmd(ctx, cwd, env, "checkout", "-b", g.branch); err != nil {
 					return fmt.Errorf("git: could not checkout branch %s: %w", g.branch, err)
 				}

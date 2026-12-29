@@ -71,6 +71,11 @@ func TestValidateNonGoConfig(t *testing.T) {
 				Asmflags: []string{"a"},
 			},
 		},
+		"gcflags": {
+			BuildDetails: config.BuildDetails{
+				Gcflags: []string{"a"},
+			},
+		},
 	}
 	for k, v := range cases {
 		t.Run(k, func(t *testing.T) {
@@ -144,13 +149,21 @@ func TestTemplateEnv(t *testing.T) {
 		Goos: "linux",
 	})
 
-	got, err := TemplateEnv(build.Env, tpl)
+	got, envTpl, err := TemplateEnv(build.Env, tpl)
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"FOO=foobar",
 		"BAR=foobar_foobar",
 		"OS=l",
 	}, got)
+
+	out, err := envTpl.Apply("{{.Env.BAR}}-{{.Env.OS}}")
+	require.NoError(t, err)
+	require.Equal(t, "foobar_foobar-l", out)
+
+	out, err = tpl.Apply(`{{ isEnvSet "BAR" }}`)
+	require.NoError(t, err)
+	require.Equal(t, "false", out)
 }
 
 func TestExec(t *testing.T) {

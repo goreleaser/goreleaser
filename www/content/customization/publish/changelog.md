@@ -35,8 +35,8 @@ changelog:
   # Templates: allowed.
   #
   # Default:
-  #    if 'git': '{{ .SHA }} {{ .Message }}'
-  #   otherwise: '{{ .SHA }}: {{ .Message }} ({{ with .AuthorUsername }}@{{ . }}{{ else }}{{ .AuthorName }} <{{ .AuthorEmail }}>{{ end }})'.
+  #    if 'git': '{{ with .SHA }}{{ . }} {{ end }}{{ .Message }}'
+  #   otherwise: '{{ with .SHA }}{{ . }}: {{ end }}{{ .Message }} ({{ with .AuthorUsername }}@{{ . }}{{ else }}{{ .AuthorName }} <{{ .AuthorEmail }}>{{ end }})'.
   #
   # Extra template fields:
   # - `SHA`: the commit SHA1

@@ -22,16 +22,13 @@ func describeBody(ctx *context.Context) (bytes.Buffer, error) {
 	checksums := ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum))
 
 	checksumsList := checksums.List()
-	switch len(checksumsList) {
-	case 0:
-		// do nothing
-	case 1:
+	if len(checksumsList) == 1 && !ctx.Config.Checksum.Split {
 		bts, err := os.ReadFile(checksumsList[0].Path)
 		if err != nil {
 			return out, err
 		}
 		fields["Checksums"] = string(bts)
-	default:
+	} else if len(checksumsList) > 0 {
 		checkMap := map[string]string{}
 		for _, check := range checksumsList {
 			bts, err := os.ReadFile(check.Path)

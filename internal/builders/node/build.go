@@ -133,7 +133,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		WithBuildOptions(options).
 		WithArtifact(a).
 		WithEnvS(env)
-	tenv, err := base.TemplateEnv(build.Env, tpl)
+	tenv, tpl, err := base.TemplateEnv(build.Env, tpl)
 	if err != nil {
 		return err
 	}

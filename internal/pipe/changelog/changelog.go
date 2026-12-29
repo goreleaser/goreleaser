@@ -56,9 +56,9 @@ func (Pipe) Default(ctx *context.Context) error {
 	if ctx.Config.Changelog.Format == "" {
 		switch ctx.Config.Changelog.Use {
 		case "", "git":
-			ctx.Config.Changelog.Format = "{{ .SHA }} {{ .Message }}"
+			ctx.Config.Changelog.Format = "{{ with .SHA }}{{ . }} {{ end }}{{ .Message }}"
 		default:
-			ctx.Config.Changelog.Format = "{{ .SHA }}: {{ .Message }} ({{ with .AuthorUsername }}@{{ . }}{{ else }}{{ .AuthorName }} <{{ .AuthorEmail }}>{{ end }})"
+			ctx.Config.Changelog.Format = "{{ with .SHA }}{{ . }}: {{ end }}{{ .Message }} ({{ with .AuthorUsername }}@{{ . }}{{ else }}{{ .AuthorName }} <{{ .AuthorEmail }}>{{ end }})"
 		}
 	}
 	return nil

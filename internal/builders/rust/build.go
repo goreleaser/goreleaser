@@ -72,7 +72,7 @@ func (b *Builder) Prepare(ctx *context.Context, build config.Build) error {
 			WithBuildOptions(*opts).
 			WithEnvS(env).
 			WithArtifact(makeArtifact(build, *opts))
-		tenv, err := base.TemplateEnv(build.Env, tpl)
+		tenv, _, err := base.TemplateEnv(build.Env, tpl)
 		if err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		"--target=" + t.Target,
 	}
 
-	tenv, err := base.TemplateEnv(build.Env, tpl)
+	tenv, tpl, err := base.TemplateEnv(build.Env, tpl)
 	if err != nil {
 		return err
 	}

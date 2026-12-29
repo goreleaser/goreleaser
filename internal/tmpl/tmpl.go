@@ -160,7 +160,8 @@ func (t *Template) SetEnv(single string) *Template {
 	}
 	// TODO: handle delete?
 	tt := t.copying()
-	envs := tt.fields[env].(context.Env)
+	// copy the env so the parent template and ctx.Env are left untouched
+	envs := tt.fields[env].(context.Env).Copy()
 	envs[k] = v
 	tt.fields[env] = envs
 	return tt
@@ -411,7 +412,7 @@ func (e ExpectedSingleEnvErr) Error() string {
 	return "expected {{ .Env.VAR_NAME }} only (no plain-text or other interpolation)"
 }
 
-var envOnlyRe = regexp.MustCompile(`^{{\s*\.Env\.[^.\s}]+\s*}}$`)
+var envOnlyRe = regexp.MustCompile(`^{{\s*\.Env\.[\p{L}\p{Nd}_][\p{L}\p{N}_]*\s*}}$`)
 
 // ApplySingleEnvOnly enforces template to only contain a single environment variable
 // and nothing else.

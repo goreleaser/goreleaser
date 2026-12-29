@@ -162,11 +162,12 @@ func langDetect() string {
 	code := func(s string) string {
 		return codeStyle.Render(s)
 	}
-	for lang, file := range map[string]string{
-		"zig":  "build.zig",
-		"rust": "Cargo.toml",
-		"bun":  "bun.lockb",
-		"deno": "deno.json",
+	for file, lang := range map[string]string{
+		"build.zig":  "zig",
+		"Cargo.toml": "rust",
+		"bun.lock":   "bun",
+		"bun.lockb":  "bun",
+		"deno.json":  "deno",
 	} {
 		if _, err := os.Stat(file); err == nil {
 			log.Info("project contains a " + code(file) + " file, using default " + code(lang) + " configuration")

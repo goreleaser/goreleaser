@@ -184,7 +184,7 @@ func runHook(ctx *context.Context, opts builders.Options, buildEnv []string, hoo
 		rawEnv := make([]string, 0, len(buildEnv)+len(hook.Env))
 		rawEnv = append(rawEnv, buildEnv...)
 		rawEnv = append(rawEnv, hook.Env...)
-		hookEnv, err := base.TemplateEnv(rawEnv, tpl)
+		hookEnv, _, err := base.TemplateEnv(rawEnv, tpl)
 		if err != nil {
 			return err
 		}
