@@ -548,6 +548,7 @@ func TestApplySingleEnvOnly(t *testing.T) {
 		Env: []string{
 			"FOO=value",
 			"BAR=another",
+			"١TOKEN=value",
 		},
 	})
 
@@ -582,6 +583,11 @@ func TestApplySingleEnvOnly(t *testing.T) {
 			nil,
 		},
 		{
+			"variable starting with non-ASCII digit",
+			"{{.Env.١TOKEN}}",
+			nil,
+		},
+		{
 			"variable with outer spaces",
 			"  {{ .Env.FOO }} ",
 			nil,
@@ -594,6 +600,16 @@ func TestApplySingleEnvOnly(t *testing.T) {
 		{
 			"other interpolation",
 			"{{ .ProjectName }}",
+			ExpectedSingleEnvErr{},
+		},
+		{
+			"pipeline without spaces",
+			"{{.Env.FOO|len}}",
+			ExpectedSingleEnvErr{},
+		},
+		{
+			"pipeline function without spaces",
+			"{{.Env.FOO|urlquery}}",
 			ExpectedSingleEnvErr{},
 		},
 		{
