@@ -34,6 +34,26 @@ func TestDontEscapeHTML(t *testing.T) {
 	require.Contains(t, out.String(), changelog)
 }
 
+func TestDescribeBodySingleSplitChecksum(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Checksum: config.Checksum{Split: true},
+		Release: config.Release{
+			Footer: "{{ range $name, $sum := .Checksums }}{{ $name }}: {{ $sum }}{{ end }}",
+		},
+	})
+	path := filepath.Join(t.TempDir(), "foo.zip.sha256")
+	require.NoError(t, os.WriteFile(path, []byte("abc123"), 0o644))
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Type:  artifact.Checksum,
+		Path:  path,
+		Extra: map[string]any{artifact.ExtraChecksumOf: "foo.zip"},
+	})
+
+	out, err := describeBody(ctx)
+	require.NoError(t, err)
+	require.Contains(t, out.String(), "foo.zip: abc123")
+}
+
 func TestDescribeBodyMultipleChecksums(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(),
 		config.Project{
