@@ -68,5 +68,10 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if _, err := io.Copy(f, original); err != nil {
 		return fmt.Errorf("failed to copy: %w", err)
 	}
+	// OpenFile only applies the mode when creating the file, so chmod
+	// explicitly to also fix the mode of an existing destination.
+	if err := f.Chmod(mode); err != nil {
+		return fmt.Errorf("failed to chmod '%s': %w", dst, err)
+	}
 	return nil
 }
