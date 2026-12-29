@@ -59,6 +59,13 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	}
 	defer original.Close()
 
+	// OpenFile only applies the mode when creating the file, and then
+	// subject to the process umask. Remember whether dst already
+	// exists so its mode can be fixed up below without bypassing the
+	// umask for newly created files.
+	_, statErr := os.Stat(dst)
+	exists := statErr == nil
+
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return fmt.Errorf("failed to open '%s': %w", dst, err)
@@ -68,10 +75,10 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if _, err := io.Copy(f, original); err != nil {
 		return fmt.Errorf("failed to copy: %w", err)
 	}
-	// OpenFile only applies the mode when creating the file, so chmod
-	// explicitly to also fix the mode of an existing destination.
-	if err := f.Chmod(mode); err != nil {
-		return fmt.Errorf("failed to chmod '%s': %w", dst, err)
+	if exists {
+		if err := f.Chmod(mode); err != nil {
+			return fmt.Errorf("failed to chmod '%s': %w", dst, err)
+		}
 	}
 	return nil
 }
