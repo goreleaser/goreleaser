@@ -290,7 +290,7 @@ func (c *gitlabClient) CloseMilestone(ctx *context.Context, repo Repo, title str
 
 	_, _, err = gitlabDo(ctx, func() (*gitlab.Milestone, *gitlab.Response, error) {
 		return c.client.Milestones.UpdateMilestone(
-			repo.String(),
+			gitlabProjectID(repo),
 			milestone.ID,
 			opts,
 		)
@@ -845,7 +845,7 @@ func (c *gitlabClient) getMilestoneByTitle(ctx *context.Context, repo Repo, titl
 
 	for {
 		milestones, resp, err := gitlabDo(ctx, func() ([]*gitlab.Milestone, *gitlab.Response, error) {
-			return c.client.Milestones.ListMilestones(repo.String(), opts)
+			return c.client.Milestones.ListMilestones(gitlabProjectID(repo), opts)
 		})
 		if err != nil {
 			return nil, err
@@ -899,8 +899,9 @@ func (c *gitlabClient) OpenPullRequest(
 		return "", fmt.Errorf("open merge request: %w", err)
 	}
 	var targetProjectID int64
-	if base.Owner != "" {
-		fullProjectPath := fmt.Sprintf("%s/%s", base.Owner, base.Name)
+	// without a head owner to inherit, a base name is a project ID
+	if base.Owner != "" || (head.Owner == "" && base.Name != "") {
+		fullProjectPath := gitlabProjectID(base)
 
 		p, res, err := gitlabDo(ctx, func() (*gitlab.Project, *gitlab.Response, error) {
 			return c.client.Projects.GetProject(fullProjectPath, nil)
@@ -948,7 +949,7 @@ func (c *gitlabClient) OpenPullRequest(
 	}
 
 	pr, _, err := gitlabDo(ctx, func() (*gitlab.MergeRequest, *gitlab.Response, error) {
-		return c.client.MergeRequests.CreateMergeRequest(fmt.Sprintf("%s/%s", head.Owner, head.Name), mrOptions)
+		return c.client.MergeRequests.CreateMergeRequest(gitlabProjectID(head), mrOptions)
 	})
 	if err != nil {
 		return "", fmt.Errorf("could not create pull request: %w", err)
