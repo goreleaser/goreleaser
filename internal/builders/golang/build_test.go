@@ -2073,7 +2073,7 @@ func TestOverrides(t *testing.T) {
 		}, dets.Env)
 
 		// entries that reference an earlier one must resolve to its last value.
-		out, err := base.TemplateEnv(dets.Env, tmpl.New(testctx.Wrap(t.Context())))
+		out, _, err := base.TemplateEnv(dets.Env, tmpl.New(testctx.Wrap(t.Context())))
 		require.NoError(t, err)
 		require.Equal(t, []string{
 			"SYSROOT=/usr",

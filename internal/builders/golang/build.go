@@ -295,7 +295,7 @@ func (*Builder) Build(ctx *context.Context, build config.Build, options api.Opti
 		WithEnvS(env).
 		WithArtifact(allbinaries[0])
 
-	tenv, err := base.TemplateEnv(details.Env, tpl)
+	tenv, tpl, err := base.TemplateEnv(details.Env, tpl)
 	if err != nil {
 		return err
 	}

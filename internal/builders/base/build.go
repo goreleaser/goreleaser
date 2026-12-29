@@ -94,20 +94,21 @@ func ChTimes(build config.Build, tpl *tmpl.Template, a *artifact.Artifact) error
 	return nil
 }
 
-// TemplateEnv templates the build.Env and returns it.
-func TemplateEnv(input []string, tpl *tmpl.Template) ([]string, error) {
+// TemplateEnv templates the build.Env and returns it, along with a template
+// that has the resulting env set, so later fields can refer to it.
+func TemplateEnv(input []string, tpl *tmpl.Template) ([]string, *tmpl.Template, error) {
 	var output []string
 	for _, e := range input {
 		ee, err := tpl.Apply(e)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ee != "" {
 			output = append(output, ee)
 			tpl = tpl.SetEnv(ee)
 		}
 	}
-	return output, nil
+	return output, tpl, nil
 }
 
 // Exec executes the given command with the given env in the given dir,
