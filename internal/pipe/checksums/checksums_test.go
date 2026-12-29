@@ -169,10 +169,11 @@ func TestPipeSplitDuplicateNames(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "app.tar.gz")
 	require.NoError(t, os.WriteFile(archive, []byte("archive"), 0o644))
-	notice := filepath.Join(dir, "NOTICE")
+	// globs need slash paths, and fileglob returns slash paths
+	notice := filepath.ToSlash(filepath.Join(dir, "NOTICE"))
 	require.NoError(t, os.WriteFile(notice, []byte("notice"), 0o644))
 	// named like the NOTICE checksum file, from outside dist
-	other := filepath.Join(t.TempDir(), "other")
+	other := filepath.ToSlash(filepath.Join(t.TempDir(), "other"))
 	require.NoError(t, os.WriteFile(other, []byte("other"), 0o644))
 
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
