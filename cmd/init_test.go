@@ -40,23 +40,21 @@ func TestInitLanguageCompletion(t *testing.T) {
 }
 
 func TestDetectLanguage(t *testing.T) {
-	for lang, expect := range map[string]struct {
-		File   string
-		Expect []byte
-	}{
-		"zig":  {"build.zig", static.ZigExampleConfig},
-		"bun":  {"bun.lockb", static.BunExampleConfig},
-		"rust": {"Cargo.toml", static.RustExampleConfig},
-		"deno": {"deno.json", static.DenoExampleConfig},
-		"uv":   {"pyproject.toml", static.UVExampleConfig},
-		"go":   {"go.mod", static.GoExampleConfig}, // the file isn't actually used though, go is the default
+	for file, expect := range map[string][]byte{
+		"build.zig":      static.ZigExampleConfig,
+		"bun.lock":       static.BunExampleConfig,
+		"bun.lockb":      static.BunExampleConfig,
+		"Cargo.toml":     static.RustExampleConfig,
+		"deno.json":      static.DenoExampleConfig,
+		"pyproject.toml": static.UVExampleConfig,
+		"go.mod":         static.GoExampleConfig, // the file isn't actually used though, go is the default
 	} {
-		t.Run(expect.File, func(t *testing.T) {
+		t.Run(file, func(t *testing.T) {
 			folder := setupInitTest(t)
-			require.NoError(t, os.WriteFile(filepath.Join(folder, expect.File), []byte(""), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(folder, file), []byte(""), 0o644))
 
 			cmd := newInitCmd().cmd
-			config := lang + "releaser.yaml"
+			config := "goreleaser.yaml"
 			cmd.SetArgs([]string{"-f", config})
 			require.NoError(t, cmd.Execute())
 			require.FileExists(t, filepath.Join(folder, config))
@@ -64,7 +62,7 @@ func TestDetectLanguage(t *testing.T) {
 
 			bts, err := os.ReadFile(config)
 			require.NoError(t, err)
-			require.Equal(t, string(expect.Expect), string(bts))
+			require.Equal(t, string(expect), string(bts))
 		})
 	}
 }
