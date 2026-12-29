@@ -71,6 +71,11 @@ func TestValidateNonGoConfig(t *testing.T) {
 				Asmflags: []string{"a"},
 			},
 		},
+		"gcflags": {
+			BuildDetails: config.BuildDetails{
+				Gcflags: []string{"a"},
+			},
+		},
 	}
 	for k, v := range cases {
 		t.Run(k, func(t *testing.T) {
