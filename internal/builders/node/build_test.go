@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -330,6 +331,11 @@ func createFakeExecutable(tb testing.TB, name, unix, windows string) string {
 		unix = windows
 	}
 	path := filepath.Join(dir, name)
-	require.NoError(tb, os.WriteFile(path, []byte(unix), 0o755))
+	// A concurrent fork could inherit the open write fd and make exec fail
+	// with ETXTBSY, so block forks until the file is closed.
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(unix), 0o755)
+	syscall.ForkLock.RUnlock()
+	require.NoError(tb, err)
 	return path
 }
