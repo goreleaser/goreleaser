@@ -16,6 +16,7 @@ CI pipeline.
 {{< card title="Cirrus CI" link="cirrus" >}}
 {{< card title="Google CloudBuild" link="cloudbuild" >}}
 {{< card title="Codefresh" link="codefresh" >}}
+{{< card title="Depot CI" link="depot" >}}
 {{< card title="Drone" link="drone" >}}
 {{< card title="GitLab CI" link="gitlab" >}}
 {{< card title="Jenkins" link="jenkins" >}}
