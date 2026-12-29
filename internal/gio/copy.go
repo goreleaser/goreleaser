@@ -76,8 +76,19 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return fmt.Errorf("failed to copy: %w", err)
 	}
 	if exists {
-		if err := f.Chmod(mode); err != nil {
-			return fmt.Errorf("failed to chmod '%s': %w", dst, err)
+		// Skip Chmod when the mode already matches: a group member
+		// may be able to write another user's group-writable file
+		// but not change its mode, so an unconditional Chmod would
+		// fail with EPERM after the contents were replaced.
+		info, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("failed to stat '%s': %w", dst, err)
+		}
+		const modeBits = os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+		if info.Mode()&modeBits != mode&modeBits {
+			if err := f.Chmod(mode); err != nil {
+				return fmt.Errorf("failed to chmod '%s': %w", dst, err)
+			}
 		}
 	}
 	return nil
