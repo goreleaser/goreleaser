@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/caarlos0/log"
 	"github.com/stretchr/testify/assert"
@@ -16,6 +21,7 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
 	"github.com/goreleaser/goreleaser/v2/internal/gio"
 	"github.com/goreleaser/goreleaser/v2/internal/git"
+	"github.com/goreleaser/goreleaser/v2/internal/pipe/checksums"
 	"github.com/goreleaser/goreleaser/v2/internal/skips"
 	"github.com/goreleaser/goreleaser/v2/internal/testctx"
 	"github.com/goreleaser/goreleaser/v2/internal/testlib"
@@ -41,6 +47,10 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("GORELEASER_SIGN_TEST_HELPER") == "1" {
+		os.Exit(runSignTestHelper())
+	}
+
 	keyring = filepath.Join(os.TempDir(), fmt.Sprintf("gorel_gpg_test.%d", rand.Int()))
 	fmt.Println("copying", originKeyring, "to", keyring)
 	if err := gio.Copy(originKeyring, keyring); err != nil {
@@ -1137,4 +1147,592 @@ func ls(tb testing.TB, dir string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+func runSignTestHelper() int {
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "expected artifact and signature args")
+		return 1
+	}
+	artPath := os.Args[1]
+	sigPath := os.Args[2]
+	callback := os.Getenv("SIGN_HELPER_CALLBACK")
+
+	notify := func(action string) error {
+		if callback == "" {
+			return nil
+		}
+		resp, err := http.Get(callback + "/" + action)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("%s returned %s", action, resp.Status)
+		}
+		return nil
+	}
+
+	if err := notify("enter"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() {
+		_ = notify("leave")
+	}()
+
+	payload := "ok"
+	if expect := os.Getenv("SIGN_HELPER_EXPECT_CONTENT"); expect != "" {
+		bts, err := os.ReadFile(artPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if string(bts) != expect {
+			fmt.Fprintf(os.Stderr, "unexpected content %q, want %q\n", string(bts), expect)
+			return 1
+		}
+		payload = string(bts)
+	} else if os.Getenv("SIGN_HELPER_READ_CONTENT") == "1" {
+		bts, err := os.ReadFile(artPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if len(bts) == 0 {
+			fmt.Fprintf(os.Stderr, "empty artifact content for %s\n", artPath)
+			return 1
+		}
+		payload = string(bts)
+	}
+
+	if sigPath != "" {
+		if err := os.WriteFile(sigPath, []byte("signed:"+payload), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	return 0
+}
+
+type signTracker struct {
+	mu           sync.Mutex
+	inFlight     int
+	maxInFlight  int
+	entered      int
+	barrierCount int
+	hold         time.Duration
+	signalCh     chan struct{}
+	signalClosed bool
+	stopCh       chan struct{}
+}
+
+func newSignTracker(tb testing.TB, hold time.Duration, barrierCount int) (*signTracker, string) {
+	tb.Helper()
+	tr := &signTracker{
+		barrierCount: barrierCount,
+		hold:         hold,
+		signalCh:     make(chan struct{}),
+		stopCh:       make(chan struct{}),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/enter":
+			if !tr.enter(r.Context().Done()) {
+				http.Error(w, "timed out waiting for concurrent signer", http.StatusRequestTimeout)
+				return
+			}
+		case "/leave":
+			tr.leave()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	tb.Cleanup(srv.Close)
+	tb.Cleanup(func() { close(tr.stopCh) })
+	return tr, srv.URL
+}
+
+func (tr *signTracker) enter(done <-chan struct{}) bool {
+	tr.mu.Lock()
+	tr.inFlight++
+	tr.maxInFlight = max(tr.maxInFlight, tr.inFlight)
+	tr.entered++
+	shouldSignal := (tr.barrierCount > 0 && tr.entered >= tr.barrierCount) ||
+		(tr.barrierCount == 0 && tr.inFlight > 1)
+	if shouldSignal && !tr.signalClosed {
+		tr.signalClosed = true
+		close(tr.signalCh)
+	}
+	tr.mu.Unlock()
+
+	select {
+	case <-tr.signalCh:
+		return true
+	case <-done:
+		tr.leave()
+		return false
+	case <-tr.stopCh:
+		tr.leave()
+		return false
+	case <-time.After(tr.hold):
+		if tr.barrierCount > 0 {
+			tr.leave()
+			return false
+		}
+		return true
+	}
+}
+
+func (tr *signTracker) leave() {
+	tr.mu.Lock()
+	tr.inFlight--
+	tr.mu.Unlock()
+}
+
+func (tr *signTracker) stats() (entered, maxInFlight int) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.entered, tr.maxInFlight
+}
+
+func TestArtifactLockKey(t *testing.T) {
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+
+	t.Run("normalizes equivalent filesystem paths", func(t *testing.T) {
+		want := artifactLockKey(&artifact.Artifact{
+			Name: "checksums.txt",
+			Path: filepath.Join(cwd, "dist", "checksums.txt"),
+			Type: artifact.UploadableArchive,
+		})
+		for _, p := range []string{
+			"dist/checksums.txt",
+			"./dist/checksums.txt",
+			"dist/./checksums.txt",
+		} {
+			got := artifactLockKey(&artifact.Artifact{
+				Name: "checksums.txt",
+				Path: p,
+				Type: artifact.UploadableArchive,
+			})
+			require.Equal(t, want, got)
+		}
+		if testlib.IsWindows() {
+			for _, p := range []string{
+				"DIST/Checksums.TXT",
+				`dist\checksums.txt`,
+			} {
+				got := artifactLockKey(&artifact.Artifact{
+					Name: "checksums.txt",
+					Path: p,
+					Type: artifact.UploadableArchive,
+				})
+				require.Equal(t, want, got)
+			}
+		}
+	})
+
+	t.Run("falls back to name when path is empty", func(t *testing.T) {
+		got := artifactLockKey(&artifact.Artifact{
+			Name: "fallback-name",
+			Type: artifact.UploadableArchive,
+		})
+		require.Equal(t, "fallback-name", got)
+	})
+
+	t.Run("keeps docker image refs verbatim", func(t *testing.T) {
+		const ref = "ghcr.io/example/app:1.0.0"
+		for _, typ := range []artifact.Type{
+			artifact.DockerImage,
+			artifact.DockerManifest,
+			artifact.DockerImageV2,
+		} {
+			require.Equal(t, ref, artifactLockKey(&artifact.Artifact{
+				Name: ref,
+				Path: ref,
+				Type: typ,
+			}))
+		}
+	})
+}
+
+func TestSignConcurrency(t *testing.T) {
+	helperBin, err := os.Executable()
+	require.NoError(t, err)
+
+	helperEnv := func(callback, expect string) []string {
+		env := []string{"GORELEASER_SIGN_TEST_HELPER=1"}
+		if callback != "" {
+			env = append(env, "SIGN_HELPER_CALLBACK="+callback)
+		}
+		if expect != "" {
+			env = append(env, "SIGN_HELPER_EXPECT_CONTENT="+expect)
+		}
+		return env
+	}
+
+	t.Run("overlapping signs serialize refresh and signing", func(t *testing.T) {
+		const payload = "checksum-v1\n"
+		dist := t.TempDir()
+		checksumPath := filepath.Join(dist, "checksums.txt")
+		// Seed stale content so signing fails unless pre-sign Refresh ran first.
+		require.NoError(t, os.WriteFile(checksumPath, []byte("stale\n"), 0o644))
+
+		tr, callback := newSignTracker(t, 100*time.Millisecond, 0)
+		env := helperEnv(callback, payload)
+
+		var refreshes atomic.Int32
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Signs: []config.Sign{
+				{
+					ID:        "s1",
+					Artifacts: "checksum",
+					Signature: "${artifact}.s1.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+				{
+					ID:        "s2",
+					Artifacts: "checksum",
+					Signature: "${artifact}.s2.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+			},
+		})
+		ctx.Parallelism = 2
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name: "checksums.txt",
+			Path: checksumPath,
+			Type: artifact.Checksum,
+			Extra: map[string]any{
+				artifact.ExtraRefresh: func() error {
+					// Simulate checksums.go opening the file with O_TRUNC
+					// before writing the refreshed checksums back out.
+					if err := os.WriteFile(checksumPath, nil, 0o644); err != nil {
+						return err
+					}
+					if refreshes.Add(1) <= 2 && tr.enter(ctx.Done()) {
+						defer tr.leave()
+					}
+					return os.WriteFile(checksumPath, []byte(payload), 0o644)
+				},
+			},
+		})
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		entered, maxInFlight := tr.stats()
+		require.Equal(t, 4, entered)
+		require.Equal(t, 1, maxInFlight)
+		require.Equal(t, int32(3), refreshes.Load())
+
+		for _, suffix := range []string{".s1.sig", ".s2.sig"} {
+			got, err := os.ReadFile(checksumPath + suffix)
+			require.NoError(t, err)
+			require.Equal(t, "signed:"+payload, string(got))
+		}
+	})
+
+	t.Run("disjoint artifacts still run concurrently", func(t *testing.T) {
+		dist := t.TempDir()
+		for _, name := range []string{"a1.tar.gz", "a2.tar.gz"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dist, name), []byte(name), 0o644))
+		}
+
+		tr, callback := newSignTracker(t, 10*time.Second, 2)
+		env := helperEnv(callback, "")
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Signs: []config.Sign{
+				{
+					ID:        "s1",
+					IDs:       []string{"a1"},
+					Artifacts: "archive",
+					Signature: "${artifact}.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+				{
+					ID:        "s2",
+					IDs:       []string{"a2"},
+					Artifacts: "archive",
+					Signature: "${artifact}.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+			},
+		})
+		ctx.Parallelism = 2
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:  "a1.tar.gz",
+			Path:  filepath.Join(dist, "a1.tar.gz"),
+			Type:  artifact.UploadableArchive,
+			Extra: map[string]any{artifact.ExtraID: "a1"},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:  "a2.tar.gz",
+			Path:  filepath.Join(dist, "a2.tar.gz"),
+			Type:  artifact.UploadableArchive,
+			Extra: map[string]any{artifact.ExtraID: "a2"},
+		})
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		entered, maxInFlight := tr.stats()
+		require.Equal(t, 2, entered)
+		require.Equal(t, 2, maxInFlight)
+	})
+
+	t.Run("checksum refresh excludes concurrent non-checksum signing", func(t *testing.T) {
+		const checksumPayload = "checksum-v1\n"
+		dist := t.TempDir()
+		checksumPath := filepath.Join(dist, "checksums.txt")
+		archivePath := filepath.Join(dist, "a1.tar.gz")
+		require.NoError(t, os.WriteFile(checksumPath, []byte("stale\n"), 0o644))
+		require.NoError(t, os.WriteFile(archivePath, []byte("archive-data"), 0o644))
+
+		tr, callback := newSignTracker(t, 100*time.Millisecond, 0)
+		var refreshes atomic.Int32
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			Signs: []config.Sign{
+				{
+					ID:        "checksum",
+					Artifacts: "checksum",
+					Signature: "${artifact}.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       helperEnv("", checksumPayload),
+				},
+				{
+					ID:        "archive",
+					IDs:       []string{"a1"},
+					Artifacts: "archive",
+					Signature: "${artifact}.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       helperEnv(callback, "archive-data"),
+				},
+			},
+		})
+		ctx.Parallelism = 2
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:  "a1.tar.gz",
+			Path:  archivePath,
+			Type:  artifact.UploadableArchive,
+			Extra: map[string]any{artifact.ExtraID: "a1"},
+		})
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name: "checksums.txt",
+			Path: checksumPath,
+			Type: artifact.Checksum,
+			Extra: map[string]any{
+				artifact.ExtraRefresh: func() error {
+					if refreshes.Add(1) == 1 && tr.enter(ctx.Done()) {
+						defer tr.leave()
+					}
+					return os.WriteFile(checksumPath, []byte(checksumPayload), 0o644)
+				},
+			},
+		})
+
+		require.NoError(t, Pipe{}.Default(ctx))
+		require.NoError(t, Pipe{}.Run(ctx))
+
+		entered, maxInFlight := tr.stats()
+		require.Equal(t, 2, entered)
+		require.Equal(t, 1, maxInFlight)
+		require.Equal(t, int32(2), refreshes.Load())
+		require.FileExists(t, checksumPath+".sig")
+		require.FileExists(t, archivePath+".sig")
+	})
+
+	t.Run("real checksum pipe refresh does not race with concurrent signers", func(t *testing.T) {
+		for _, split := range []bool{false, true} {
+			name := "single"
+			if split {
+				name = "split"
+			}
+			t.Run(name, func(t *testing.T) {
+				dist := t.TempDir()
+				for _, f := range []string{"a1.tar.gz", "a2.tar.gz"} {
+					require.NoError(t, os.WriteFile(filepath.Join(dist, f), []byte("data-"+f), 0o644))
+				}
+
+				env := append(helperEnv("", ""), "SIGN_HELPER_READ_CONTENT=1")
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					ProjectName: "proj",
+					Dist:        dist,
+					Checksum:    config.Checksum{Split: split},
+					Signs: []config.Sign{
+						{
+							ID:        "checksum",
+							Artifacts: "checksum",
+							Signature: "${artifact}.cs.sig",
+							Cmd:       helperBin,
+							Args:      []string{"$artifact", "$signature"},
+							Env:       env,
+						},
+						{
+							ID:        "archive",
+							IDs:       []string{"a1", "a2"},
+							Artifacts: "archive",
+							Signature: "${artifact}.ar.sig",
+							Cmd:       helperBin,
+							Args:      []string{"$artifact", "$signature"},
+							Env:       env,
+						},
+						{
+							ID:        "all",
+							Artifacts: "all",
+							Signature: "${artifact}.all.sig",
+							Cmd:       helperBin,
+							Args:      []string{"$artifact", "$signature"},
+							Env:       env,
+						},
+					},
+				}, testctx.WithVersion("1.0.0"))
+				ctx.Parallelism = 4
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Name:  "a1.tar.gz",
+					Path:  filepath.Join(dist, "a1.tar.gz"),
+					Type:  artifact.UploadableArchive,
+					Extra: map[string]any{artifact.ExtraID: "a1"},
+				})
+				ctx.Artifacts.Add(&artifact.Artifact{
+					Name:  "a2.tar.gz",
+					Path:  filepath.Join(dist, "a2.tar.gz"),
+					Type:  artifact.UploadableArchive,
+					Extra: map[string]any{artifact.ExtraID: "a2"},
+				})
+
+				require.NoError(t, checksums.Pipe{}.Default(ctx))
+				require.NoError(t, checksums.Pipe{}.Run(ctx))
+				require.NoError(t, Pipe{}.Default(ctx))
+				require.NoError(t, Pipe{}.Run(ctx))
+
+				sigs := ctx.Artifacts.Filter(artifact.ByType(artifact.Signature)).List()
+				wantSigs := 6 // 1 checksum * 2 (cs+all) + 2 archives * 2 (ar+all)
+				if split {
+					wantSigs = 8 // 2 checksums * 2 (cs+all) + 2 archives * 2 (ar+all)
+				}
+				require.Len(t, sigs, wantSigs)
+
+				for _, cs := range ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List() {
+					wantContent, err := os.ReadFile(cs.Path)
+					require.NoError(t, err)
+					require.NotEmpty(t, wantContent)
+					for _, suffix := range []string{".cs.sig", ".all.sig"} {
+						gotSig, err := os.ReadFile(cs.Path + suffix)
+						require.NoError(t, err)
+						require.Equal(t, "signed:"+string(wantContent), string(gotSig))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("binary pipe serializes overlapping signs", func(t *testing.T) {
+		dist := t.TempDir()
+		binPath := filepath.Join(dist, "app")
+		require.NoError(t, os.WriteFile(binPath, []byte("bin"), 0o644))
+
+		tr, callback := newSignTracker(t, 100*time.Millisecond, 0)
+		env := helperEnv(callback, "bin")
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			BinarySigns: []config.BinarySign{
+				{
+					ID:        "b1",
+					Artifacts: "binary",
+					Signature: "${artifact}.b1.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+				{
+					ID:        "b2",
+					Artifacts: "binary",
+					Signature: "${artifact}.b2.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+			},
+		})
+		ctx.Parallelism = 2
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name: "app",
+			Path: binPath,
+			Type: artifact.Binary,
+		})
+
+		require.NoError(t, BinaryPipe{}.Default(ctx))
+		require.NoError(t, BinaryPipe{}.Run(ctx))
+
+		entered, maxInFlight := tr.stats()
+		require.Equal(t, 2, entered)
+		require.Equal(t, 1, maxInFlight)
+		for _, suffix := range []string{".b1.sig", ".b2.sig"} {
+			got, err := os.ReadFile(binPath + suffix)
+			require.NoError(t, err)
+			require.Equal(t, "signed:bin", string(got))
+		}
+	})
+
+	t.Run("docker pipe serializes overlapping signs", func(t *testing.T) {
+		dist := t.TempDir()
+		tr, callback := newSignTracker(t, 100*time.Millisecond, 0)
+		env := helperEnv(callback, "")
+
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+			Dist: dist,
+			DockerSigns: []config.Sign{
+				{
+					ID:        "d1",
+					Artifacts: "images",
+					Signature: "d1_${artifactID}.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+				{
+					ID:        "d2",
+					Artifacts: "images",
+					Signature: "d2_${artifactID}.sig",
+					Cmd:       helperBin,
+					Args:      []string{"$artifact", "$signature"},
+					Env:       env,
+				},
+			},
+		})
+		ctx.Parallelism = 2
+		ctx.Artifacts.Add(&artifact.Artifact{
+			Name:  "ghcr.io/example/app:1.0.0",
+			Path:  "ghcr.io/example/app:1.0.0",
+			Type:  artifact.DockerImage,
+			Extra: map[string]any{artifact.ExtraID: "img1"},
+		})
+
+		require.NoError(t, DockerPipe{}.Default(ctx))
+		require.NoError(t, DockerPipe{}.Publish(ctx))
+
+		entered, maxInFlight := tr.stats()
+		require.Equal(t, 2, entered)
+		require.Equal(t, 1, maxInFlight)
+		for _, name := range []string{"d1_img1.sig", "d2_img1.sig"} {
+			require.FileExists(t, filepath.Join(dist, name))
+		}
+	})
 }

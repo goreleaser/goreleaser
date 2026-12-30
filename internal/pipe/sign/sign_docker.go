@@ -53,6 +53,7 @@ func (DockerPipe) Publish(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs.
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	var locker pathLocker
 	for i := range ctx.Config.DockerSigns {
 		cfg := ctx.Config.DockerSigns[i]
 		g.Go(func() error {
@@ -84,7 +85,7 @@ func (DockerPipe) Publish(ctx *context.Context) error {
 
 			filters = append(filters, artifact.ByIDs(cfg.IDs...))
 			images := ctx.Artifacts.Filter(artifact.And(filters...)).List()
-			if err := sign(ctx, cfg, images); err != nil {
+			if err := sign(ctx, cfg, images, &locker); err != nil {
 				return err
 			}
 			for _, img := range images {

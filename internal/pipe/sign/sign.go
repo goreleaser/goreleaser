@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -89,6 +90,7 @@ func (Pipe) Run(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs, and doesn't prevent the refresh below.
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	var locker pathLocker
 	for i := range ctx.Config.Signs {
 		cfg := ctx.Config.Signs[i]
 		g.Go(func() error {
@@ -127,7 +129,7 @@ func (Pipe) Run(ctx *context.Context) error {
 			}
 
 			filters = append(filters, artifact.ByIDs(cfg.IDs...))
-			return sign(ctx, cfg, ctx.Artifacts.Filter(artifact.And(filters...)).List())
+			return sign(ctx, cfg, locker.filter(ctx.Artifacts, artifact.And(filters...)), &locker)
 		})
 	}
 	err := g.Wait()
@@ -141,24 +143,93 @@ func (Pipe) Run(ctx *context.Context) error {
 	return err
 }
 
-func sign(ctx *context.Context, cfg config.Sign, artifacts []*artifact.Artifact) error {
+type pathLocker struct {
+	rw    sync.RWMutex
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// filter runs arts.Filter under the read lock because ByIDs reads a.Extra,
+// which a concurrent checksum Refresh mutates.
+func (l *pathLocker) filter(arts *artifact.Artifacts, f artifact.Filter) []*artifact.Artifact {
+	l.rw.RLock()
+	defer l.rw.RUnlock()
+	return arts.Filter(f).List()
+}
+
+func (l *pathLocker) lock(a *artifact.Artifact) func() {
+	if a.Type == artifact.Checksum {
+		l.rw.Lock()
+		return l.rw.Unlock
+	}
+	l.rw.RLock()
+	mu := l.pathMutex(artifactLockKey(a))
+	mu.Lock()
+	return func() {
+		mu.Unlock()
+		l.rw.RUnlock()
+	}
+}
+
+func (l *pathLocker) pathMutex(key string) *sync.Mutex {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.locks == nil {
+		l.locks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := l.locks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		l.locks[key] = mu
+	}
+	return mu
+}
+
+func artifactLockKey(a *artifact.Artifact) string {
+	if a.Path == "" {
+		return a.Name
+	}
+	switch a.Type {
+	case artifact.DockerImage, artifact.DockerManifest, artifact.DockerImageV2:
+		return a.Path
+	default:
+		key, err := filepath.Abs(a.Path)
+		if err != nil {
+			key = filepath.Clean(a.Path)
+		}
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		return key
+	}
+}
+
+func sign(ctx *context.Context, cfg config.Sign, artifacts []*artifact.Artifact, locker *pathLocker) error {
 	if len(artifacts) == 0 {
 		log.Warn("no artifacts matching the given filters found")
 		return nil
 	}
 	for _, a := range artifacts {
-		if err := a.Refresh(); err != nil {
-			return err
-		}
-		artifacts, err := signone(ctx, cfg, a)
+		created, err := signArtifact(ctx, cfg, a, locker)
 		if err != nil {
 			return err
 		}
-		for _, artifact := range artifacts {
-			ctx.Artifacts.Add(artifact)
+		for _, art := range created {
+			ctx.Artifacts.Add(art)
 		}
 	}
 	return nil
+}
+
+func signArtifact(ctx *context.Context, cfg config.Sign, a *artifact.Artifact, locker *pathLocker) ([]*artifact.Artifact, error) {
+	// Serialize refresh and signing per artifact (and exclusively for
+	// checksums, whose Refresh reads and updates Extra on other artifacts).
+	unlock := locker.lock(a)
+	defer unlock()
+	if err := a.Refresh(); err != nil {
+		return nil, err
+	}
+	return signone(ctx, cfg, a)
 }
 
 func relativeToDist(dist, f string) (string, error) {

@@ -72,6 +72,7 @@ func (BinaryPipe) Run(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs.
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	var locker pathLocker
 	for i := range ctx.Config.BinarySigns {
 		cfg := ctx.Config.BinarySigns[i]
 		g.Go(func() error {
@@ -90,7 +91,7 @@ func (BinaryPipe) Run(ctx *context.Context) error {
 			if len(cfg.IDs) > 0 {
 				filters = append(filters, artifact.ByIDs(cfg.IDs...))
 			}
-			return sign(ctx, config.Sign(cfg), ctx.Artifacts.Filter(artifact.And(filters...)).List())
+			return sign(ctx, config.Sign(cfg), ctx.Artifacts.Filter(artifact.And(filters...)).List(), &locker)
 		})
 	}
 	return g.Wait()
