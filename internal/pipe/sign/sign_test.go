@@ -1356,6 +1356,22 @@ func TestArtifactLockKey(t *testing.T) {
 	})
 }
 
+func TestSignArtifactHoldsLockWhileSigning(t *testing.T) {
+	var locker pathLocker
+	art := &artifact.Artifact{Name: "foo", Path: "foo", Type: artifact.Binary}
+	mu := locker.pathMutex(artifactLockKey(art))
+
+	t.Cleanup(func() { signOne = signone })
+	signOne = func(*context.Context, config.Sign, *artifact.Artifact) ([]*artifact.Artifact, error) {
+		require.False(t, mu.TryLock(), "artifact lock must be held while signing")
+		return nil, nil
+	}
+
+	_, err := signArtifact(testctx.Wrap(t.Context()), config.Sign{}, art, &locker)
+	require.NoError(t, err)
+	require.True(t, mu.TryLock(), "artifact lock must be released after signing")
+}
+
 func TestSignConcurrency(t *testing.T) {
 	helperBin, err := os.Executable()
 	require.NoError(t, err)

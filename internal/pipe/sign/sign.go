@@ -221,6 +221,9 @@ func sign(ctx *context.Context, cfg config.Sign, artifacts []*artifact.Artifact,
 	return nil
 }
 
+// signOne is a variable so tests can stub the signer.
+var signOne = signone
+
 func signArtifact(ctx *context.Context, cfg config.Sign, a *artifact.Artifact, locker *pathLocker) ([]*artifact.Artifact, error) {
 	// Serialize refresh and signing per artifact (and exclusively for
 	// checksums, whose Refresh reads and updates Extra on other artifacts).
@@ -229,7 +232,7 @@ func signArtifact(ctx *context.Context, cfg config.Sign, a *artifact.Artifact, l
 	if err := a.Refresh(); err != nil {
 		return nil, err
 	}
-	return signone(ctx, cfg, a)
+	return signOne(ctx, cfg, a)
 }
 
 func relativeToDist(dist, f string) (string, error) {
