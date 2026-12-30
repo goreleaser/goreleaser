@@ -377,6 +377,32 @@ func TestExecuteSourceRPM(t *testing.T) {
 	require.Equal(t, []string{"pkg.src.rpm"}, dirFiles(t, outDir))
 }
 
+func TestExecuteMakeselfFlatpakMSIX(t *testing.T) {
+	outDir := t.TempDir()
+	ctx := testctx.Wrap(t.Context())
+	for ext, typ := range map[string]artifact.Type{
+		".run":     artifact.Makeself,
+		".flatpak": artifact.Flatpak,
+		".msix":    artifact.MSIX,
+	} {
+		for _, id := range []string{"wanted", "other"} {
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:  id + ext,
+				Path:  id + ext,
+				Type:  typ,
+				Extra: map[string]any{artifact.ExtraID: id},
+			})
+		}
+	}
+
+	require.NoError(t, Execute(ctx, []config.Publisher{{
+		Name: "test",
+		IDs:  []string{"wanted"},
+		Cmd:  testlib.Touch(filepath.Join(outDir, "{{ .ArtifactName }}")),
+	}}))
+	require.ElementsMatch(t, []string{"wanted.run", "wanted.flatpak", "wanted.msix"}, dirFiles(t, outDir))
+}
+
 func TestExecuteCommandCancellationWithDescendantHeldOutputPipe(t *testing.T) {
 	t.Parallel()
 	testlib.SkipIfWindows(t, "uses a unix shell")

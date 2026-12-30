@@ -218,6 +218,7 @@ func uploadOne(ctx *context.Context, upload config.Upload, kind string, check Re
 			artifact.PySdist,
 			artifact.PyWheel,
 			artifact.SourceRPM,
+			artifact.MSIX,
 		)
 	case ModeBinary:
 		types = append(types, artifact.UploadableBinary)
