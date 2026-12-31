@@ -72,6 +72,7 @@ func TestExtractRepoFromURL(t *testing.T) {
 		"git@github.com:goreleaser/goreleaser.git",
 		"git@custom:goreleaser/goreleaser.git",
 		"git@[2001:db8::1]:goreleaser/goreleaser.git",
+		"[2001:db8::1]:goreleaser/goreleaser.git",
 		"ssh://git@[2001:db8::1]:2222/goreleaser/goreleaser.git",
 		"https://foo@github.com/goreleaser/goreleaser",
 		"https://github.com/goreleaser/goreleaser.git",
@@ -125,6 +126,7 @@ func TestExtractRepoFromURL(t *testing.T) {
 	for _, url := range []string{
 		"git@example.test:owner[mirror]:stable/repo.git",
 		"example.test:owner[mirror]:stable/repo.git",
+		"git@[2001:db8::1]/stable/repo.git",
 	} {
 		t.Run(url, func(t *testing.T) {
 			repo, err := git.ExtractRepoFromURL(url)
