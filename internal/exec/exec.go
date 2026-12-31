@@ -170,6 +170,9 @@ func filterArtifacts(ctx *context.Context, publisher config.Publisher) []*artifa
 		artifact.PySdist,
 		artifact.PyWheel,
 		artifact.SourceRPM,
+		artifact.Makeself,
+		artifact.Flatpak,
+		artifact.MSIX,
 	}
 
 	if publisher.Checksum {

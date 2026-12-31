@@ -839,6 +839,42 @@ func TestUploadSourceRPMWithUnrelatedIDs(t *testing.T) {
 	require.Equal(t, "/uploads/pkg.src.rpm", <-requestURIs)
 }
 
+func TestUploadMSIX(t *testing.T) {
+	// roomy on purpose: an unexpected extra upload must fail the length
+	// check, not block the handler and hang the test.
+	requestURIs := make(chan string, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestURIs <- r.URL.RequestURI()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+
+	msix := filepath.Join(t.TempDir(), "pkg.msix")
+	require.NoError(t, os.WriteFile(msix, []byte("msix"), 0o644))
+
+	ctx := testctx.Wrap(t.Context())
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "pkg.msix",
+		Path: msix,
+		Type: artifact.MSIX,
+		Extra: map[string]any{
+			artifact.ExtraID:     "default",
+			artifact.ExtraExt:    ".msix",
+			artifact.ExtraFormat: "msix",
+		},
+	})
+
+	require.NoError(t, Upload(ctx, []config.Upload{{
+		Name:   "msix",
+		Mode:   ModeArchive,
+		Target: srv.URL + "/uploads/",
+		Exts:   []string{"msix"},
+		IDs:    []string{"default"},
+	}}, "test", func(*http.Response) error { return nil }))
+	require.Len(t, requestURIs, 1)
+	require.Equal(t, "/uploads/pkg.msix", <-requestURIs)
+}
+
 func TestUploadArtifactNameTargetURL(t *testing.T) {
 	for name, tt := range map[string]struct {
 		target             string
