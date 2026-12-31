@@ -41,8 +41,12 @@ func ExtractCoAuthors(msg string) []Author {
 		if len(matches) != 3 {
 			continue
 		}
+		name := strings.TrimSpace(matches[1])
+		if name == "" {
+			continue
+		}
 		authors = append(authors, Author{
-			Name:  strings.TrimSpace(matches[1]),
+			Name:  name,
 			Email: strings.TrimSpace(matches[2]),
 		})
 	}
