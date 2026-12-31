@@ -121,6 +121,7 @@ func (g *gitClient) CreateFiles(
 		err = errors.Join(err, root.Close())
 	}()
 
+	paths := make([]string, 0, len(files))
 	for _, file := range files {
 		location := filepath.Join(cwd, file.Path)
 		log.WithField("path", location).Info("writing")
@@ -134,6 +135,7 @@ func (g *gitClient) CreateFiles(
 		if err := root.WriteFile(rel, file.Content, 0o644); err != nil {
 			return fmt.Errorf("failed to write %s: %w", file.Path, err)
 		}
+		paths = append(paths, filepath.ToSlash(rel))
 		log.
 			WithField("repository", safeURL).
 			WithField("name", repo.Name).
@@ -144,12 +146,31 @@ func (g *gitClient) CreateFiles(
 	if err := runGitCmd(ctx, cwd, env, "add", "-A", "."); err != nil {
 		return fmt.Errorf("git: failed to add files %q (%q): %w", repo.Name, safeURL, err)
 	}
-	if err := runGitCmdWith(
-		ctx, cwd, env,
-		commitConfigFlags(commitAuthor),
-		"commit", "-m", message,
-	); err != nil {
-		return fmt.Errorf("git: failed to commit %q (%q): %w", repo.Name, safeURL, err)
+	staged, err := hasStagedChanges(ctx, cwd, env)
+	if err != nil {
+		return fmt.Errorf("git: failed to check for changes %q (%q): %w", repo.Name, safeURL, err)
+	}
+	if staged {
+		if err := runGitCmdWith(
+			ctx, cwd, env,
+			commitConfigFlags(commitAuthor),
+			"commit", "-m", message,
+		); err != nil {
+			return fmt.Errorf("git: failed to commit %q (%q): %w", repo.Name, safeURL, err)
+		}
+	} else {
+		// git commit fails when there is nothing to commit, e.g. when the
+		// same version is released again. Still push, as a previous attempt
+		// might have failed after the commit. Files that the repository
+		// ignores are not staged either, and must not pass as published.
+		args := append([]string{"ls-files", "--error-unmatch", "--"}, paths...)
+		if err := runGitCmdWith(ctx, cwd, env, []string{"--literal-pathspecs"}, args...); err != nil {
+			return fmt.Errorf("git: files were not added to %q (%q): %w", repo.Name, safeURL, err)
+		}
+		log.
+			WithField("repository", safeURL).
+			WithField("name", repo.Name).
+			Info("files are already up to date")
 	}
 	if err := pushRepo(ctx, cwd, env); err != nil {
 		return fmt.Errorf("git: failed to push %q (%q): %w", repo.Name, safeURL, err)
@@ -279,6 +300,15 @@ var dirNameReplacer = strings.NewReplacer("/", "-", `\`, "-")
 func checkoutDirName(name, url, branch string) string {
 	sum := sha256.Sum256([]byte(url + "\x00" + branch))
 	return dirNameReplacer.Replace(fmt.Sprintf("%s-%s-%x", name, branch, sum[:8]))
+}
+
+// hasStagedChanges reports whether a commit in cwd would have any changes.
+func hasStagedChanges(ctx *context.Context, cwd string, env []string) (bool, error) {
+	out, err := git.RunWithEnv(ctx, env, "-C", cwd, "diff", "--cached", "--name-only")
+	if err != nil {
+		return false, redact.Error(err, slices.Concat(ctx.Env.Strings(), env))
+	}
+	return out != "", nil
 }
 
 func runGitCmd(ctx *context.Context, cwd string, env []string, cmd ...string) error {

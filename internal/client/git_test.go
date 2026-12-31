@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -515,6 +516,75 @@ func TestGitClientExistingBranch(t *testing.T) {
 
 	require.Equal(t, "a.txt\nc.txt", gitInBare(t, url, "ls-tree", "--name-only", "-r", "master"))
 	require.Equal(t, "a.txt\nb.txt\nd.txt", gitInBare(t, url, "ls-tree", "--name-only", "-r", "feat/x"))
+}
+
+func TestGitClientUnchangedFiles(t *testing.T) {
+	sshKey := testlib.MakeNewSSHKey(t, "")
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+
+	for name, branch := range map[string]string{
+		"default branch": "",
+		"named branch":   "feat/x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			url := testlib.GitMakeBareRepository(t)
+			ref := cmp.Or(branch, "master")
+			push := func(tb testing.TB, dist, content string) {
+				tb.Helper()
+				ctx := testctx.WrapWithCfg(tb.Context(), config.Project{Dist: dist})
+				repo := Repo{GitURL: url, PrivateKey: sshKey, Name: "test", Branch: branch}
+				require.NoError(tb, NewGitUploadClient(branch).CreateFile(ctx, author, repo, []byte(content), "/a.txt", "update"))
+			}
+
+			dist := t.TempDir()
+			push(t, dist, "v1")
+			head := gitInBare(t, url, "rev-parse", ref)
+
+			// same checkout, and a new clone as in a new run.
+			push(t, dist, "v1")
+			push(t, t.TempDir(), "v1")
+			require.Equal(t, head, gitInBare(t, url, "rev-parse", ref))
+
+			push(t, t.TempDir(), "v2")
+			require.Equal(t, "2", gitInBare(t, url, "rev-list", "--count", ref))
+			require.Equal(t, "v2", gitInBare(t, url, "show", ref+":a.txt"))
+		})
+	}
+}
+
+func TestGitClientIgnoredFile(t *testing.T) {
+	url := testlib.GitMakeBareRepository(t)
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+	repo := Repo{GitURL: url, PrivateKey: testlib.MakeNewSSHKey(t, ""), Name: "test"}
+	cli := NewGitUploadClient("")
+	require.NoError(t, cli.CreateFile(ctx, author, repo, []byte("*.rb\n"), ".gitignore", "ignore"))
+	require.ErrorContains(
+		t,
+		cli.CreateFile(ctx, author, repo, []byte("cask"), "Casks/a.rb", "update"),
+		"files were not added",
+	)
+}
+
+// a commit that could not be pushed must still be pushed by the next attempt,
+// even though that attempt has nothing left to commit.
+func TestGitClientPushesEarlierCommit(t *testing.T) {
+	url := testlib.GitMakeBareRepository(t)
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+	author := config.CommitAuthor{Name: "Foo", Email: "foo@bar.com"}
+	repo := Repo{GitURL: url, PrivateKey: testlib.MakeNewSSHKey(t, ""), Name: "test"}
+	push := func(content string) error {
+		return NewGitUploadClient("").CreateFile(ctx, author, repo, []byte(content), "a.txt", "update")
+	}
+	require.NoError(t, push("v1"))
+
+	// makes the repository reject pushes.
+	gitInBare(t, url, "config", "receive.hideRefs", "refs/heads")
+	require.ErrorContains(t, push("v2"), "failed to push")
+	gitInBare(t, url, "config", "--unset", "receive.hideRefs")
+
+	require.NoError(t, push("v2"))
+	require.Equal(t, "v2", gitInBare(t, url, "show", "master:a.txt"))
 }
 
 func TestGitClientUsesRepositorySpecificCheckout(t *testing.T) {
