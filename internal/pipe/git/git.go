@@ -118,8 +118,7 @@ func getGitInfo(ctx *context.Context) (context.GitInfo, error) {
 	if lower := strings.ToLower(gitURL); strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
 		u, err := url.Parse(gitURL)
 		if err != nil {
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
+			if urlErr, ok := errors.AsType[*url.Error](err); ok {
 				return context.GitInfo{}, fmt.Errorf("couldn't parse remote URL: %w", urlErr.Err)
 			}
 			return context.GitInfo{}, errors.New("couldn't parse remote URL")
