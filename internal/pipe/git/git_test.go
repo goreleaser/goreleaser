@@ -763,3 +763,15 @@ func TestFilterOut(t *testing.T) {
 		require.Empty(t, filterOut([]string{}, []string{"v1.0.0"}))
 	})
 }
+
+func TestRemoteURLUppercaseSchemeStripsCredentials(t *testing.T) {
+	testlib.Mktmp(t)
+	testlib.GitInit(t)
+	testlib.GitRemoteAdd(t, "HTTPS://gitlab-ci-token:SyYhsAghYFTvMoxw7GAg@gitlab.private.com/platform/base/poc/kink.git")
+	testlib.GitAdd(t)
+	testlib.GitCommit(t, "commit2")
+	testlib.GitTag(t, "v0.0.1")
+	ctx := testctx.Wrap(t.Context())
+	require.NoError(t, Pipe{}.Run(ctx))
+	require.Equal(t, "https://gitlab.private.com/platform/base/poc/kink.git", ctx.Git.URL)
+}
