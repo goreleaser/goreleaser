@@ -100,12 +100,16 @@ sboms:
 ```
 
 When `cmd` is `syft`, the first artifact is cataloged alone to fill syft's cache,
-and the others are cataloged concurrently, unless the `documents` of different
-artifacts have the same path or contain a glob.
-If `args` make syft write any other file, its name must be different for each
-artifact, as concurrent runs would otherwise overwrite each other's file.
+and the others are cataloged concurrently.
 All `sboms` configurations together run up to `--parallelism` commands at a time.
-Any other `cmd` runs for one artifact at a time in each configuration.
+
+Each configuration catalogs one artifact at a time instead if:
+
+- `cmd` is not `syft`;
+- `args` has anything but `scan`, `$artifact`, `--output format=$document` (or
+  `-o`) and `--enrich all`;
+- `env` has anything but `SYFT_*` variables set to `true` or `false`;
+- the `documents` of different artifacts have the same path or contain a glob.
 
 ### Available variable names
 

@@ -774,6 +774,17 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
 	})
 
+	t.Run("other output files", func(t *testing.T) {
+		ctx, err := run(t, alone+`cp "$artifact" "$document"; cp "$artifact" latest.json`, config.SBOM{
+			Args: []string{"$artifact", "-o", "spdx-json=$document", "-o", "cyclonedx-json=latest.json"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "latest.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
 	t.Run("stops after the first failure", func(t *testing.T) {
 		ctx, err := run(t, `echo "$artifact" >> calls; exit 1`, config.SBOM{})
 		require.Error(t, err)
@@ -1265,6 +1276,32 @@ func TestDefaultBinaryDocumentIsUniquePerVariant(t *testing.T) {
 				got = append(got, rendered)
 			}
 			require.Len(t, slices.Compact(slices.Sorted(slices.Values(got))), len(got), "variants share a document name: %v", got)
+		})
+	}
+}
+
+func TestOnlyWritesDocument(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cfg      config.SBOM
+		expected bool
+	}{
+		"defaults":             {config.SBOM{}, true},
+		"scan":                 {config.SBOM{Args: []string{"scan", "${artifact}", "--output", "cyclonedx-json@1.5=${document}", "--enrich", "all"}}, true},
+		"short output":         {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json=$document"}}, true},
+		"boolean env":          {config.SBOM{Env: []string{"SYFT_GOLANG_SEARCH_REMOTE_LICENSES=true"}}, true},
+		"other command":        {config.SBOM{Cmd: "trivy", Args: []string{"$artifact"}}, false},
+		"second output":        {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json=$document", "-o", "cyclonedx-json=latest.json"}}, false},
+		"output in one arg":    {config.SBOM{Args: []string{"$artifact", "--output=spdx-json=latest.json"}}, false},
+		"output with a suffix": {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json=$documents"}}, false},
+		"file":                 {config.SBOM{Args: []string{"$artifact", "--file", "latest.json"}}, false},
+		"template":             {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json={{ .ProjectName }}.json"}}, false},
+		"config file":          {config.SBOM{Args: []string{"$artifact", "-c", "syft.yaml", "-o", "spdx-json=$document"}}, false},
+		"file in env":          {config.SBOM{Env: []string{"SYFT_FILE=latest.json"}}, false},
+		"log file in env":      {config.SBOM{Env: []string{"SYFT_LOG_FILE=syft.log"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, setConfigDefaults(&tt.cfg))
+			require.Equal(t, tt.expected, onlyWritesDocument(tt.cfg))
 		})
 	}
 }

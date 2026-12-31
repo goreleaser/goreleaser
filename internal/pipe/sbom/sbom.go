@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -30,6 +31,13 @@ import (
 
 // Environment variables to pass through to exec
 var passthroughEnvVars = []string{"HOME", "USER", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "PATH", "LOCALAPPDATA"}
+
+// Arguments and environment variables of syft known to write no other file than
+// `$document`.
+var (
+	independentArg = regexp.MustCompile(`^(scan|\$artifact|\$\{artifact\}|-o|--output|[\w.@-]+=(\$document|\$\{document\})|--enrich|all)$`)
+	independentEnv = regexp.MustCompile(`^SYFT_[A-Z]+_[A-Z_]+=(true|false)$`)
+)
 
 // Pipe that catalogs common artifacts as an SBOM.
 type Pipe struct{}
@@ -145,10 +153,10 @@ func catalogTask(ctx *context.Context, cfg config.SBOM, sem chan struct{}) error
 }
 
 func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact, sem chan struct{}) error {
-	// Other commands might not support running concurrently, e.g. if they are
-	// scripts that use fixed temporary files.
+	// Other commands, or other files written by syft, might not support running
+	// concurrently, e.g. scripts that use fixed temporary files.
 	parallelism := 1
-	if cfg.Cmd == "syft" && !sharesDocuments(ctx, cfg, artifacts) {
+	if onlyWritesDocument(cfg) && !sharesDocuments(ctx, cfg, artifacts) {
 		parallelism = ctx.Parallelism
 	}
 
@@ -180,6 +188,15 @@ func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifa
 		ctx.Artifacts.Add(newArtifact)
 	}
 	return nil
+}
+
+// onlyWritesDocument reports whether the command is known to write nothing but
+// `$document`. Any argument or environment variable not known here might make
+// syft write another file, which the artifacts would share.
+func onlyWritesDocument(cfg config.SBOM) bool {
+	return cfg.Cmd == "syft" &&
+		!slices.ContainsFunc(cfg.Args, func(arg string) bool { return !independentArg.MatchString(arg) }) &&
+		!slices.ContainsFunc(cfg.Env, func(env string) bool { return !independentEnv.MatchString(env) })
 }
 
 // sharesDocuments reports whether cataloging one artifact might write or match
