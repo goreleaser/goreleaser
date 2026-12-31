@@ -120,6 +120,19 @@ func TestExtractRepoFromURL(t *testing.T) {
 		})
 	}
 
+	// a `]:` inside the path of an scp-style remote is not an IPv6 host
+	// boundary and must not yield a different repository
+	for _, url := range []string{
+		"git@example.test:owner[mirror]:stable/repo.git",
+		"example.test:owner[mirror]:stable/repo.git",
+	} {
+		t.Run(url, func(t *testing.T) {
+			repo, err := git.ExtractRepoFromURL(url)
+			require.Error(t, err)
+			require.NotEqual(t, "stable/repo", repo.String())
+		})
+	}
+
 	// invalid urls
 	for _, url := range []string{
 		"git@gist.github.com:",

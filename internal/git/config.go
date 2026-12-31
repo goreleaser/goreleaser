@@ -54,14 +54,33 @@ func extractRelativeRepoFromConfig(ctx *context.Context) (result config.Repo, er
 	return ExtractRepoFromURL(out)
 }
 
+// cutBracketedSCPHost returns the path of an scp-style remote whose host is
+// enclosed in brackets, such as git@[2001:db8::1]:owner/repo. The brackets
+// must enclose the whole host, right after the optional user, so a `]:`
+// inside the path (git@host:owner[x]:repo) or a URL such as
+// ssh://git@[::1]:2222/owner/repo is not matched.
+func cutBracketedSCPHost(s string) (string, bool) {
+	rest := s
+	if user, host, ok := strings.Cut(rest, "@"); ok && !strings.ContainsAny(user, "[]:/") {
+		rest = host
+	}
+	if !strings.HasPrefix(rest, "[") {
+		return "", false
+	}
+	host, repo, ok := strings.Cut(rest[1:], "]:")
+	if !ok || strings.ContainsAny(host, "[]/") {
+		return "", false
+	}
+	return repo, true
+}
+
 func ExtractRepoFromURL(rawurl string) (config.Repo, error) {
 	// removes any new lines, trailing slashes, and the .git suffix
 	s := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(rawurl), "/"), ".git")
 
 	// In scp-style remotes with a bracketed IPv6 host, only the colon
 	// after the closing bracket separates the host from the path.
-	// A slash before it indicates a URL such as ssh://git@[::1]:2222/...
-	if host, repo, ok := strings.Cut(s, "]:"); ok && !strings.Contains(host, "/") && strings.Contains(host, "[") {
+	if repo, ok := cutBracketedSCPHost(s); ok {
 		s = repo
 	} else if strings.Count(s, ":") == 1 {
 		// Strip the scp-style host or URL scheme. Leave URLs containing
