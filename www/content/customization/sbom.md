@@ -99,6 +99,14 @@ sboms:
     disable: true
 ```
 
+When `cmd` is `syft`, the first artifact is cataloged alone to fill syft's cache,
+and the others are cataloged concurrently, unless the `documents` of different
+artifacts have the same path or contain a glob.
+If `args` make syft write any other file, its name must be different for each
+artifact, as concurrent runs would otherwise overwrite each other's file.
+All `sboms` configurations together run up to `--parallelism` commands at a time.
+Any other `cmd` runs for one artifact at a time in each configuration.
+
 ### Available variable names
 
 These environment variables might be available in the fields that accept

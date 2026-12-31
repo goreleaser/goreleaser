@@ -697,6 +697,107 @@ func TestSBOMCatalogBinaryVariants(t *testing.T) {
 	}
 }
 
+func TestSBOMCatalogConcurrency(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses /bin/sh")
+
+	// runs the given script as syft.
+	run := func(tb testing.TB, script string, sboms ...config.SBOM) (*context.Context, error) {
+		tb.Helper()
+		bin := tb.TempDir()
+		require.NoError(tb, os.WriteFile(filepath.Join(bin, "syft"), []byte("#!/bin/sh\n"+script), 0o755))
+		tb.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		dist := tb.TempDir()
+		ctx := testctx.WrapWithCfg(tb.Context(), config.Project{Dist: dist, SBOMs: sboms})
+		ctx.Parallelism = 2
+		for _, name := range []string{"a", "b", "c"} {
+			path := filepath.Join(dist, name)
+			require.NoError(tb, os.WriteFile(path, []byte(name), 0o644))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name: name,
+				Path: path,
+				Type: artifact.UploadableArchive,
+			})
+		}
+		require.NoError(tb, Pipe{}.Default(ctx))
+		return ctx, Pipe{}.Run(ctx)
+	}
+
+	sbomNames := func(ctx *context.Context) []string {
+		var names []string
+		for _, sbom := range ctx.Artifacts.Filter(artifact.ByType(artifact.SBOM)).List() {
+			names = append(names, sbom.Name)
+		}
+		return names
+	}
+
+	// fails if another command is running.
+	const alone = `mkdir running || exit 1; sleep 0.1; rmdir running; `
+
+	t.Run("first runs alone, others concurrently", func(t *testing.T) {
+		// b only finishes after c, and c only after b started.
+		waitFor := func(name string) string {
+			return "for _ in " + strings.Repeat("_ ", 100) + "; do [ -e " + name + " ] && break; sleep 0.1; done; [ -e " + name + " ] || exit 1"
+		}
+		ctx, err := run(t, `
+			case "$artifact" in
+				a) sleep 0.2; [ ! -e b.started ] && [ ! -e c.started ] || exit 1 ;;
+				b) [ -e a.sbom.json ] || exit 1; touch b.started; `+waitFor("c.sbom.json")+` ;;
+				c) [ -e a.sbom.json ] || exit 1; touch c.started; `+waitFor("b.started")+` ;;
+			esac
+			touch "$document"`, config.SBOM{})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+	})
+
+	t.Run("configurations share the limit", func(t *testing.T) {
+		var sboms []config.SBOM
+		for _, id := range []string{"1", "2", "3"} {
+			sboms = append(sboms, config.SBOM{ID: id, Documents: []string{"$artifact." + id + ".json"}})
+		}
+		ctx, err := run(t, `
+			touch "running.$$"
+			sleep 0.1
+			set -- running.*
+			[ $# -le 2 ] || exit 1
+			touch "$document"
+			rm "running.$$"`, sboms...)
+		require.NoError(t, err)
+		require.Len(t, sbomNames(ctx), 9)
+	})
+
+	t.Run("other commands run one at a time", func(t *testing.T) {
+		ctx, err := run(t, "", config.SBOM{
+			Cmd:  "/bin/sh",
+			Args: []string{"-c", alone + `touch "$document"`},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+	})
+
+	t.Run("stops after the first failure", func(t *testing.T) {
+		ctx, err := run(t, `echo "$artifact" >> calls; exit 1`, config.SBOM{})
+		require.Error(t, err)
+		calls, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "calls"))
+		require.NoError(t, err)
+		require.Equal(t, "a\n", string(calls))
+	})
+
+	t.Run("shared document", func(t *testing.T) {
+		ctx, err := run(t, alone+`cp "$artifact" "$document"`, config.SBOM{Documents: []string{"sbom.json"}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"sbom.json", "sbom.json", "sbom.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "sbom.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("glob document", func(t *testing.T) {
+		ctx, err := run(t, alone+`touch "$artifact.json"`, config.SBOM{Documents: []string{"{{ .ArtifactName }}*.json"}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.json", "b.json", "c.json"}, sbomNames(ctx))
+	})
+}
+
 func TestSBOMRedactsStartupError(t *testing.T) {
 	const secret = "sbom-secret-token-123456"
 	dir := t.TempDir()

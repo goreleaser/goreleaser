@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -98,13 +99,15 @@ func setConfigDefaults(cfg *config.SBOM) error {
 // Run executes the Pipe.
 func (Pipe) Run(ctx *context.Context) error {
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	// limits the commands running at once across all configurations.
+	sem := make(chan struct{}, ctx.Parallelism)
 	for _, cfg := range ctx.Config.SBOMs {
-		g.Go(func() error { return catalogTask(ctx, cfg) })
+		g.Go(func() error { return catalogTask(ctx, cfg, sem) })
 	}
 	return g.Wait()
 }
 
-func catalogTask(ctx *context.Context, cfg config.SBOM) error {
+func catalogTask(ctx *context.Context, cfg config.SBOM, sem chan struct{}) error {
 	disabled, err := tmpl.New(ctx).Bool(cfg.Disable)
 	if err != nil {
 		return err
@@ -126,14 +129,7 @@ func catalogTask(ctx *context.Context, cfg config.SBOM) error {
 	case "package":
 		filters = append(filters, artifact.ByType(artifact.LinuxPackage))
 	case "any":
-		newArtifacts, err := catalogArtifact(ctx, cfg, nil)
-		if err != nil {
-			return err
-		}
-		for _, newArtifact := range newArtifacts {
-			ctx.Artifacts.Add(newArtifact)
-		}
-		return nil
+		return catalog(ctx, cfg, []*artifact.Artifact{nil}, sem)
 	default:
 		return fmt.Errorf("invalid list of artifacts to catalog: %s", cfg.Artifacts)
 	}
@@ -145,20 +141,64 @@ func catalogTask(ctx *context.Context, cfg config.SBOM) error {
 	if len(artifacts) == 0 {
 		log.Warn("no artifacts matching current filters")
 	}
-	return catalog(ctx, cfg, artifacts)
+	return catalog(ctx, cfg, artifacts, sem)
 }
 
-func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact) error {
-	for _, a := range artifacts {
-		newArtifacts, err := catalogArtifact(ctx, cfg, a)
-		if err != nil {
-			return err
-		}
-		for _, newArtifact := range newArtifacts {
-			ctx.Artifacts.Add(newArtifact)
-		}
+func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact, sem chan struct{}) error {
+	// Other commands might not support running concurrently, e.g. if they are
+	// scripts that use fixed temporary files.
+	parallelism := 1
+	if cfg.Cmd == "syft" && !sharesDocuments(ctx, cfg, artifacts) {
+		parallelism = ctx.Parallelism
+	}
+
+	// Artifacts of the same project have mostly the same dependencies, so let
+	// the first run fill the cache of syft before starting the others.
+	g := semerrgroup.NewBlockingFirst(semerrgroup.New(parallelism))
+	var failed atomic.Bool
+	sboms := make([][]*artifact.Artifact, len(artifacts))
+	for i, a := range artifacts {
+		g.Go(func() error {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if failed.Load() {
+				return nil
+			}
+			newArtifacts, err := catalogArtifact(ctx, cfg, a)
+			if err != nil {
+				failed.Store(true)
+				return err
+			}
+			sboms[i] = newArtifacts
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	for _, newArtifact := range slices.Concat(sboms...) {
+		ctx.Artifacts.Add(newArtifact)
 	}
 	return nil
+}
+
+// sharesDocuments reports whether cataloging one artifact might write or match
+// the documents of another one, in which case they cannot run concurrently.
+func sharesDocuments(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact) bool {
+	seen := map[string]bool{}
+	for _, a := range artifacts {
+		_, _, paths, err := applyTemplate(ctx, cfg, a)
+		if err != nil {
+			return true // the error is reported when cataloging the artifact.
+		}
+		for _, path := range paths {
+			if seen[path] || strings.ContainsAny(path, "*?[") {
+				return true
+			}
+			seen[path] = true
+		}
+	}
+	return false
 }
 
 func subprocessDistPath(distDir string, path string) (string, error) {
