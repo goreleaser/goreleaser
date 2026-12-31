@@ -58,16 +58,14 @@ func ExtractRepoFromURL(rawurl string) (config.Repo, error) {
 	// removes any new lines, trailing slashes, and the .git suffix
 	s := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(rawurl), "/"), ".git")
 
-	// if the URL contains a :, indicating a SSH config,
-	// remove all chars until it, including itself
-	// on HTTP and HTTPS URLs it will remove the http(s): prefix,
-	// which is ok. On SSH URLs the whole user@server will be removed,
-	// which is required.
-
-	// If the url contains more than 1 ':' character, assume we are doing an
-	// http URL with a username/password in it, and normalize the URL.
-	// Gitlab-CI uses this type of URL
-	if strings.Count(s, ":") == 1 {
+	// In scp-style remotes with a bracketed IPv6 host, only the colon
+	// after the closing bracket separates the host from the path.
+	// A slash before it indicates a URL such as ssh://git@[::1]:2222/...
+	if host, repo, ok := strings.Cut(s, "]:"); ok && !strings.Contains(host, "/") && strings.Contains(host, "[") {
+		s = repo
+	} else if strings.Count(s, ":") == 1 {
+		// Strip the scp-style host or URL scheme. Leave URLs containing
+		// credentials or ports intact for net/url.
 		s = s[strings.LastIndex(s, ":")+1:]
 	}
 
