@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -618,4 +619,36 @@ func TestChecksumExcludesSignaturesAndCertificates(t *testing.T) {
 	require.Contains(t, content, "binary")
 	require.NotContains(t, content, "binary.sig", "signatures must not be checksummed")
 	require.NotContains(t, content, "binary.pem", "certificates must not be checksummed")
+}
+
+func TestExtensionlessChecksumInDottedDir(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("backslash is only a path separator on Windows")
+	}
+	folder := t.TempDir()
+	file := filepath.Join(folder, "binary")
+	require.NoError(t, os.WriteFile(file, []byte("foo"), 0o644))
+	require.NoError(t, os.Mkdir(filepath.Join(folder, "out.v1"), 0o755))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        folder,
+		ProjectName: "foo",
+		Checksum: config.Checksum{
+			NameTemplate: `out.v1\checksums`,
+		},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "binary",
+		Path: file,
+		Type: artifact.UploadableBinary,
+		Extra: map[string]any{
+			artifact.ExtraID: "id-1",
+		},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Run(ctx))
+
+	checks := ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List()
+	require.Len(t, checks, 1)
+	require.Empty(t, checks[0].Ext())
 }

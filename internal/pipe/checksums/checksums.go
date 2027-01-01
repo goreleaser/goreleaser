@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,6 +75,7 @@ func splitChecksum(ctx *context.Context) error {
 		if err != nil {
 			return fmt.Errorf("name template: %w", err)
 		}
+		ext := filepath.Ext(filename)
 		filepath := filepath.Join(ctx.Config.Dist, filename)
 		if err := writeOne(ctx, *art, filepath, os.O_EXCL); err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -89,7 +89,7 @@ func splitChecksum(ctx *context.Context) error {
 			Name: filename,
 			Extra: map[string]any{
 				artifact.ExtraChecksumOf: art.Path,
-				artifact.ExtraExt:        path.Ext(filename),
+				artifact.ExtraExt:        ext,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
 					return writeOne(ctx, *art, filepath, os.O_TRUNC)
@@ -105,6 +105,7 @@ func singleChecksum(ctx *context.Context) error {
 	if err != nil {
 		return err
 	}
+	ext := filepath.Ext(filename)
 	filepath := filepath.Join(ctx.Config.Dist, filename)
 	if err := refreshAll(ctx, filepath); err != nil {
 		if errors.Is(err, errNoArtifacts) {
@@ -117,7 +118,7 @@ func singleChecksum(ctx *context.Context) error {
 		Path: filepath,
 		Name: filename,
 		Extra: map[string]any{
-			artifact.ExtraExt: path.Ext(filename),
+			artifact.ExtraExt: ext,
 			artifact.ExtraRefresh: func() error {
 				log.WithField("file", filename).Debug("refreshing checksums")
 				return refreshAll(ctx, filepath)
