@@ -253,9 +253,13 @@ func makeArtifact(build config.Build, options api.Options) *artifact.Artifact {
 	return a
 }
 
+// isSettingPackage reports whether the given flags select a package, in any of
+// the forms cargo accepts: `-p foo`, `-pfoo`, `-p=foo`, `--package foo`, and
+// `--package=foo`.
 func isSettingPackage(flags []string) bool {
 	for _, flag := range flags {
-		if strings.HasPrefix(flag, "-p=") ||
+		if strings.HasPrefix(flag, "-p") ||
+			flag == "--package" ||
 			strings.HasPrefix(flag, "--package=") {
 			return true
 		}
