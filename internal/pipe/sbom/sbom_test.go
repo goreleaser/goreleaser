@@ -699,6 +699,7 @@ func TestSBOMCatalogBinaryVariants(t *testing.T) {
 
 func TestSBOMCatalogConcurrency(t *testing.T) {
 	testlib.SkipIfWindows(t, "uses /bin/sh")
+	t.Setenv("HOME", t.TempDir())
 
 	// runs the given script as syft, which searches for its configuration in
 	// the home directory.
@@ -825,6 +826,20 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, []string{"a.json", "Report.json", "report.json"}, sbomNames(ctx))
+	})
+
+	t.Run("linked documents", func(t *testing.T) {
+		dist := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dist, "b.sbom.json"), nil, 0o644))
+		require.NoError(t, os.Link(filepath.Join(dist, "b.sbom.json"), filepath.Join(dist, "c.sbom.json")))
+		ctx, err := run(t, alone+`cat "$artifact" > "$document"`, config.SBOM{
+			Documents: []string{filepath.Join(dist, "{{ .ArtifactName }}.sbom.json")},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(dist, "b.sbom.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
 	})
 
 	t.Run("glob document", func(t *testing.T) {
@@ -1322,6 +1337,31 @@ func TestSharesDocuments(t *testing.T) {
 			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
 			cfg := config.SBOM{Documents: tt.documents}
 			require.Equal(t, tt.expected, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
+		})
+	}
+}
+
+func TestSharesDocumentsExisting(t *testing.T) {
+	for name, link := range map[string]func(dist string) error{
+		"hard links": func(dist string) error {
+			return errors.Join(
+				os.WriteFile(filepath.Join(dist, "a.json"), nil, 0o644),
+				os.Link(filepath.Join(dist, "a.json"), filepath.Join(dist, "b.json")),
+			)
+		},
+		"symlink to a missing document": func(dist string) error {
+			return os.Symlink("a.json", filepath.Join(dist, "b.json"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name != "hard links" {
+				testlib.SkipIfWindows(t, "symlinks need extra permissions")
+			}
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+			cfg := config.SBOM{Documents: []string{"a.json", "b.json"}}
+			require.False(t, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
+			require.NoError(t, link(ctx.Config.Dist))
+			require.True(t, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
 		})
 	}
 }

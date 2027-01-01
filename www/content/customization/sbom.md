@@ -113,7 +113,7 @@ Each configuration catalogs one artifact at a time instead if:
 - syft finds a configuration file, such as `~/.syft.yaml`, or is too old to list
   the locations it searches;
 - the `documents` of different artifacts have the same file name, ignoring case,
-  or contain a glob.
+  already exist, or contain a glob.
 
 ### Available variable names
 

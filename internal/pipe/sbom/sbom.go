@@ -218,6 +218,14 @@ func sharesDocuments(ctx *context.Context, cfg config.SBOM, artifacts []*artifac
 				return true
 			}
 			seen[name] = true
+
+			// A document that already exists might be a link to another one.
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(ctx.Config.Dist, path)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return true
+			}
 		}
 	}
 	return false
