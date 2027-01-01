@@ -8,7 +8,18 @@ GoReleaser generates a `project_1.0.0_checksums.txt` file and uploads it with th
 release, so your users can validate if the downloaded files are correct.
 
 By default, this file lists each checksum alongside its artifact name.
-Use the `checksum` section to customize it.
+Filenames containing backslashes or newlines are escaped the same way GNU
+Coreutils does it. With the default SHA-256 algorithm, verify the file with
+GNU `sha256sum` from the directory containing the downloaded files:
+
+```sh
+sha256sum --check project_1.0.0_checksums.txt
+```
+
+On macOS, the built-in `sha256sum` skips escaped entries and still exits
+successfully, so install GNU Coreutils and use `gsha256sum` instead.
+
+Use the `checksum` section to customize this file:
 
 ```yaml {filename=".goreleaser.yaml"}
 checksum:
