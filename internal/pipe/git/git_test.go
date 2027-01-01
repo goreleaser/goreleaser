@@ -105,37 +105,6 @@ func TestUnsafeTagVersion(t *testing.T) {
 	require.ErrorContains(t, Pipe{}.Run(ctx), "invalid characters")
 }
 
-func TestGoModuleTag(t *testing.T) {
-	testlib.Mktmp(t)
-	testlib.GitInit(t)
-	testlib.GitRemoteAdd(t, "git@github.com:foo/bar.git")
-	testlib.GitCommit(t, "commit1")
-	testlib.GitTag(t, "net/v1.0.0")
-	ctx := testctx.Wrap(t.Context())
-	require.NoError(t, Pipe{}.Run(ctx))
-	require.Equal(t, "net/v1.0.0", ctx.Git.CurrentTag)
-	require.Equal(t, "1.0.0", ctx.Version)
-}
-
-func TestUnsafeSlashTag(t *testing.T) {
-	for _, tag := range []string{
-		"v1.0.0/x",
-		"net/1.0.0",
-		"net/v1.0",
-		"a+b/v1.0.0",
-	} {
-		t.Run(tag, func(t *testing.T) {
-			testlib.Mktmp(t)
-			testlib.GitInit(t)
-			testlib.GitRemoteAdd(t, "git@github.com:foo/bar.git")
-			testlib.GitCommit(t, "commit1")
-			testlib.GitTag(t, tag)
-			ctx := testctx.Wrap(t.Context(), testctx.Skip(skips.Validate))
-			require.ErrorContains(t, Pipe{}.Run(ctx), "invalid characters")
-		})
-	}
-}
-
 func TestAnnotatedTags(t *testing.T) {
 	testlib.Mktmp(t)
 	testlib.GitInit(t)

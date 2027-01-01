@@ -25,22 +25,6 @@ func TestValidSemver(t *testing.T) {
 	}, ctx.Semver)
 }
 
-func TestGoModuleTag(t *testing.T) {
-	ctx := testctx.Wrap(t.Context(), testctx.WithCurrentTag("net/v1.5.2-rc1"))
-	require.NoError(t, Pipe{}.Run(ctx))
-	require.Equal(t, context.Semver{
-		Major:      1,
-		Minor:      5,
-		Patch:      2,
-		Prerelease: "rc1",
-	}, ctx.Semver)
-}
-
-func TestInvalidGoModuleTag(t *testing.T) {
-	ctx := testctx.Wrap(t.Context(), testctx.WithCurrentTag("../v1.5.2"))
-	require.ErrorContains(t, Pipe{}.Run(ctx), "failed to parse tag '../v1.5.2' as semver")
-}
-
 func TestInvalidSemver(t *testing.T) {
 	ctx := testctx.Wrap(t.Context(), testctx.WithCurrentTag("aaaav1.5.2-rc1"))
 	err := Pipe{}.Run(ctx)

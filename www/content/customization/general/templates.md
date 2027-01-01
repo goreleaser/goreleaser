@@ -314,13 +314,8 @@ And then you can use those fields as `{{ .Var.description }}`, for example.
 [^version-prefix]:
     The `v` prefix is stripped, and it might be changed in
     `snapshot` and `nightly` builds.
-    For Go module tags, such as `net/v1.2.3`, `.Version` is the SemVer
-    suffix (`1.2.3`), and `.Tag` is the full tag.
-    {{< g_inline_version "v2.21-unreleased" >}}
 
-[^tag-is-semver]:
-    Assuming `Tag` is a valid a SemVer, otherwise empty/zeroed.
-    For Go module tags, such as `net/v1.2.3`, the SemVer suffix is used.
+[^tag-is-semver]: Assuming `Tag` is a valid a SemVer, otherwise empty/zeroed.
 
 [^scm-release-url]:
     Composed of the current SCM's download URL and current tag.
