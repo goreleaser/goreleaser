@@ -1,5 +1,5 @@
 baseURL: "https://goreleaser.com"
-languageCode: "en-us"
+locale: "en-us"
 title: "GoReleaser"
 
 module:
