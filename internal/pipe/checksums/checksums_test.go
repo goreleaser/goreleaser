@@ -97,6 +97,10 @@ func TestPipe(t *testing.T) {
 				require.NoError(t, a.Refresh(), "refresh should not fail and yield same results as nothing changed")
 			}
 			require.Contains(t, artifacts, checksums, binary)
+			checks := ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List()
+			require.Len(t, checks, 1)
+			require.Equal(t, ".txt", checks[0].Ext())
+			require.Len(t, ctx.Artifacts.Filter(artifact.ByExts("txt")).List(), 1)
 			bts, err := os.ReadFile(filepath.Join(folder, checksums))
 			require.NoError(t, err)
 			require.Contains(t, tt.want, string(bts))
@@ -158,6 +162,7 @@ func TestPipeSplit(t *testing.T) {
 
 	for _, check := range checks {
 		require.NotEmpty(t, check.Extra[artifact.ExtraChecksumOf])
+		require.Equal(t, ".sha256", check.Ext())
 		bts, err := os.ReadFile(check.Path)
 		require.NoError(t, err)
 		require.Equal(t, sum, string(bts))

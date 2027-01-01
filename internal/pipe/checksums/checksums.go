@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -88,6 +89,7 @@ func splitChecksum(ctx *context.Context) error {
 			Name: filename,
 			Extra: map[string]any{
 				artifact.ExtraChecksumOf: art.Path,
+				artifact.ExtraExt:        path.Ext(filename),
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
 					return writeOne(ctx, *art, filepath, os.O_TRUNC)
@@ -115,6 +117,7 @@ func singleChecksum(ctx *context.Context) error {
 		Path: filepath,
 		Name: filename,
 		Extra: map[string]any{
+			artifact.ExtraExt: path.Ext(filename),
 			artifact.ExtraRefresh: func() error {
 				log.WithField("file", filename).Debug("refreshing checksums")
 				return refreshAll(ctx, filepath)
