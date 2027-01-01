@@ -54,20 +54,37 @@ func extractRelativeRepoFromConfig(ctx *context.Context) (result config.Repo, er
 	return ExtractRepoFromURL(out)
 }
 
+// cutBracketedSCPHost returns the path of an scp-style remote whose host is
+// enclosed in brackets, such as git@[2001:db8::1]:owner/repo. The brackets
+// must enclose the whole host, right after the optional user, so a `]:`
+// inside the path (git@host:owner[x]:repo) or a URL such as
+// ssh://git@[::1]:2222/owner/repo is not matched.
+func cutBracketedSCPHost(s string) (string, bool) {
+	rest := s
+	if user, host, ok := strings.Cut(rest, "@"); ok && !strings.ContainsAny(user, "[]:/") {
+		rest = host
+	}
+	if !strings.HasPrefix(rest, "[") {
+		return "", false
+	}
+	host, repo, ok := strings.Cut(rest[1:], "]:")
+	if !ok || strings.ContainsAny(host, "[]/") {
+		return "", false
+	}
+	return repo, true
+}
+
 func ExtractRepoFromURL(rawurl string) (config.Repo, error) {
 	// removes any new lines, trailing slashes, and the .git suffix
 	s := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(rawurl), "/"), ".git")
 
-	// if the URL contains a :, indicating a SSH config,
-	// remove all chars until it, including itself
-	// on HTTP and HTTPS URLs it will remove the http(s): prefix,
-	// which is ok. On SSH URLs the whole user@server will be removed,
-	// which is required.
-
-	// If the url contains more than 1 ':' character, assume we are doing an
-	// http URL with a username/password in it, and normalize the URL.
-	// Gitlab-CI uses this type of URL
-	if strings.Count(s, ":") == 1 {
+	// In scp-style remotes with a bracketed IPv6 host, only the colon
+	// after the closing bracket separates the host from the path.
+	if repo, ok := cutBracketedSCPHost(s); ok {
+		s = repo
+	} else if strings.Count(s, ":") == 1 {
+		// Strip the scp-style host or URL scheme. Leave URLs containing
+		// credentials or ports intact for net/url.
 		s = s[strings.LastIndex(s, ":")+1:]
 	}
 

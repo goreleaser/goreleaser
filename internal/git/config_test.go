@@ -71,6 +71,9 @@ func TestExtractRepoFromURL(t *testing.T) {
 	for _, url := range []string{
 		"git@github.com:goreleaser/goreleaser.git",
 		"git@custom:goreleaser/goreleaser.git",
+		"git@[2001:db8::1]:goreleaser/goreleaser.git",
+		"[2001:db8::1]:goreleaser/goreleaser.git",
+		"ssh://git@[2001:db8::1]:2222/goreleaser/goreleaser.git",
 		"https://foo@github.com/goreleaser/goreleaser",
 		"https://github.com/goreleaser/goreleaser.git",
 		"https://something.with.port:8080/goreleaser/goreleaser.git",
@@ -115,6 +118,20 @@ func TestExtractRepoFromURL(t *testing.T) {
 			require.Equal(t, "someid", repo.String())
 			require.Error(t, repo.CheckSCM())
 			require.Equal(t, url, repo.RawURL)
+		})
+	}
+
+	// a `]:` inside the path of an scp-style remote is not an IPv6 host
+	// boundary and must not yield a different repository
+	for _, url := range []string{
+		"git@example.test:owner[mirror]:stable/repo.git",
+		"example.test:owner[mirror]:stable/repo.git",
+		"git@[2001:db8::1]/stable/repo.git",
+	} {
+		t.Run(url, func(t *testing.T) {
+			repo, err := git.ExtractRepoFromURL(url)
+			require.Error(t, err)
+			require.NotEqual(t, "stable/repo", repo.String())
 		})
 	}
 
