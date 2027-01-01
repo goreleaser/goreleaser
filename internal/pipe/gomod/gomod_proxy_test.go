@@ -426,6 +426,130 @@ func TestGoModProxy(t *testing.T) {
 	})
 }
 
+func TestGoModProxyCopiesModuleGoSum(t *testing.T) {
+	const (
+		rootSum = "example.com/root v1.0.0 h1:root=\n"
+		subSum  = "example.com/sub v1.0.0 h1:sub=\n"
+	)
+
+	for name, tc := range map[string]struct {
+		gomodDir    string
+		absGomodDir bool
+		buildDir    string
+		files       map[string]string
+		wantSum     string
+	}{
+		"root module": {
+			files: map[string]string{
+				"go.mod": "module example.com/root\n",
+				"go.sum": rootSum,
+			},
+			wantSum: rootSum,
+		},
+		"gomod dir without root go.sum": {
+			gomodDir: "src",
+			buildDir: "src",
+			files: map[string]string{
+				"src/go.mod": "module example.com/sub\n",
+				"src/go.sum": subSum,
+			},
+			wantSum: subSum,
+		},
+		"absolute gomod dir": {
+			gomodDir:    "src",
+			absGomodDir: true,
+			buildDir:    "src",
+			files: map[string]string{
+				"go.mod":     "module example.com/root\n",
+				"go.sum":     rootSum,
+				"src/go.mod": "module example.com/sub\n",
+				"src/go.sum": subSum,
+			},
+			wantSum: subSum,
+		},
+		"gomod dir overrides root go.sum": {
+			gomodDir: "src",
+			buildDir: ".",
+			files: map[string]string{
+				"go.mod":     "module example.com/root\n",
+				"go.sum":     rootSum,
+				"src/go.mod": "module example.com/sub\n",
+				"src/go.sum": subSum,
+			},
+			wantSum: subSum,
+		},
+		"gomod dir without go.sum ignores root go.sum": {
+			gomodDir: "src",
+			buildDir: "src",
+			files: map[string]string{
+				"go.mod":     "module example.com/root\n",
+				"go.sum":     rootSum,
+				"src/go.mod": "module example.com/sub\n",
+			},
+			wantSum: "",
+		},
+		"nested build dir walks up to module go.sum": {
+			buildDir: filepath.Join("src", "cmd", "app"),
+			files: map[string]string{
+				"go.mod":     "module example.com/root\n",
+				"go.sum":     rootSum,
+				"src/go.mod": "module example.com/sub\n",
+				"src/go.sum": subSum,
+			},
+			wantSum: subSum,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := testlib.Mktmp(t)
+			dist := filepath.Join(dir, "dist")
+
+			for rel, content := range tc.files {
+				full := filepath.Join(dir, filepath.FromSlash(rel))
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				require.NoError(t, os.WriteFile(full, []byte(content), 0o666))
+			}
+			if tc.buildDir != "" {
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, tc.buildDir), 0o755))
+			}
+
+			gomodDir := tc.gomodDir
+			if tc.absGomodDir {
+				gomodDir = filepath.Join(dir, gomodDir)
+			}
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Dist: dist,
+				GoMod: config.GoMod{
+					Proxy:    true,
+					GoBinary: fakeGoBinary(t),
+					Dir:      gomodDir,
+				},
+				Builds: []config.Build{
+					{
+						ID:      "foo",
+						Builder: "go",
+						Goos:    []string{runtime.GOOS},
+						Goarch:  []string{runtime.GOARCH},
+						Dir:     tc.buildDir,
+						Main:    ".",
+					},
+				},
+			}, withTestModulePath, testctx.WithCurrentTag("v0.1.1"))
+
+			require.NoError(t, ProxyPipe{}.Run(ctx))
+
+			dst := filepath.Join(dist, "proxy", "foo", "go.sum")
+			if tc.wantSum == "" {
+				require.NoFileExists(t, dst)
+				return
+			}
+			got, err := os.ReadFile(dst)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSum, string(got))
+		})
+	}
+}
+
 func TestProxyDescription(t *testing.T) {
 	require.NotEmpty(t, ProxyPipe{}.String())
 }
