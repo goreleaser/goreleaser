@@ -27,8 +27,6 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 )
 
 // Environment variables to pass through to exec
@@ -43,6 +41,11 @@ var (
 	// matches the parts of a document template that always render the same for
 	// an artifact, unlike e.g. `readFile` or `time`.
 	constantTemplate = regexp.MustCompile(`\{\{-?(\s|[()|]|"[^"$\\]*"|\.[\w.]*|\b(if|else|end|and|or|not|eq|ne|replace|title|tolower|toupper|trim|trimprefix|trimsuffix|targetVariant)\b)*-?\}\}|\$artifact(ID)?\b|\$\{artifact(ID)?\}`)
+
+	// matches file names that, ignoring case, are the same file only if they are
+	// equal. Others might have several spellings, e.g. Windows ignores dots and
+	// spaces at the end, and macOS the Unicode form.
+	plainName = regexp.MustCompile(`^[\w .+~@-]*[\w+~@-]$`)
 )
 
 // Pipe that catalogs common artifacts as an SBOM.
@@ -227,10 +230,15 @@ func sharesDocuments(ctx *context.Context, cfg config.SBOM, artifacts []*artifac
 			return true // the error is reported when cataloging the artifact.
 		}
 		for _, path := range paths {
-			// Names that differ only in case or Unicode form, or that are in
-			// different directories, might still be the same file.
-			name := norm.NFC.String(cases.Fold().String(filepath.Base(path)))
-			if seen[name] || strings.ContainsAny(path, "*?[") {
+			// Names that differ only in case, or that are in different
+			// directories, might still be the same file.
+			name := strings.ToLower(filepath.Base(path))
+			if seen[name] || !plainName.MatchString(name) || strings.ContainsAny(path, "*?[") {
+				return true
+			}
+			// Might be the short name of another file on Windows, e.g.
+			// `REPORT~1.JSO`. Those have at most 12 characters.
+			if len(name) <= 12 && strings.Contains(name, "~") {
 				return true
 			}
 			seen[name] = true

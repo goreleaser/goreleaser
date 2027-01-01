@@ -114,6 +114,9 @@ Each configuration catalogs one artifact at a time instead if:
   the locations it searches;
 - the `documents` of different artifacts have the same file name, ignoring case,
   already exist, or contain a glob;
+- a file name in `documents` has anything but ASCII letters, digits, spaces and
+  `.`, `_`, `+`, `~`, `@`, `-`, ends with a dot or a space, or has a `~` and at
+  most 12 characters, as it might be another name of the same file;
 - `documents` uses a variable other than `$artifact` and `$artifactID`, or a
   template function other than `if`, `and`, `or`, `not`, `eq`, `ne`, `replace`,
   `title`, `tolower`, `toupper`, `trim`, `trimprefix`, `trimsuffix` and
