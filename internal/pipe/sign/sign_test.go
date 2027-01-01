@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/caarlos0/log"
 	"github.com/stretchr/testify/assert"
@@ -1137,4 +1139,80 @@ func ls(tb testing.TB, dir string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+func TestConcurrentSignsSerializeRefreshAndArtifactSigning(t *testing.T) {
+	tmpdir := t.TempDir()
+	archivePath := filepath.Join(tmpdir, "app.tar.gz")
+	checksumPath := filepath.Join(tmpdir, "checksums.txt")
+	require.NoError(t, os.WriteFile(archivePath, []byte("archive-bytes"), 0o644))
+	require.NoError(t, os.WriteFile(checksumPath, []byte("initial\n"), 0o644))
+
+	cmd, args := shell("echo signed > ${signature}")
+	ctx := testctx.WrapWithCfg(
+		t.Context(),
+		config.Project{
+			Dist: tmpdir,
+			Signs: []config.Sign{
+				{
+					ID:        "checksum-only",
+					Artifacts: "checksum",
+					Cmd:       cmd,
+					Args:      args,
+					Signature: "${artifact}.sig1",
+				},
+				{
+					ID:        "all-artifacts",
+					Artifacts: "all",
+					Cmd:       cmd,
+					Args:      args,
+					Signature: "${artifact}.sig2",
+				},
+			},
+		},
+	)
+	ctx.Parallelism = 2
+
+	archiveArt := &artifact.Artifact{
+		Name: "app.tar.gz",
+		Path: archivePath,
+		Type: artifact.UploadableArchive,
+	}
+	var overlap atomic.Int32
+	checksumArt := &artifact.Artifact{
+		Name: "checksums.txt",
+		Path: checksumPath,
+		Type: artifact.Checksum,
+		Extra: map[string]any{
+			artifact.ExtraRefresh: func() error {
+				if overlap.Add(1) > 1 {
+					return fmt.Errorf("concurrent Refresh")
+				}
+				defer overlap.Add(-1)
+				// Mutate ExtraChecksum on the archive and truncate/rewrite the checksum file,
+				// matching checksums.singleChecksum.
+				sum, err := archiveArt.Checksum("sha256")
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(checksumPath, nil, 0o644); err != nil {
+					return err
+				}
+				time.Sleep(15 * time.Millisecond)
+				return os.WriteFile(checksumPath, []byte(sum+"  app.tar.gz\n"), 0o644)
+			},
+		},
+	}
+	ctx.Artifacts.Add(archiveArt)
+	ctx.Artifacts.Add(checksumArt)
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Run(ctx))
+
+	sig1, err := os.ReadFile(checksumPath + ".sig1")
+	require.NoError(t, err)
+	sig2, err := os.ReadFile(checksumPath + ".sig2")
+	require.NoError(t, err)
+	require.NotEmpty(t, sig1)
+	require.Equal(t, sig1, sig2)
 }

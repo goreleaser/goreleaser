@@ -72,17 +72,14 @@ func (BinaryPipe) Run(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs.
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	coord := newSignCoordinator()
 	for i := range ctx.Config.BinarySigns {
 		cfg := ctx.Config.BinarySigns[i]
-		g.Go(func() error {
-			switch cfg.Artifacts {
-			case "binary":
-				// do nothing
-			case "none":
-				return pipe.ErrSkipSignEnabled
-			default:
-				return fmt.Errorf("invalid list of artifacts to sign: %s", cfg.Artifacts)
-			}
+		var targets []*artifact.Artifact
+		var skip bool
+		var filterErr error
+		switch cfg.Artifacts {
+		case "binary":
 			filters := []artifact.Filter{artifact.ByTypes(
 				artifact.Binary,
 				artifact.UniversalBinary,
@@ -90,7 +87,20 @@ func (BinaryPipe) Run(ctx *context.Context) error {
 			if len(cfg.IDs) > 0 {
 				filters = append(filters, artifact.ByIDs(cfg.IDs...))
 			}
-			return sign(ctx, config.Sign(cfg), ctx.Artifacts.Filter(artifact.And(filters...)).List())
+			targets = ctx.Artifacts.Filter(artifact.And(filters...)).List()
+		case "none":
+			skip = true
+		default:
+			filterErr = fmt.Errorf("invalid list of artifacts to sign: %s", cfg.Artifacts)
+		}
+		g.Go(func() error {
+			if filterErr != nil {
+				return filterErr
+			}
+			if skip {
+				return pipe.ErrSkipSignEnabled
+			}
+			return sign(ctx, config.Sign(cfg), targets, coord)
 		})
 	}
 	return g.Wait()

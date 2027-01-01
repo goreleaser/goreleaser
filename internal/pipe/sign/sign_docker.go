@@ -53,38 +53,49 @@ func (DockerPipe) Publish(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs.
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	coord := newSignCoordinator()
 	for i := range ctx.Config.DockerSigns {
 		cfg := ctx.Config.DockerSigns[i]
-		g.Go(func() error {
-			var filters []artifact.Filter
-			switch cfg.Artifacts {
-			case "images":
-				filters = append(filters, artifact.ByTypes(
-					artifact.DockerImage,
-					artifact.DockerImageV2,
-				))
-			case "manifests":
-				filters = append(filters, artifact.ByTypes(
-					artifact.DockerManifest,
-					artifact.DockerImageV2,
-				))
-			case "all":
-				filters = append(filters, artifact.ByTypes(
-					artifact.DockerImage,
-					artifact.DockerManifest,
-					artifact.DockerImageV2,
-				))
-			case "none": // TODO(caarlos0): remove this
-				return pipe.ErrSkipSignEnabled
-			case "":
-				filters = append(filters, artifact.ByType(artifact.DockerImageV2))
-			default:
-				return fmt.Errorf("invalid list of artifacts to sign: %s", cfg.Artifacts)
-			}
-
+		var filters []artifact.Filter
+		var skip bool
+		var filterErr error
+		switch cfg.Artifacts {
+		case "images":
+			filters = append(filters, artifact.ByTypes(
+				artifact.DockerImage,
+				artifact.DockerImageV2,
+			))
+		case "manifests":
+			filters = append(filters, artifact.ByTypes(
+				artifact.DockerManifest,
+				artifact.DockerImageV2,
+			))
+		case "all":
+			filters = append(filters, artifact.ByTypes(
+				artifact.DockerImage,
+				artifact.DockerManifest,
+				artifact.DockerImageV2,
+			))
+		case "none": // TODO(caarlos0): remove this
+			skip = true
+		case "":
+			filters = append(filters, artifact.ByType(artifact.DockerImageV2))
+		default:
+			filterErr = fmt.Errorf("invalid list of artifacts to sign: %s", cfg.Artifacts)
+		}
+		var images []*artifact.Artifact
+		if filterErr == nil && !skip {
 			filters = append(filters, artifact.ByIDs(cfg.IDs...))
-			images := ctx.Artifacts.Filter(artifact.And(filters...)).List()
-			if err := sign(ctx, cfg, images); err != nil {
+			images = ctx.Artifacts.Filter(artifact.And(filters...)).List()
+		}
+		g.Go(func() error {
+			if filterErr != nil {
+				return filterErr
+			}
+			if skip {
+				return pipe.ErrSkipSignEnabled
+			}
+			if err := sign(ctx, cfg, images, coord); err != nil {
 				return err
 			}
 			for _, img := range images {

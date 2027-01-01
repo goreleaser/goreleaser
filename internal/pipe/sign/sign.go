@@ -89,45 +89,18 @@ func (Pipe) Run(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs, and doesn't prevent the refresh below.
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	coord := newSignCoordinator()
 	for i := range ctx.Config.Signs {
 		cfg := ctx.Config.Signs[i]
+		targets, skip, err := collectSignTargets(ctx, cfg)
 		g.Go(func() error {
-			var filters []artifact.Filter
-			switch cfg.Artifacts {
-			case "checksum":
-				filters = append(filters, artifact.ByType(artifact.Checksum))
-				if len(cfg.IDs) > 0 {
-					log.Warn("when artifacts is `checksum`, `ids` has no effect. ignoring")
-				}
-			case "source":
-				filters = append(filters, artifact.ByType(artifact.UploadableSourceArchive))
-				if len(cfg.IDs) > 0 {
-					log.Warn("when artifacts is `source`, `ids` has no effect. ignoring")
-				}
-			case "all":
-				filters = append(
-					filters,
-					artifact.And(
-						artifact.ByTypes(artifact.ReleaseUploadableTypes()...),
-						artifact.Not(artifact.ByTypes(artifact.Signature, artifact.Certificate)),
-					),
-				)
-			case "archive":
-				filters = append(filters, artifact.ByType(artifact.UploadableArchive))
-			case "binary":
-				filters = append(filters, artifact.ByType(artifact.UploadableBinary))
-			case "sbom":
-				filters = append(filters, artifact.ByType(artifact.SBOM))
-			case "package":
-				filters = append(filters, artifact.ByType(artifact.LinuxPackage))
-			case "none": // TODO(caarlos0): this is not very useful, lets remove it.
-				return pipe.ErrSkipSignEnabled
-			default:
-				return fmt.Errorf("invalid list of artifacts to sign: %s", cfg.Artifacts)
+			if err != nil {
+				return err
 			}
-
-			filters = append(filters, artifact.ByIDs(cfg.IDs...))
-			return sign(ctx, cfg, ctx.Artifacts.Filter(artifact.And(filters...)).List())
+			if skip {
+				return pipe.ErrSkipSignEnabled
+			}
+			return sign(ctx, cfg, targets, coord)
 		})
 	}
 	err := g.Wait()
@@ -141,24 +114,108 @@ func (Pipe) Run(ctx *context.Context) error {
 	return err
 }
 
-func sign(ctx *context.Context, cfg config.Sign, artifacts []*artifact.Artifact) error {
+func collectSignTargets(ctx *context.Context, cfg config.Sign) ([]*artifact.Artifact, bool, error) {
+	var filters []artifact.Filter
+	switch cfg.Artifacts {
+	case "checksum":
+		filters = append(filters, artifact.ByType(artifact.Checksum))
+		if len(cfg.IDs) > 0 {
+			log.Warn("when artifacts is `checksum`, `ids` has no effect. ignoring")
+		}
+	case "source":
+		filters = append(filters, artifact.ByType(artifact.UploadableSourceArchive))
+		if len(cfg.IDs) > 0 {
+			log.Warn("when artifacts is `source`, `ids` has no effect. ignoring")
+		}
+	case "all":
+		filters = append(
+			filters,
+			artifact.And(
+				artifact.ByTypes(artifact.ReleaseUploadableTypes()...),
+				artifact.Not(artifact.ByTypes(artifact.Signature, artifact.Certificate)),
+			),
+		)
+	case "archive":
+		filters = append(filters, artifact.ByType(artifact.UploadableArchive))
+	case "binary":
+		filters = append(filters, artifact.ByType(artifact.UploadableBinary))
+	case "sbom":
+		filters = append(filters, artifact.ByType(artifact.SBOM))
+	case "package":
+		filters = append(filters, artifact.ByType(artifact.LinuxPackage))
+	case "none": // TODO(caarlos0): this is not very useful, lets remove it.
+		return nil, true, nil
+	default:
+		return nil, false, fmt.Errorf("invalid list of artifacts to sign: %s", cfg.Artifacts)
+	}
+
+	filters = append(filters, artifact.ByIDs(cfg.IDs...))
+	return ctx.Artifacts.Filter(artifact.And(filters...)).List(), false, nil
+}
+
+type signCoordinator struct {
+	refreshMu sync.RWMutex
+	artMu     sync.Mutex
+	artLocks  map[*artifact.Artifact]*sync.Mutex
+}
+
+func newSignCoordinator() *signCoordinator {
+	return &signCoordinator{
+		artLocks: map[*artifact.Artifact]*sync.Mutex{},
+	}
+}
+
+func (c *signCoordinator) lockArtifact(a *artifact.Artifact) *sync.Mutex {
+	c.artMu.Lock()
+	mu, ok := c.artLocks[a]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.artLocks[a] = mu
+	}
+	c.artMu.Unlock()
+	mu.Lock()
+	return mu
+}
+
+func sign(ctx *context.Context, cfg config.Sign, artifacts []*artifact.Artifact, coord *signCoordinator) error {
 	if len(artifacts) == 0 {
 		log.Warn("no artifacts matching the given filters found")
 		return nil
 	}
 	for _, a := range artifacts {
-		if err := a.Refresh(); err != nil {
-			return err
-		}
-		artifacts, err := signone(ctx, cfg, a)
+		signed, err := signArtifact(ctx, cfg, a, coord)
 		if err != nil {
 			return err
 		}
-		for _, artifact := range artifacts {
+		for _, artifact := range signed {
 			ctx.Artifacts.Add(artifact)
 		}
 	}
 	return nil
+}
+
+func signArtifact(ctx *context.Context, cfg config.Sign, a *artifact.Artifact, coord *signCoordinator) ([]*artifact.Artifact, error) {
+	mu := coord.lockArtifact(a)
+	defer mu.Unlock()
+
+	if a.Type == artifact.Checksum {
+		coord.refreshMu.Lock()
+		err := a.Refresh()
+		coord.refreshMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		coord.refreshMu.RLock()
+		defer coord.refreshMu.RUnlock()
+		return signone(ctx, cfg, a)
+	}
+
+	coord.refreshMu.RLock()
+	defer coord.refreshMu.RUnlock()
+	if err := a.Refresh(); err != nil {
+		return nil, err
+	}
+	return signone(ctx, cfg, a)
 }
 
 func relativeToDist(dist, f string) (string, error) {
