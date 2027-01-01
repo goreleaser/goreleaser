@@ -113,7 +113,12 @@ Each configuration catalogs one artifact at a time instead if:
 - syft finds a configuration file, such as `~/.syft.yaml`, or is too old to list
   the locations it searches;
 - the `documents` of different artifacts have the same file name, ignoring case,
-  already exist, or contain a glob.
+  already exist, or contain a glob;
+- `documents` uses a variable other than `$artifact` and `$artifactID`, or a
+  template function other than `if`, `and`, `or`, `not`, `eq`, `ne`, `replace`,
+  `title`, `tolower`, `toupper`, `trim`, `trimprefix`, `trimsuffix` and
+  `targetVariant`, as its result might change during the release, e.g.
+  `readFile`.
 
 ### Available variable names
 

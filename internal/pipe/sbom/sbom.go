@@ -39,6 +39,10 @@ var passthroughEnvVars = []string{"HOME", "USER", "USERPROFILE", "TMPDIR", "TMP"
 var (
 	independentArg = regexp.MustCompile(`^(scan|\$artifact|\$\{artifact\}|-o|--output|[\w.@-]+=(\$document|\$\{document\})|--enrich|all)$`)
 	independentEnv = regexp.MustCompile(`^SYFT_[A-Z_]+_(ENABLED|LICENSES)=(true|false)$`)
+
+	// matches the parts of a document template that always render the same for
+	// an artifact, unlike e.g. `readFile` or `time`.
+	constantTemplate = regexp.MustCompile(`\{\{-?(\s|[()|]|"[^"$\\]*"|\.[\w.]*|\b(if|else|end|and|or|not|eq|ne|replace|title|tolower|toupper|trim|trimprefix|trimsuffix|targetVariant)\b)*-?\}\}|\$artifact(ID)?\b|\$\{artifact(ID)?\}`)
 )
 
 // Pipe that catalogs common artifacts as an SBOM.
@@ -158,8 +162,12 @@ func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifa
 	// Other commands, or other files written by syft, might not support running
 	// concurrently, e.g. scripts that use fixed temporary files.
 	parallelism := 1
-	if len(artifacts) > 1 && onlyWritesDocument(cfg) && !sharesDocuments(ctx, cfg, artifacts) && !hasConfigFile(ctx, cfg) {
-		parallelism = ctx.Parallelism
+	if len(artifacts) > 1 && onlyWritesDocument(cfg) && !sharesDocuments(ctx, cfg, artifacts) {
+		sem <- struct{}{}
+		if !hasConfigFile(ctx, cfg) {
+			parallelism = ctx.Parallelism
+		}
+		<-sem
 	}
 
 	// Artifacts of the same project have mostly the same dependencies, so let
@@ -204,6 +212,14 @@ func onlyWritesDocument(cfg config.SBOM) bool {
 // sharesDocuments reports whether cataloging one artifact might write or match
 // the documents of another one, in which case they cannot run concurrently.
 func sharesDocuments(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact) bool {
+	// The paths below are only the ones used later if nothing can change them.
+	if slices.ContainsFunc(cfg.Documents, func(document string) bool {
+		rest := constantTemplate.ReplaceAllString(document, "")
+		return strings.Contains(rest, "{{") || strings.Contains(rest, "$")
+	}) {
+		return true
+	}
+
 	seen := map[string]bool{}
 	for _, a := range artifacts {
 		_, _, paths, err := applyTemplate(ctx, cfg, a)

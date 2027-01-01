@@ -702,12 +702,17 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	// runs the given script as syft, which searches for its configuration in
-	// the home directory.
+	// the home directory. Syft counts as running meanwhile.
 	run := func(tb testing.TB, script string, sboms ...config.SBOM) (*context.Context, error) {
 		tb.Helper()
 		bin := tb.TempDir()
 		require.NoError(tb, os.WriteFile(filepath.Join(bin, "syft"), []byte(`#!/bin/sh
 			if [ "$1" = config ]; then
+				touch "running.$$"
+				sleep 0.1
+				set -- running.*
+				[ $# -le 2 ] || touch too-many
+				rm "running.$$"
 				printf "%s\n" .syft.yaml "$HOME/.syft.yaml"
 				exit
 			fi
@@ -765,7 +770,7 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 			touch "running.$$"
 			sleep 0.1
 			set -- running.*
-			[ $# -le 2 ] || exit 1
+			[ $# -le 2 ] && [ ! -e too-many ] || exit 1
 			touch "$document"
 			rm "running.$$"`, sboms...)
 		require.NoError(t, err)
@@ -826,6 +831,19 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, []string{"a.json", "Report.json", "report.json"}, sbomNames(ctx))
+	})
+
+	t.Run("documents that depend on a file", func(t *testing.T) {
+		// all names differ until a is cataloged.
+		names := filepath.Join(t.TempDir(), "names")
+		ctx, err := run(t, alone+`cp "$artifact" "$document"; echo shared > "`+names+`"`, config.SBOM{
+			Documents: []string{`{{ with readFile "` + names + `" }}{{ . }}{{ else }}{{ .ArtifactName }}{{ end }}.json`},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.json", "shared.json", "shared.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "shared.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
 	})
 
 	t.Run("linked documents", func(t *testing.T) {
@@ -1332,13 +1350,31 @@ func TestSharesDocuments(t *testing.T) {
 		"different directories":  {[]string{"x/a.json", "y/a.json"}, true},
 		"glob":                   {[]string{"a.json", "b*.json"}, true},
 		"invalid template":       {[]string{"{{ .Nope }}.json"}, true},
+		"fields and conditions":  {[]string{`{{- .ProjectName }}{{ if and (ne .Env.ARM "") .Version }}_{{ .Env.ARM | toupper }}{{end}}.json`}, false},
+		"time":                   {[]string{`{{ time "05" }}.json`}, true},
+		"time in a condition":    {[]string{`{{ if eq (time "05") "00" }}a{{ end }}.json`}, true},
+		"file":                   {[]string{`{{ readFile "name" }}.json`}, true},
+		"function of a field":    {[]string{`{{ sha256 .ProjectName }}.json`}, true},
+		"other variable":         {[]string{"$NAME.json"}, true},
+		"variable in an action":  {[]string{`{{ print "$NAME" }}.json`}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir(), Env: []string{"ARM=v7"}})
 			cfg := config.SBOM{Documents: tt.documents}
 			require.Equal(t, tt.expected, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
 		})
 	}
+}
+
+func TestConstantDocuments(t *testing.T) {
+	for _, artifacts := range []string{"source", "archive", "binary", "package"} {
+		t.Run(artifacts, func(t *testing.T) {
+			cfg := config.SBOM{Artifacts: artifacts}
+			require.NoError(t, setConfigDefaults(&cfg))
+			require.NotContains(t, constantTemplate.ReplaceAllString(cfg.Documents[0], ""), "{{")
+		})
+	}
+	require.Equal(t, "-.json", constantTemplate.ReplaceAllString("$artifact-${artifactID}.json", ""))
 }
 
 func TestSharesDocumentsExisting(t *testing.T) {
