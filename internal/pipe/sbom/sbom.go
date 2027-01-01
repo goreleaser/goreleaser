@@ -27,6 +27,8 @@ import (
 	"github.com/goreleaser/goreleaser/v2/internal/tmpl"
 	"github.com/goreleaser/goreleaser/v2/pkg/config"
 	"github.com/goreleaser/goreleaser/v2/pkg/context"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Environment variables to pass through to exec
@@ -36,7 +38,7 @@ var passthroughEnvVars = []string{"HOME", "USER", "USERPROFILE", "TMPDIR", "TMP"
 // `$document`.
 var (
 	independentArg = regexp.MustCompile(`^(scan|\$artifact|\$\{artifact\}|-o|--output|[\w.@-]+=(\$document|\$\{document\})|--enrich|all)$`)
-	independentEnv = regexp.MustCompile(`^SYFT_[A-Z]+_[A-Z_]+=(true|false)$`)
+	independentEnv = regexp.MustCompile(`^SYFT_[A-Z_]+_(ENABLED|LICENSES)=(true|false)$`)
 )
 
 // Pipe that catalogs common artifacts as an SBOM.
@@ -156,7 +158,7 @@ func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifa
 	// Other commands, or other files written by syft, might not support running
 	// concurrently, e.g. scripts that use fixed temporary files.
 	parallelism := 1
-	if onlyWritesDocument(cfg) && !sharesDocuments(ctx, cfg, artifacts) {
+	if len(artifacts) > 1 && onlyWritesDocument(cfg) && !sharesDocuments(ctx, cfg, artifacts) && !hasConfigFile(ctx, cfg) {
 		parallelism = ctx.Parallelism
 	}
 
@@ -209,13 +211,51 @@ func sharesDocuments(ctx *context.Context, cfg config.SBOM, artifacts []*artifac
 			return true // the error is reported when cataloging the artifact.
 		}
 		for _, path := range paths {
-			if seen[path] || strings.ContainsAny(path, "*?[") {
+			// Names that differ only in case or Unicode form, or that are in
+			// different directories, might still be the same file.
+			name := norm.NFC.String(cases.Fold().String(filepath.Base(path)))
+			if seen[name] || strings.ContainsAny(path, "*?[") {
 				return true
 			}
-			seen[path] = true
+			seen[name] = true
 		}
 	}
 	return false
+}
+
+// hasConfigFile reports whether syft might load a configuration file, which can
+// make it write other files, e.g. a log. Versions of syft that cannot list the
+// locations they search count as having one.
+func hasConfigFile(ctx *context.Context, cfg config.SBOM) bool {
+	// #nosec
+	cmd := exec.CommandContext(ctx, cfg.Cmd, "config", "locations", "--all")
+	cmd.Env = passthroughEnv()
+	cmd.Dir = ctx.Config.Dist
+	out, err := cmd.Output()
+	locations := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	if err != nil || !slices.Contains(locations, ".syft.yaml") {
+		return true
+	}
+	return slices.ContainsFunc(locations, func(path string) bool {
+		if path == "" {
+			return false
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(ctx.Config.Dist, path)
+		}
+		_, err := os.Stat(path)
+		return !errors.Is(err, os.ErrNotExist)
+	})
+}
+
+func passthroughEnv() []string {
+	env := []string{}
+	for _, key := range passthroughEnvVars {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, fmt.Sprintf("%s=%s", key, value))
+		}
+	}
+	return env
 }
 
 func subprocessDistPath(distDir string, path string) (string, error) {
@@ -259,13 +299,7 @@ func catalogArtifact(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact
 	// tells the scanner to ignore this.
 	// #nosec
 	cmd := exec.CommandContext(ctx, cfg.Cmd, args...)
-	cmd.Env = []string{}
-	for _, key := range passthroughEnvVars {
-		if value := os.Getenv(key); value != "" {
-			cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", key, value))
-		}
-	}
-	cmd.Env = append(cmd.Env, envs...)
+	cmd.Env = append(passthroughEnv(), envs...)
 	cmd.Dir = ctx.Config.Dist
 
 	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Env)

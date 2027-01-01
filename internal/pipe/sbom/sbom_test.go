@@ -700,11 +700,17 @@ func TestSBOMCatalogBinaryVariants(t *testing.T) {
 func TestSBOMCatalogConcurrency(t *testing.T) {
 	testlib.SkipIfWindows(t, "uses /bin/sh")
 
-	// runs the given script as syft.
+	// runs the given script as syft, which searches for its configuration in
+	// the home directory.
 	run := func(tb testing.TB, script string, sboms ...config.SBOM) (*context.Context, error) {
 		tb.Helper()
 		bin := tb.TempDir()
-		require.NoError(tb, os.WriteFile(filepath.Join(bin, "syft"), []byte("#!/bin/sh\n"+script), 0o755))
+		require.NoError(tb, os.WriteFile(filepath.Join(bin, "syft"), []byte(`#!/bin/sh
+			if [ "$1" = config ]; then
+				printf "%s\n" .syft.yaml "$HOME/.syft.yaml"
+				exit
+			fi
+			`+script), 0o755))
 		tb.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		dist := tb.TempDir()
 		ctx := testctx.WrapWithCfg(tb.Context(), config.Project{Dist: dist, SBOMs: sboms})
@@ -785,6 +791,17 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 		require.Equal(t, "c", string(content))
 	})
 
+	t.Run("configuration file in home", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".syft.yaml"), []byte("log: {file: syft.log}"), 0o644))
+		ctx, err := run(t, alone+`cp "$artifact" "$document"; cp "$artifact" syft.log`, config.SBOM{})
+		require.NoError(t, err)
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "syft.log"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
 	t.Run("stops after the first failure", func(t *testing.T) {
 		ctx, err := run(t, `echo "$artifact" >> calls; exit 1`, config.SBOM{})
 		require.Error(t, err)
@@ -800,6 +817,14 @@ func TestSBOMCatalogConcurrency(t *testing.T) {
 		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "sbom.json"))
 		require.NoError(t, err)
 		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("documents that differ only in case", func(t *testing.T) {
+		ctx, err := run(t, alone+`touch "$document"`, config.SBOM{
+			Documents: []string{`{{ if eq .ArtifactName "b" }}Report{{ else if eq .ArtifactName "c" }}report{{ else }}a{{ end }}.json`},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.json", "Report.json", "report.json"}, sbomNames(ctx))
 	})
 
 	t.Run("glob document", func(t *testing.T) {
@@ -1280,6 +1305,55 @@ func TestDefaultBinaryDocumentIsUniquePerVariant(t *testing.T) {
 	}
 }
 
+func TestSharesDocuments(t *testing.T) {
+	for name, tt := range map[string]struct {
+		documents []string
+		expected  bool
+	}{
+		"different names":        {[]string{"a.json", "b.json"}, false},
+		"same name":              {[]string{"a.json", "a.json"}, true},
+		"different case":         {[]string{"Report.json", "report.json"}, true},
+		"different Unicode form": {[]string{"caf\u00e9.json", "cafe\u0301.json"}, true},
+		"different directories":  {[]string{"x/a.json", "y/a.json"}, true},
+		"glob":                   {[]string{"a.json", "b*.json"}, true},
+		"invalid template":       {[]string{"{{ .Nope }}.json"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+			cfg := config.SBOM{Documents: tt.documents}
+			require.Equal(t, tt.expected, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
+		})
+	}
+}
+
+func TestHasConfigFile(t *testing.T) {
+	testlib.CheckPath(t, "syft")
+	for name, file := range map[string]string{
+		"none":            "",
+		"in home":         "home/.syft.yaml",
+		"other extension": "home/.syft.json",
+		"in dist":         "dist/.syft/config.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("HOME", filepath.Join(tmp, "home"))
+			t.Setenv("USERPROFILE", filepath.Join(tmp, "home"))
+			t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "home"))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: filepath.Join(tmp, "dist")})
+			require.NoError(t, os.MkdirAll(filepath.Join(ctx.Config.Dist, ".syft"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(tmp, "home"), 0o755))
+			if file != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tmp, file), nil, 0o644))
+			}
+			require.Equal(t, file != "", hasConfigFile(ctx, config.SBOM{Cmd: "syft"}))
+		})
+	}
+	t.Run("unknown locations", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+		require.True(t, hasConfigFile(ctx, config.SBOM{Cmd: "go"}))
+	})
+}
+
 func TestOnlyWritesDocument(t *testing.T) {
 	for name, tt := range map[string]struct {
 		cfg      config.SBOM
@@ -1298,6 +1372,7 @@ func TestOnlyWritesDocument(t *testing.T) {
 		"config file":          {config.SBOM{Args: []string{"$artifact", "-c", "syft.yaml", "-o", "spdx-json=$document"}}, false},
 		"file in env":          {config.SBOM{Env: []string{"SYFT_FILE=latest.json"}}, false},
 		"log file in env":      {config.SBOM{Env: []string{"SYFT_LOG_FILE=syft.log"}}, false},
+		"log file named true":  {config.SBOM{Env: []string{"SYFT_LOG_FILE=true"}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, setConfigDefaults(&tt.cfg))

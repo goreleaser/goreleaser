@@ -108,8 +108,12 @@ Each configuration catalogs one artifact at a time instead if:
 - `cmd` is not `syft`;
 - `args` has anything but `scan`, `$artifact`, `--output format=$document` (or
   `-o`) and `--enrich all`;
-- `env` has anything but `SYFT_*` variables set to `true` or `false`;
-- the `documents` of different artifacts have the same path or contain a glob.
+- `env` has anything but `SYFT_*_ENABLED` and `SYFT_*_LICENSES` variables set to
+  `true` or `false`;
+- syft finds a configuration file, such as `~/.syft.yaml`, or is too old to list
+  the locations it searches;
+- the `documents` of different artifacts have the same file name, ignoring case,
+  or contain a glob.
 
 ### Available variable names
 
