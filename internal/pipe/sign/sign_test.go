@@ -870,6 +870,27 @@ func verifySignature(tb testing.TB, ctx *context.Context, sig string, user strin
 	}
 }
 
+func TestRelativeToDist(t *testing.T) {
+	dir := testlib.Mktmp(t)
+	inDist := filepath.Join(dir, "dist", "app.sig")
+
+	for name, tt := range map[string]struct {
+		path, want string
+	}{
+		"in dist":                         {filepath.Join("dist", "app.sig"), filepath.Join("dist", "app.sig")},
+		"absolute path in dist":           {inDist, inDist},
+		"file name only":                  {"app.sig", filepath.Join("dist", "app.sig")},
+		"file name starts with dist":      {"distro.sig", filepath.Join("dist", "distro.sig")},
+		"directory name starts with dist": {filepath.Join("dist-sigs", "app.sig"), filepath.Join("dist", "dist-sigs", "app.sig")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := relativeToDist("dist", tt.path)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestSeveralSignsWithTheSameID(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Signs: []config.Sign{

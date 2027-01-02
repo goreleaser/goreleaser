@@ -172,7 +172,9 @@ func relativeToDist(dist, f string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(af, df) {
+	// Compare whole path elements, so a file like `distro.sig` isn't taken as
+	// being inside `dist`.
+	if rel, err := filepath.Rel(df, af); err == nil && filepath.IsLocal(rel) {
 		return f, nil
 	}
 	return filepath.Join(dist, f), nil
