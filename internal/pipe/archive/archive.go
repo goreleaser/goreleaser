@@ -74,6 +74,25 @@ func (Pipe) Default(ctx *context.Context) error {
 				over.Formats = append(over.Formats, over.Format)
 			}
 		}
+		for _, format := range archive.Formats {
+			if !validFormat(format, archive.Meta) {
+				if archive.Meta {
+					return fmt.Errorf("invalid archive format for meta archive: %s", format)
+				}
+				return fmt.Errorf("invalid archive format: %s", format)
+			}
+		}
+		// Run handles meta archives before packageFormats, so it never reads
+		// the overrides: validating them would reject configs that release.
+		if !archive.Meta {
+			for _, over := range archive.FormatOverrides {
+				for _, format := range over.Formats {
+					if !validFormat(format, false) {
+						return fmt.Errorf("invalid archive format override: %s", format)
+					}
+				}
+			}
+		}
 		if archive.ID == "" {
 			archive.ID = "default"
 		}
@@ -101,6 +120,16 @@ func (Pipe) Default(ctx *context.Context) error {
 		ids.Inc(archive.ID)
 	}
 	return ids.Validate()
+}
+
+// validFormat reports whether the archive pipe can produce the given format.
+// A meta archive skips the binary and none handling in Run and always goes
+// through archive.New, so those two are not valid there.
+func validFormat(format string, meta bool) bool {
+	if archive.Valid(format) {
+		return true
+	}
+	return !meta && (format == "binary" || format == "none")
 }
 
 // Run the pipe.

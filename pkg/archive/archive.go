@@ -43,6 +43,16 @@ func New(w io.Writer, format string, cfg config.Archive) (Archive, error) {
 	return nil, fmt.Errorf("invalid archive format: %s", format)
 }
 
+// Valid reports whether format is one New can create. The archive pipe also
+// accepts "binary" and "none", which it handles itself.
+func Valid(format string) bool {
+	switch format {
+	case "tar.gz", "tgz", "tar", "gz", "tar.xz", "txz", "tar.zst", "tzst", "zip", "xz":
+		return true
+	}
+	return false
+}
+
 // Copy copies the source archive into a new one, which can be appended at.
 // Source needs to be in the specified format.
 func Copy(r *os.File, w io.Writer, format string) (Archive, error) {

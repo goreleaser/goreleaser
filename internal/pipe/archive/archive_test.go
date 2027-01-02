@@ -1292,6 +1292,99 @@ func TestDefaultFormatBinary(t *testing.T) {
 	require.Equal(t, defaultBinaryNameTemplate, ctx.Config.Archives[0].NameTemplate)
 }
 
+func TestDefaultInvalidFormat(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Formats: []string{"tar.bogus"},
+			},
+		},
+	})
+
+	require.ErrorContains(t, Pipe{}.Default(ctx), "invalid archive format: tar.bogus")
+}
+
+func TestDefaultInvalidFormatOverride(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Formats: []string{"tar.gz"},
+				FormatOverrides: []config.FormatOverride{
+					{
+						Goos:    "windows",
+						Formats: []string{"tar.bogus"},
+					},
+				},
+			},
+		},
+	})
+
+	require.ErrorContains(t, Pipe{}.Default(ctx), "invalid archive format override: tar.bogus")
+}
+
+func TestDefaultKnownFormats(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Formats: []string{"tar.gz", "tar.xz", "tar.zst", "zip", "binary", "none", "tgz", "txz", "tzst", "tar", "gz", "xz"},
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
+func TestDefaultInvalidMetaFormat(t *testing.T) {
+	for _, format := range []string{"binary", "none"} {
+		t.Run(format, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				Archives: []config.Archive{
+					{
+						Meta:    true,
+						Formats: []string{format},
+					},
+				},
+			})
+
+			require.ErrorContains(t, Pipe{}.Default(ctx), "invalid archive format for meta archive: "+format)
+		})
+	}
+}
+
+func TestDefaultMetaFormatOverrideIgnored(t *testing.T) {
+	// Run handles meta archives before packageFormats, so a format override is
+	// never read for them: a config that releases must pass check too.
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Meta:    true,
+				Formats: []string{"zip"},
+				FormatOverrides: []config.FormatOverride{
+					{
+						Goos:    "windows",
+						Formats: []string{"none"},
+					},
+				},
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
+func TestDefaultValidMetaFormat(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				Meta:    true,
+				Formats: []string{"tar.gz", "zip"},
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestFormatFor(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Archives: []config.Archive{
