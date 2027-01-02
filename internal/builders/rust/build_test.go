@@ -229,6 +229,8 @@ func TestBuildWorkspacePackageFlag(t *testing.T) {
 		"-papp":         {"--release", "-papp"},
 		"--package=app": {"--release", "--package=app"},
 		"--package app": {"--release", "--package", "app"},
+		"-rqp=app":      {"-rqp=app"},
+		"-rp app":       {"-rp", "app"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testlib.Mktmp(t)
@@ -610,6 +612,11 @@ func TestIsSettingPackage(t *testing.T) {
 		"-p with attached value":        {[]string{"--release", "-pfoo"}, true},
 		"--package with separate value": {[]string{"--release", "--package", "foo"}, true},
 		"--profile":                     {[]string{"--profile", "release"}, false},
+		"grouped -p with value":         {[]string{"-rqp=foo"}, true},
+		"grouped -p separate value":     {[]string{"-rp", "foo"}, true},
+		"p inside -Z value":             {[]string{"-Zfoo=p"}, false},
+		"p inside -F value":             {[]string{"-Fpp"}, false},
+		"p as --config value":           {[]string{"--config", "p"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := isSettingPackage(tt.flags)

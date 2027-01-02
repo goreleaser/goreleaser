@@ -254,14 +254,25 @@ func makeArtifact(build config.Build, options api.Options) *artifact.Artifact {
 }
 
 // isSettingPackage reports whether the given flags select a package, in any of
-// the forms cargo accepts: `-p foo`, `-pfoo`, `-p=foo`, `--package foo`, and
-// `--package=foo`.
+// the forms cargo accepts: `-p foo`, `-pfoo`, `-p=foo`, `--package foo`,
+// `--package=foo`, and grouped short flags such as `-rqp=foo`.
 func isSettingPackage(flags []string) bool {
 	for _, flag := range flags {
-		if strings.HasPrefix(flag, "-p") ||
-			flag == "--package" ||
-			strings.HasPrefix(flag, "--package=") {
+		if flag == "--package" || strings.HasPrefix(flag, "--package=") {
 			return true
+		}
+		if strings.HasPrefix(flag, "--") || !strings.HasPrefix(flag, "-") {
+			continue
+		}
+		// Valueless switches may precede -p in a group; any other option
+		// takes the rest of the token as its value.
+		for _, c := range flag[1:] {
+			if c == 'p' {
+				return true
+			}
+			if !strings.ContainsRune("rqvh", c) {
+				break
+			}
 		}
 	}
 	return false
