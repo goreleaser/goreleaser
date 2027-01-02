@@ -116,6 +116,47 @@ func TestZipFile(t *testing.T) {
 	}, paths)
 }
 
+func TestZipSymlinkWithInfoMode(t *testing.T) {
+	var buf bytes.Buffer
+	archive := New(&buf)
+	require.NoError(t, archive.Add(config.File{
+		Source:      "../testdata/link.txt",
+		Destination: "link.txt",
+		Info:        config.FileInfo{Mode: 0o644},
+	}))
+	require.NoError(t, archive.Close())
+
+	r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	require.Len(t, r.File, 1)
+	require.Equal(t, fs.ModeSymlink|0o644, r.File[0].Mode())
+
+	rc, err := r.File[0].Open()
+	require.NoError(t, err)
+	defer rc.Close()
+	link, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.Equal(t, "regular.txt", string(link))
+}
+
+func TestZipDeviceWithInfoMode(t *testing.T) {
+	testlib.SkipIfWindows(t, "there is no /dev/null on windows")
+	var buf bytes.Buffer
+	archive := New(&buf)
+	require.NoError(t, archive.Add(config.File{
+		Source:      os.DevNull,
+		Destination: "empty.txt",
+		Info:        config.FileInfo{Mode: 0o644},
+	}))
+	require.NoError(t, archive.Close())
+
+	r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	require.Len(t, r.File, 1)
+	require.Equal(t, fs.FileMode(0o644), r.File[0].Mode())
+	require.Zero(t, r.File[0].UncompressedSize64)
+}
+
 func TestZipFileInfo(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	f, err := os.Create(filepath.Join(t.TempDir(), "test.zip"))
