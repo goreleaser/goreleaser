@@ -266,6 +266,64 @@ members = ["app", "lib"]
 	}
 }
 
+func TestBuildWorkspaceRootPackage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		defaultMembers string
+		flags          []string
+		fails          bool
+	}{
+		"no default members":                      {},
+		"default member is root":                  {defaultMembers: `default-members = ["./"]`},
+		"default members are root and another":    {defaultMembers: `default-members = [".", "lib"]`, fails: true},
+		"default member is another":               {defaultMembers: `default-members = ["lib"]`, fails: true},
+		"no package in default members":           {defaultMembers: `default-members = []`, fails: true},
+		"default members include another, -p=app": {defaultMembers: `default-members = [".", "lib"]`, flags: []string{"--release", "-p=app"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testlib.Mktmp(t)
+			require.NoError(t, os.WriteFile("Cargo.toml", []byte(`
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+members = ["lib"]
+`+tt.defaultMembers+"\n"), 0o644))
+			createFakeCargoBuild(t, filepath.Join("target", "aarch64-apple-darwin", "release", "app"), "built by cargo")
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "app",
+			})
+			build, err := Default.WithDefaults(config.Build{
+				ID:      "default",
+				Dir:     ".",
+				Targets: []string{"aarch64-apple-darwin"},
+				Flags:   tt.flags,
+			})
+			require.NoError(t, err)
+
+			target, err := Default.Parse("aarch64-apple-darwin")
+			require.NoError(t, err)
+			options := api.Options{
+				Name:   "app",
+				Path:   filepath.Join("dist", "app"),
+				Target: target,
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(options.Path), 0o755))
+
+			err = Default.Build(ctx, build, options)
+			if tt.fails {
+				require.ErrorContains(t, err, "you need to specify which workspace to build")
+				require.Empty(t, ctx.Artifacts.List())
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, ctx.Artifacts.List(), 1)
+		})
+	}
+}
+
 func TestBuildCopiesCompilerBinaryBasename(t *testing.T) {
 	for name, tt := range map[string]struct {
 		binary string
