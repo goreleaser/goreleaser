@@ -1549,6 +1549,26 @@ func TestDefaultUnknownBuildIDWithNoBuilds(t *testing.T) {
 	require.EqualError(t, Pipe{}.Default(ctx), "archive 'default': no build with the ID 'not-a-build', please fix your config")
 }
 
+func TestDefaultArchiveWithUniversalBinaryID(t *testing.T) {
+	// a universal binary is archived under its own ID, which can differ from the
+	// ID of the build it replaces.
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Builds: []config.Build{{ID: "app"}},
+		UniversalBinaries: []config.UniversalBinary{
+			{
+				ID:      "app-universal",
+				IDs:     []string{"app"},
+				Replace: true,
+			},
+		},
+		Archives: []config.Archive{
+			{IDs: []string{"app-universal"}},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestRunDefaultArchiveWithoutArtifacts(t *testing.T) {
 	// a library release skips every build, so there is nothing to archive; the
 	// default archive must not fail the release.
