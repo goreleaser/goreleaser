@@ -28,3 +28,20 @@ Assisted-by: Crush <charm@lalla>
 		},
 	}, authors)
 }
+
+func TestExtractCoAuthorsSingleCharName(t *testing.T) {
+	authors := ExtractCoAuthors("Co-authored-by:A <a@example.com>\n" +
+		"Co-authored-by: ? <li@example.com>\n" +
+		"Co-authored-by:   <blank@example.com>\n" +
+		"Co-authored-by: \u00a0 <nbsp@example.com>\n")
+	require.Equal(t, []Author{
+		{
+			Name:  "A",
+			Email: "a@example.com",
+		},
+		{
+			Name:  "?",
+			Email: "li@example.com",
+		},
+	}, authors)
+}
