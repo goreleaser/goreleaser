@@ -262,6 +262,7 @@ var validLicenses = []string{
 	"paratype",
 	"parity70",
 	"php301",
+	"polyformNoncommercial100",
 	"postgresql",
 	"postman",
 	"psfl",

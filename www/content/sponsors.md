@@ -157,6 +157,7 @@ These are the companies and individuals that help make GoReleaser happen:
 - [izmir haberleri](https://bianlikhaber.com/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
 - [Network Tools](https://gf.dev/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
 - [OhMyFacts](https://ohmyfacts.com/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
+- [Socialboostart](https://www.socialboostart.com/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
 - [TeknikGeek](https://www.teknikgeek.se/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
 - [teknoloji haberleri](https://beetekno.com/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
 - [Time.now Worldwide Developer API](https://time.now/developer?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=opencollective)
@@ -175,6 +176,7 @@ These are the companies and individuals that help make GoReleaser happen:
 - [Nicolas Gotchac](https://github.com/ngotchac?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=github)
 - [Ryan Nixon](https://www.ryannixon.com?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=github)
 - [Weston Schmidt](http://comcast.com?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=github)
+- sho2010
 - [Benjamin Kane](https://www.bbkane.com/?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=github)
 - [Carl Tsai](https://github.com/moonape1226?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=github)
 - [Ethan Li](https://linkedin.com/in/ethanjli?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content=github)
