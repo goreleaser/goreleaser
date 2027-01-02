@@ -1569,6 +1569,24 @@ func TestDefaultArchiveWithUniversalBinaryID(t *testing.T) {
 	require.NoError(t, Pipe{}.Default(ctx))
 }
 
+func TestDefaultArchiveWithInferredBuildIDs(t *testing.T) {
+	// a build with a defaulted ID that discovers several main packages names its
+	// artifacts after them, so an archive may select an ID that is not a
+	// configured build ID.
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Builds: []config.Build{{
+			ID:               "foo",
+			Main:             "./...",
+			InternalDefaults: config.BuildInternalDefaults{ID: true},
+		}},
+		Archives: []config.Archive{
+			{IDs: []string{"a"}},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+}
+
 func TestRunDefaultArchiveWithoutArtifacts(t *testing.T) {
 	// a library release skips every build, so there is nothing to archive; the
 	// default archive must not fail the release.
