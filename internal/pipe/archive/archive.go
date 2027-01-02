@@ -129,6 +129,9 @@ func (Pipe) Run(ctx *context.Context) error {
 
 		isBinary := slices.Contains(archive.Formats, "binary")
 		artifacts := ctx.Artifacts.Filter(artifact.And(filter...)).GroupByPlatform()
+		if len(artifacts) == 0 {
+			return fmt.Errorf("archive '%s': no artifacts match the given ids %q, please fix your config", archive.ID, archive.IDs)
+		}
 		if err := checkArtifacts(artifacts); err != nil && !isBinary && !archive.AllowDifferentBinaryCount {
 			return fmt.Errorf("invalid archive: %d: %w", i, ErrArchiveDifferentBinaryCount)
 		}
