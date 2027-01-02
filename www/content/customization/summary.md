@@ -45,6 +45,8 @@ what actually happened, not what was configured:
 - [AUR](/customization/publish/aur/) and [AUR
   source](/customization/publish/aursources/) packages pushed to their
   repositories.
+- Alpine Linux [`APKBUILD`](/customization/publish/apkbuilds/) files pushed to
+  their repositories.
 - Container images pushed by [Docker](/customization/package/docker/),
   [Docker v2](/customization/package/dockers_v2/), and
   [ko](/customization/package/ko/), the
