@@ -1049,6 +1049,59 @@ func TestSignAllExcludesSignaturesAndCertificates(t *testing.T) {
 	}, signed)
 }
 
+// Refreshing the checksum writes Extra on the artifacts it lists, so it must
+// not overlap with other sign configs reading Extra. Run with -race.
+func TestSignChecksumRefreshDoesNotRace(t *testing.T) {
+	tmpdir := t.TempDir()
+	cmd, args := shell("echo signed > ${signature}")
+	signs := []config.Sign{{
+		ID:        "checksum",
+		Cmd:       cmd,
+		Args:      args,
+		Artifacts: "checksum",
+	}}
+	for i := range 4 {
+		signs = append(signs, config.Sign{
+			ID:        fmt.Sprintf("archive-%d", i),
+			Cmd:       cmd,
+			Args:      args,
+			Artifacts: "archive",
+			IDs:       []string{"default"},
+			Signature: fmt.Sprintf("${artifact}.%d.sig", i),
+		})
+	}
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:  tmpdir,
+		Signs: signs,
+	})
+	ctx.Parallelism = len(signs)
+
+	archive := &artifact.Artifact{
+		Name:  "archive.tar.gz",
+		Path:  filepath.Join(tmpdir, "archive.tar.gz"),
+		Type:  artifact.UploadableArchive,
+		Extra: map[string]any{artifact.ExtraID: "default"},
+	}
+	require.NoError(t, os.WriteFile(archive.Path, []byte("foo"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpdir, "checksums.txt"), []byte("foo"), 0o644))
+	ctx.Artifacts.Add(archive)
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "checksums.txt",
+		Path: filepath.Join(tmpdir, "checksums.txt"),
+		Type: artifact.Checksum,
+		Extra: map[string]any{
+			artifact.ExtraRefresh: func() error {
+				_, err := archive.Checksum("sha256")
+				return err
+			},
+		},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Run(ctx))
+	require.Len(t, ctx.Artifacts.Filter(artifact.ByType(artifact.Signature)).List(), len(signs))
+}
+
 func TestTemplateEnvS(t *testing.T) {
 	ctx := testctx.Wrap(t.Context(), testctx.WithEnv(map[string]string{
 		"KEY_ID": "abc123",

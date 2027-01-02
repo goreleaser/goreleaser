@@ -88,7 +88,9 @@ func (Pipe) Default(ctx *context.Context) error {
 func (Pipe) Run(ctx *context.Context) error {
 	// skip-aware so that a config with `artifacts: none` doesn't mask the
 	// errors of the other configs, and doesn't prevent the refresh below.
-	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	// Configs run one at a time: refreshing a checksum rewrites it and
+	// updates the Extra of the artifacts it lists, which other configs read.
+	g := semerrgroup.NewSkipAware(semerrgroup.New(1))
 	for i := range ctx.Config.Signs {
 		cfg := ctx.Config.Signs[i]
 		g.Go(func() error {
