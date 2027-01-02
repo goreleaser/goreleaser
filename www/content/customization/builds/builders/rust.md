@@ -153,6 +153,7 @@ before:
 
 Projects that use Cargo workspaces might not work depending on usage.
 If you want to try it, add `-p=[name]` to the `flags` property.
+If the root `Cargo.toml` also has a `[package]`, that package is built by default.
 We might improve this in the future.
 
 ### Custom glibc version

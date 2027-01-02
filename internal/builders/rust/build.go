@@ -165,7 +165,10 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	// Go also has the possibility to build multiple binaries with a single
 	// command, and we currently don't support that either.
 	// We should build something generic enough for both cases, I think.
-	if len(cargot.Workspace.Members) > 0 && !isSettingPackage(build.Flags) {
+	//
+	// A workspace that also has a root package doesn't need the flag: cargo
+	// builds the root package by default.
+	if len(cargot.Workspace.Members) > 0 && cargot.Package.Name == "" && !isSettingPackage(build.Flags) {
 		return fmt.Errorf(
 			"you need to specify which workspace to build, please add '--package=[name]' to your build flags, setting name to one of the available workspaces: %v",
 			cargot.Workspace.Members,

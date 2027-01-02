@@ -266,6 +266,42 @@ members = ["app", "lib"]
 	}
 }
 
+func TestBuildWorkspaceRootPackage(t *testing.T) {
+	testlib.Mktmp(t)
+	require.NoError(t, os.WriteFile("Cargo.toml", []byte(`
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+members = ["lib"]
+`), 0o644))
+	createFakeCargoBuild(t, filepath.Join("target", "aarch64-apple-darwin", "release", "app"), "built by cargo")
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		ProjectName: "app",
+	})
+	build, err := Default.WithDefaults(config.Build{
+		ID:      "default",
+		Dir:     ".",
+		Targets: []string{"aarch64-apple-darwin"},
+	})
+	require.NoError(t, err)
+
+	target, err := Default.Parse("aarch64-apple-darwin")
+	require.NoError(t, err)
+	options := api.Options{
+		Name:   "app",
+		Path:   filepath.Join("dist", "app"),
+		Target: target,
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(options.Path), 0o755))
+
+	require.NoError(t, Default.Build(ctx, build, options))
+	require.Len(t, ctx.Artifacts.List(), 1)
+}
+
 func TestBuildCopiesCompilerBinaryBasename(t *testing.T) {
 	for name, tt := range map[string]struct {
 		binary string
