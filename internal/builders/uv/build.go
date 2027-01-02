@@ -4,7 +4,9 @@ package uv
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caarlos0/log"
@@ -117,18 +119,21 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	// options.Path will be dist/projectname-all-all/projectname.
 
 	var buildFlags []string
-	var art *artifact.Artifact
+	var suffix string
+	var toArtifact func(string, config.Build, api.Options) *artifact.Artifact
 	switch build.Buildmode {
 	case "wheel", "":
 		buildFlags = []string{"--wheel"}
-		art = wheel(proj, build, options)
-		log.WithField("wheel", art.Name).
+		suffix = "-none-any.whl"
+		toArtifact = wheel
+		log.WithField("wheel", proj.Name()).
 			WithField("target", options.Target.String()).
 			Info("building")
 	case "sdist":
 		buildFlags = []string{"--sdist"}
-		art = sdist(proj, build, options)
-		log.WithField("sdist", art.Name).
+		suffix = ".tar.gz"
+		toArtifact = sdist
+		log.WithField("sdist", proj.Name()).
 			WithField("target", options.Target.String()).
 			Info("building")
 	default:
@@ -146,12 +151,32 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 
+	flags, err := tpl.Slice(build.Flags, tmpl.NonEmpty())
+	if err != nil {
+		return err
+	}
+
 	root := filepath.Dir(options.Path)
+
+	// uv would only clear the directory created below.
+	if slices.Contains(flags, "--clear") {
+		if err := base.ClearTargetDir(ctx, build, root); err != nil {
+			return err
+		}
+	}
+
+	// Other builds might use the same root, e.g. with no_unique_dist_dir, so
+	// this one gets its own directory to tell its files from theirs.
+	out, err := os.MkdirTemp(root, "uv-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(out)
 
 	command := []string{
 		uvbin,
 		build.Command,
-		"--out-dir", root,
+		"--out-dir", out,
 	}
 	command = append(command, buildFlags...)
 
@@ -160,16 +185,17 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 		return err
 	}
 	env = append(env, tenv...)
-
-	flags, err := tpl.Slice(build.Flags, tmpl.NonEmpty())
-	if err != nil {
-		return err
-	}
 	command = append(command, flags...)
 
 	if err := base.Exec(ctx, command, env, build.Dir); err != nil {
 		return err
 	}
+
+	name, err := proj.MoveBuilt(out, root, suffix)
+	if err != nil {
+		return fmt.Errorf("uv: could not find the built package: %w", err)
+	}
+	art := toArtifact(name, build, options)
 
 	if err := base.ChTimes(build, tpl, art); err != nil {
 		return err
@@ -179,8 +205,7 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	return nil
 }
 
-func wheel(proj pyproject.PyProject, build config.Build, options api.Options) *artifact.Artifact {
-	name := fmt.Sprintf("%s-%s-py3-none-any.whl", proj.Name(), proj.Project.Version)
+func wheel(name string, build config.Build, options api.Options) *artifact.Artifact {
 	return &artifact.Artifact{
 		Type:   artifact.PyWheel,
 		Name:   name,
@@ -196,8 +221,7 @@ func wheel(proj pyproject.PyProject, build config.Build, options api.Options) *a
 	}
 }
 
-func sdist(proj pyproject.PyProject, build config.Build, options api.Options) *artifact.Artifact {
-	name := fmt.Sprintf("%s-%s.tar.gz", proj.Name(), proj.Project.Version)
+func sdist(name string, build config.Build, options api.Options) *artifact.Artifact {
 	return &artifact.Artifact{
 		Type:   artifact.PySdist,
 		Name:   name,
