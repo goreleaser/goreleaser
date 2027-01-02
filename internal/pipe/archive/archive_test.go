@@ -1518,6 +1518,29 @@ func TestSeveralArchivesWithTheSameID(t *testing.T) {
 	require.EqualError(t, Pipe{}.Default(ctx), "found 2 archives with the ID 'a', please fix your config")
 }
 
+func TestRunNoArtifactsMatchIDs(t *testing.T) {
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist: t.TempDir(),
+		Archives: []config.Archive{
+			{
+				ID:      "a",
+				IDs:     []string{"not-a-build"},
+				Formats: []string{"tar.gz"},
+			},
+		},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name:   "binary",
+		Path:   "archive.go",
+		Type:   artifact.Binary,
+		Goos:   "linux",
+		Goarch: "amd64",
+		Extra:  artifact.Extras{artifact.ExtraID: "default"},
+	})
+
+	require.EqualError(t, Pipe{}.Run(ctx), `archive 'a': no artifacts match the given ids ["not-a-build"], please fix your config`)
+}
+
 func TestArchive_globbing(t *testing.T) {
 	assertGlob := func(t *testing.T, files []config.File, expected []string) {
 		t.Helper()
