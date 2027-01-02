@@ -58,14 +58,18 @@ func (Pipe) Default(ctx *context.Context) error {
 	if len(ctx.Config.Archives) == 0 {
 		ctx.Config.Archives = append(ctx.Config.Archives, config.Archive{})
 	}
-	buildIDs := map[string]bool{}
+	producerIDs := map[string]bool{}
 	for _, build := range ctx.Config.Builds {
-		buildIDs[build.ID] = true
+		producerIDs[build.ID] = true
 	}
-	if len(buildIDs) == 0 {
+	if len(producerIDs) == 0 {
 		// the build pipe adds a single build with the default ID when none are
 		// configured.
-		buildIDs["default"] = true
+		producerIDs["default"] = true
+	}
+	// universal binaries are also archived, and they carry their own ID.
+	for _, unibin := range ctx.Config.UniversalBinaries {
+		producerIDs[unibin.ID] = true
 	}
 	for i := range ctx.Config.Archives {
 		archive := &ctx.Config.Archives[i]
@@ -108,7 +112,7 @@ func (Pipe) Default(ctx *context.Context) error {
 		}
 		archive.BuildsInfo.Mode = 0o755
 		for _, id := range archive.IDs {
-			if !buildIDs[id] {
+			if !producerIDs[id] {
 				return fmt.Errorf(
 					"archive '%s': no build with the ID '%s', please fix your config",
 					archive.ID, id,
