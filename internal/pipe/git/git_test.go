@@ -101,8 +101,19 @@ func TestUnsafeTagVersion(t *testing.T) {
 	testlib.GitRemoteAdd(t, "git@github.com:foo/bar.git")
 	testlib.GitCommit(t, "commit1")
 	testlib.GitTag(t, `v1.0.0";touch${IFS}pwned;"`)
-	ctx := testctx.Wrap(t.Context(), testctx.Skip(skips.Validate))
+	ctx := testctx.Wrap(t.Context())
 	require.ErrorContains(t, Pipe{}.Run(ctx), "invalid characters")
+}
+
+func TestUnsafeTagVersionSkipValidate(t *testing.T) {
+	testlib.Mktmp(t)
+	testlib.GitInit(t)
+	testlib.GitRemoteAdd(t, "git@github.com:foo/bar.git")
+	testlib.GitCommit(t, "commit1")
+	testlib.GitTag(t, "net/v1.0.0")
+	ctx := testctx.Wrap(t.Context(), testctx.Skip(skips.Validate))
+	testlib.AssertSkipped(t, Pipe{}.Run(ctx))
+	require.Equal(t, "net/v1.0.0", ctx.Version)
 }
 
 func TestAnnotatedTags(t *testing.T) {
