@@ -98,6 +98,10 @@ func goModPath(ctx *context.Context, build *config.Build) string {
 	}
 }
 
+func goSumPath(ctx *context.Context, build *config.Build) string {
+	return filepath.Join(filepath.Dir(goModPath(ctx, build)), "go.sum")
+}
+
 func formatReplace(replace *modfile.Replace) string {
 	oldPath := replace.Old.Path
 	if replace.Old.Version != "" {
@@ -198,7 +202,7 @@ func proxyBuild(ctx *context.Context, build *config.Build) error {
 		return newErrProxy(err)
 	}
 
-	if err := copyGoSum("go.sum", filepath.Join(dir, "go.sum")); err != nil {
+	if err := copyGoSum(goSumPath(ctx, build), filepath.Join(dir, "go.sum")); err != nil {
 		return newErrProxy(err)
 	}
 
