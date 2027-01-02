@@ -169,3 +169,21 @@ func requireNotEqualFiles(tb testing.TB, a, b string) {
 	require.NoError(tb, err)
 	require.False(tb, eq, "%s == %s", a, b)
 }
+
+func TestCopyWithModeExistingFile(t *testing.T) {
+	testlib.SkipIfWindows(t)
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	dst := filepath.Join(tmp, "dst")
+	require.NoError(t, os.WriteFile(src, []byte("new contents"), 0o644))
+	require.NoError(t, os.WriteFile(dst, []byte("old"), 0o600))
+
+	require.NoError(t, CopyWithMode(src, dst, 0o755))
+
+	data, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	require.Equal(t, "new contents", string(data))
+	info, err := os.Stat(dst)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+}
