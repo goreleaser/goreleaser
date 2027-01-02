@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/caarlos0/log"
 	"github.com/goreleaser/goreleaser/v2/internal/artifact"
@@ -29,6 +31,22 @@ import (
 
 // Environment variables to pass through to exec
 var passthroughEnvVars = []string{"HOME", "USER", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "PATH", "LOCALAPPDATA"}
+
+// Arguments and environment variables of syft known to write no other file than
+// `$document`.
+var (
+	independentArg = regexp.MustCompile(`^(scan|\$artifact|\$\{artifact\}|-o|--output|[\w.@-]+=(\$document|\$\{document\})|--enrich|all)$`)
+	independentEnv = regexp.MustCompile(`^SYFT_[A-Z_]+_(ENABLED|LICENSES)=(true|false)$`)
+
+	// matches the parts of a document template that always render the same for
+	// an artifact, unlike e.g. `readFile` or `time`.
+	constantTemplate = regexp.MustCompile(`\{\{-?(\s|[()|]|"[^"$\\]*"|\.[\w.]*|\b(if|else|end|and|or|not|eq|ne|replace|title|tolower|toupper|trim|trimprefix|trimsuffix|targetVariant)\b)*-?\}\}|\$artifact(ID)?\b|\$\{artifact(ID)?\}`)
+
+	// matches file names that, ignoring case, are the same file only if they are
+	// equal. Others might have several spellings, e.g. Windows ignores dots and
+	// spaces at the end, and macOS the Unicode form.
+	plainName = regexp.MustCompile(`^[\w .+~@-]*[\w+~@-]$`)
+)
 
 // Pipe that catalogs common artifacts as an SBOM.
 type Pipe struct{}
@@ -98,13 +116,15 @@ func setConfigDefaults(cfg *config.SBOM) error {
 // Run executes the Pipe.
 func (Pipe) Run(ctx *context.Context) error {
 	g := semerrgroup.NewSkipAware(semerrgroup.New(ctx.Parallelism))
+	// limits the commands running at once across all configurations.
+	sem := make(chan struct{}, ctx.Parallelism)
 	for _, cfg := range ctx.Config.SBOMs {
-		g.Go(func() error { return catalogTask(ctx, cfg) })
+		g.Go(func() error { return catalogTask(ctx, cfg, sem) })
 	}
 	return g.Wait()
 }
 
-func catalogTask(ctx *context.Context, cfg config.SBOM) error {
+func catalogTask(ctx *context.Context, cfg config.SBOM, sem chan struct{}) error {
 	disabled, err := tmpl.New(ctx).Bool(cfg.Disable)
 	if err != nil {
 		return err
@@ -126,14 +146,7 @@ func catalogTask(ctx *context.Context, cfg config.SBOM) error {
 	case "package":
 		filters = append(filters, artifact.ByType(artifact.LinuxPackage))
 	case "any":
-		newArtifacts, err := catalogArtifact(ctx, cfg, nil)
-		if err != nil {
-			return err
-		}
-		for _, newArtifact := range newArtifacts {
-			ctx.Artifacts.Add(newArtifact)
-		}
-		return nil
+		return catalog(ctx, cfg, []*artifact.Artifact{nil}, sem)
 	default:
 		return fmt.Errorf("invalid list of artifacts to catalog: %s", cfg.Artifacts)
 	}
@@ -145,20 +158,136 @@ func catalogTask(ctx *context.Context, cfg config.SBOM) error {
 	if len(artifacts) == 0 {
 		log.Warn("no artifacts matching current filters")
 	}
-	return catalog(ctx, cfg, artifacts)
+	return catalog(ctx, cfg, artifacts, sem)
 }
 
-func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact) error {
-	for _, a := range artifacts {
-		newArtifacts, err := catalogArtifact(ctx, cfg, a)
-		if err != nil {
-			return err
+func catalog(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact, sem chan struct{}) error {
+	// Other commands, or other files written by syft, might not support running
+	// concurrently, e.g. scripts that use fixed temporary files.
+	parallelism := 1
+	if len(artifacts) > 1 && onlyWritesDocument(cfg) && !sharesDocuments(ctx, cfg, artifacts) {
+		sem <- struct{}{}
+		if !hasConfigFile(ctx, cfg) {
+			parallelism = ctx.Parallelism
 		}
-		for _, newArtifact := range newArtifacts {
-			ctx.Artifacts.Add(newArtifact)
-		}
+		<-sem
+	}
+
+	// Artifacts of the same project have mostly the same dependencies, so let
+	// the first run fill the cache of syft before starting the others.
+	g := semerrgroup.NewBlockingFirst(semerrgroup.New(parallelism))
+	var failed atomic.Bool
+	sboms := make([][]*artifact.Artifact, len(artifacts))
+	for i, a := range artifacts {
+		g.Go(func() error {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if failed.Load() {
+				return nil
+			}
+			newArtifacts, err := catalogArtifact(ctx, cfg, a)
+			if err != nil {
+				failed.Store(true)
+				return err
+			}
+			sboms[i] = newArtifacts
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	for _, newArtifact := range slices.Concat(sboms...) {
+		ctx.Artifacts.Add(newArtifact)
 	}
 	return nil
+}
+
+// onlyWritesDocument reports whether the command is known to write nothing but
+// `$document`. Any argument or environment variable not known here might make
+// syft write another file, which the artifacts would share.
+func onlyWritesDocument(cfg config.SBOM) bool {
+	return cfg.Cmd == "syft" &&
+		!slices.ContainsFunc(cfg.Args, func(arg string) bool { return !independentArg.MatchString(arg) }) &&
+		!slices.ContainsFunc(cfg.Env, func(env string) bool { return !independentEnv.MatchString(env) })
+}
+
+// sharesDocuments reports whether cataloging one artifact might write or match
+// the documents of another one, in which case they cannot run concurrently.
+func sharesDocuments(ctx *context.Context, cfg config.SBOM, artifacts []*artifact.Artifact) bool {
+	// The paths below are only the ones used later if nothing can change them.
+	if slices.ContainsFunc(cfg.Documents, func(document string) bool {
+		rest := constantTemplate.ReplaceAllString(document, "")
+		return strings.Contains(rest, "{{") || strings.Contains(rest, "$")
+	}) {
+		return true
+	}
+
+	seen := map[string]bool{}
+	for _, a := range artifacts {
+		_, _, paths, err := applyTemplate(ctx, cfg, a)
+		if err != nil {
+			return true // the error is reported when cataloging the artifact.
+		}
+		for _, path := range paths {
+			// Names that differ only in case, or that are in different
+			// directories, might still be the same file.
+			name := strings.ToLower(filepath.Base(path))
+			if seen[name] || !plainName.MatchString(name) || strings.ContainsAny(path, "*?[") {
+				return true
+			}
+			// Might be the short name of another file on Windows, e.g.
+			// `REPORT~1.JSO`. Those have at most 12 characters.
+			if len(name) <= 12 && strings.Contains(name, "~") {
+				return true
+			}
+			seen[name] = true
+
+			// A document that already exists might be a link to another one.
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(ctx.Config.Dist, path)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasConfigFile reports whether syft might load a configuration file, which can
+// make it write other files, e.g. a log. Versions of syft that cannot list the
+// locations they search count as having one.
+func hasConfigFile(ctx *context.Context, cfg config.SBOM) bool {
+	// #nosec
+	cmd := exec.CommandContext(ctx, cfg.Cmd, "config", "locations", "--all")
+	cmd.Env = passthroughEnv()
+	cmd.Dir = ctx.Config.Dist
+	out, err := cmd.Output()
+	locations := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	if err != nil || !slices.Contains(locations, ".syft.yaml") {
+		return true
+	}
+	return slices.ContainsFunc(locations, func(path string) bool {
+		if path == "" {
+			return false
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(ctx.Config.Dist, path)
+		}
+		_, err := os.Stat(path)
+		return !errors.Is(err, os.ErrNotExist)
+	})
+}
+
+func passthroughEnv() []string {
+	env := []string{}
+	for _, key := range passthroughEnvVars {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, fmt.Sprintf("%s=%s", key, value))
+		}
+	}
+	return env
 }
 
 func subprocessDistPath(distDir string, path string) (string, error) {
@@ -202,13 +331,7 @@ func catalogArtifact(ctx *context.Context, cfg config.SBOM, a *artifact.Artifact
 	// tells the scanner to ignore this.
 	// #nosec
 	cmd := exec.CommandContext(ctx, cfg.Cmd, args...)
-	cmd.Env = []string{}
-	for _, key := range passthroughEnvVars {
-		if value := os.Getenv(key); value != "" {
-			cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", key, value))
-		}
-	}
-	cmd.Env = append(cmd.Env, envs...)
+	cmd.Env = append(passthroughEnv(), envs...)
 	cmd.Dir = ctx.Config.Dist
 
 	redactEnv := slices.Concat(ctx.Env.Strings(), cmd.Env)

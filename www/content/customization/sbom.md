@@ -99,6 +99,30 @@ sboms:
     disable: true
 ```
 
+When `cmd` is `syft`, the first artifact is cataloged alone to fill syft's cache,
+and the others are cataloged concurrently.
+All `sboms` configurations together run up to `--parallelism` commands at a time.
+
+Each configuration catalogs one artifact at a time instead if:
+
+- `cmd` is not `syft`;
+- `args` has anything but `scan`, `$artifact`, `--output format=$document` (or
+  `-o`) and `--enrich all`;
+- `env` has anything but `SYFT_*_ENABLED` and `SYFT_*_LICENSES` variables set to
+  `true` or `false`;
+- syft finds a configuration file, such as `~/.syft.yaml`, or is too old to list
+  the locations it searches;
+- the `documents` of different artifacts have the same file name, ignoring case,
+  already exist, or contain a glob;
+- a file name in `documents` has anything but ASCII letters, digits, spaces and
+  `.`, `_`, `+`, `~`, `@`, `-`, ends with a dot or a space, or has a `~` and at
+  most 12 characters, as it might be another name of the same file;
+- `documents` uses a variable other than `$artifact` and `$artifactID`, or a
+  template function other than `if`, `and`, `or`, `not`, `eq`, `ne`, `replace`,
+  `title`, `tolower`, `toupper`, `trim`, `trimprefix`, `trimsuffix` and
+  `targetVariant`, as its result might change during the release, e.g.
+  `readFile`.
+
 ### Available variable names
 
 These environment variables might be available in the fields that accept

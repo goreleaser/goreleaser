@@ -697,6 +697,176 @@ func TestSBOMCatalogBinaryVariants(t *testing.T) {
 	}
 }
 
+func TestSBOMCatalogConcurrency(t *testing.T) {
+	testlib.SkipIfWindows(t, "uses /bin/sh")
+	t.Setenv("HOME", t.TempDir())
+
+	// runs the given script as syft, which searches for its configuration in
+	// the home directory. Syft counts as running meanwhile.
+	run := func(tb testing.TB, script string, sboms ...config.SBOM) (*context.Context, error) {
+		tb.Helper()
+		bin := tb.TempDir()
+		require.NoError(tb, os.WriteFile(filepath.Join(bin, "syft"), []byte(`#!/bin/sh
+			if [ "$1" = config ]; then
+				touch "running.$$"
+				sleep 0.1
+				set -- running.*
+				[ $# -le 2 ] || touch too-many
+				rm "running.$$"
+				printf "%s\n" .syft.yaml "$HOME/.syft.yaml"
+				exit
+			fi
+			`+script), 0o755))
+		tb.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		dist := tb.TempDir()
+		ctx := testctx.WrapWithCfg(tb.Context(), config.Project{Dist: dist, SBOMs: sboms})
+		ctx.Parallelism = 2
+		for _, name := range []string{"a", "b", "c"} {
+			path := filepath.Join(dist, name)
+			require.NoError(tb, os.WriteFile(path, []byte(name), 0o644))
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name: name,
+				Path: path,
+				Type: artifact.UploadableArchive,
+			})
+		}
+		require.NoError(tb, Pipe{}.Default(ctx))
+		return ctx, Pipe{}.Run(ctx)
+	}
+
+	sbomNames := func(ctx *context.Context) []string {
+		var names []string
+		for _, sbom := range ctx.Artifacts.Filter(artifact.ByType(artifact.SBOM)).List() {
+			names = append(names, sbom.Name)
+		}
+		return names
+	}
+
+	// fails if another command is running.
+	const alone = `mkdir running || exit 1; sleep 0.1; rmdir running; `
+
+	t.Run("first runs alone, others concurrently", func(t *testing.T) {
+		// b only finishes after c, and c only after b started.
+		waitFor := func(name string) string {
+			return "for _ in " + strings.Repeat("_ ", 100) + "; do [ -e " + name + " ] && break; sleep 0.1; done; [ -e " + name + " ] || exit 1"
+		}
+		ctx, err := run(t, `
+			case "$artifact" in
+				a) sleep 0.2; [ ! -e b.started ] && [ ! -e c.started ] || exit 1 ;;
+				b) [ -e a.sbom.json ] || exit 1; touch b.started; `+waitFor("c.sbom.json")+` ;;
+				c) [ -e a.sbom.json ] || exit 1; touch c.started; `+waitFor("b.started")+` ;;
+			esac
+			touch "$document"`, config.SBOM{})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+	})
+
+	t.Run("configurations share the limit", func(t *testing.T) {
+		var sboms []config.SBOM
+		for _, id := range []string{"1", "2", "3"} {
+			sboms = append(sboms, config.SBOM{ID: id, Documents: []string{"$artifact." + id + ".json"}})
+		}
+		ctx, err := run(t, `
+			touch "running.$$"
+			sleep 0.1
+			set -- running.*
+			[ $# -le 2 ] && [ ! -e too-many ] || exit 1
+			touch "$document"
+			rm "running.$$"`, sboms...)
+		require.NoError(t, err)
+		require.Len(t, sbomNames(ctx), 9)
+	})
+
+	t.Run("other commands run one at a time", func(t *testing.T) {
+		ctx, err := run(t, "", config.SBOM{
+			Cmd:  "/bin/sh",
+			Args: []string{"-c", alone + `touch "$document"`},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+	})
+
+	t.Run("other output files", func(t *testing.T) {
+		ctx, err := run(t, alone+`cp "$artifact" "$document"; cp "$artifact" latest.json`, config.SBOM{
+			Args: []string{"$artifact", "-o", "spdx-json=$document", "-o", "cyclonedx-json=latest.json"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "latest.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("configuration file in home", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".syft.yaml"), []byte("log: {file: syft.log}"), 0o644))
+		ctx, err := run(t, alone+`cp "$artifact" "$document"; cp "$artifact" syft.log`, config.SBOM{})
+		require.NoError(t, err)
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "syft.log"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("stops after the first failure", func(t *testing.T) {
+		ctx, err := run(t, `echo "$artifact" >> calls; exit 1`, config.SBOM{})
+		require.Error(t, err)
+		calls, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "calls"))
+		require.NoError(t, err)
+		require.Equal(t, "a\n", string(calls))
+	})
+
+	t.Run("shared document", func(t *testing.T) {
+		ctx, err := run(t, alone+`cp "$artifact" "$document"`, config.SBOM{Documents: []string{"sbom.json"}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"sbom.json", "sbom.json", "sbom.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "sbom.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("documents that differ only in case", func(t *testing.T) {
+		ctx, err := run(t, alone+`touch "$document"`, config.SBOM{
+			Documents: []string{`{{ if eq .ArtifactName "b" }}Report{{ else if eq .ArtifactName "c" }}report{{ else }}a{{ end }}.json`},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.json", "Report.json", "report.json"}, sbomNames(ctx))
+	})
+
+	t.Run("documents that depend on a file", func(t *testing.T) {
+		// all names differ until a is cataloged.
+		names := filepath.Join(t.TempDir(), "names")
+		ctx, err := run(t, alone+`cp "$artifact" "$document"; echo shared > "`+names+`"`, config.SBOM{
+			Documents: []string{`{{ with readFile "` + names + `" }}{{ . }}{{ else }}{{ .ArtifactName }}{{ end }}.json`},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.json", "shared.json", "shared.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(ctx.Config.Dist, "shared.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("linked documents", func(t *testing.T) {
+		dist := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dist, "b.sbom.json"), nil, 0o644))
+		require.NoError(t, os.Link(filepath.Join(dist, "b.sbom.json"), filepath.Join(dist, "c.sbom.json")))
+		ctx, err := run(t, alone+`cat "$artifact" > "$document"`, config.SBOM{
+			Documents: []string{filepath.Join(dist, "{{ .ArtifactName }}.sbom.json")},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.sbom.json", "b.sbom.json", "c.sbom.json"}, sbomNames(ctx))
+		content, err := os.ReadFile(filepath.Join(dist, "b.sbom.json"))
+		require.NoError(t, err)
+		require.Equal(t, "c", string(content))
+	})
+
+	t.Run("glob document", func(t *testing.T) {
+		ctx, err := run(t, alone+`touch "$artifact.json"`, config.SBOM{Documents: []string{"{{ .ArtifactName }}*.json"}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.json", "b.json", "c.json"}, sbomNames(ctx))
+	})
+}
+
 func TestSBOMRedactsStartupError(t *testing.T) {
 	const secret = "sbom-secret-token-123456"
 	dir := t.TempDir()
@@ -1164,6 +1334,130 @@ func TestDefaultBinaryDocumentIsUniquePerVariant(t *testing.T) {
 				got = append(got, rendered)
 			}
 			require.Len(t, slices.Compact(slices.Sorted(slices.Values(got))), len(got), "variants share a document name: %v", got)
+		})
+	}
+}
+
+func TestSharesDocuments(t *testing.T) {
+	for name, tt := range map[string]struct {
+		documents []string
+		expected  bool
+	}{
+		"different names":        {[]string{"a.json", "b.json"}, false},
+		"same name":              {[]string{"a.json", "a.json"}, true},
+		"different case":         {[]string{"Report.json", "report.json"}, true},
+		"different Unicode form": {[]string{"caf\u00e9.json", "cafe\u0301.json"}, true},
+		"trailing dot":           {[]string{"report.json", "report.json."}, true},
+		"trailing space":         {[]string{"report.json", "report.json "}, true},
+		"other character":        {[]string{"report.json", "report.json:a"}, true},
+		"short name":             {[]string{"long-report.json", "LONG-R~1.JSO"}, true},
+		"punctuation":            {[]string{"My app_1.0~rc1+git@2.sbom.json", "My app_1.0~rc2+git@2.sbom.json"}, false},
+		"different directories":  {[]string{"x/a.json", "y/a.json"}, true},
+		"glob":                   {[]string{"a.json", "b*.json"}, true},
+		"invalid template":       {[]string{"{{ .Nope }}.json"}, true},
+		"fields and conditions":  {[]string{`{{- .ProjectName }}{{ if and (ne .Env.ARM "") .Version }}_{{ .Env.ARM | toupper }}{{end}}.json`}, false},
+		"time":                   {[]string{`{{ time "05" }}.json`}, true},
+		"time in a condition":    {[]string{`{{ if eq (time "05") "00" }}a{{ end }}.json`}, true},
+		"file":                   {[]string{`{{ readFile "name" }}.json`}, true},
+		"function of a field":    {[]string{`{{ sha256 .ProjectName }}.json`}, true},
+		"other variable":         {[]string{"$NAME.json"}, true},
+		"variable in an action":  {[]string{`{{ print "$NAME" }}.json`}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir(), Env: []string{"ARM=v7"}})
+			cfg := config.SBOM{Documents: tt.documents}
+			require.Equal(t, tt.expected, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
+		})
+	}
+}
+
+func TestConstantDocuments(t *testing.T) {
+	for _, artifacts := range []string{"source", "archive", "binary", "package"} {
+		t.Run(artifacts, func(t *testing.T) {
+			cfg := config.SBOM{Artifacts: artifacts}
+			require.NoError(t, setConfigDefaults(&cfg))
+			require.NotContains(t, constantTemplate.ReplaceAllString(cfg.Documents[0], ""), "{{")
+		})
+	}
+	require.Equal(t, "-.json", constantTemplate.ReplaceAllString("$artifact-${artifactID}.json", ""))
+}
+
+func TestSharesDocumentsExisting(t *testing.T) {
+	for name, link := range map[string]func(dist string) error{
+		"hard links": func(dist string) error {
+			return errors.Join(
+				os.WriteFile(filepath.Join(dist, "a.json"), nil, 0o644),
+				os.Link(filepath.Join(dist, "a.json"), filepath.Join(dist, "b.json")),
+			)
+		},
+		"symlink to a missing document": func(dist string) error {
+			return os.Symlink("a.json", filepath.Join(dist, "b.json"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name != "hard links" {
+				testlib.SkipIfWindows(t, "symlinks need extra permissions")
+			}
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+			cfg := config.SBOM{Documents: []string{"a.json", "b.json"}}
+			require.False(t, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
+			require.NoError(t, link(ctx.Config.Dist))
+			require.True(t, sharesDocuments(ctx, cfg, []*artifact.Artifact{nil}))
+		})
+	}
+}
+
+func TestHasConfigFile(t *testing.T) {
+	testlib.CheckPath(t, "syft")
+	for name, file := range map[string]string{
+		"none":            "",
+		"in home":         "home/.syft.yaml",
+		"other extension": "home/.syft.json",
+		"in dist":         "dist/.syft/config.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("HOME", filepath.Join(tmp, "home"))
+			t.Setenv("USERPROFILE", filepath.Join(tmp, "home"))
+			t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "home"))
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: filepath.Join(tmp, "dist")})
+			require.NoError(t, os.MkdirAll(filepath.Join(ctx.Config.Dist, ".syft"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(tmp, "home"), 0o755))
+			if file != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tmp, file), nil, 0o644))
+			}
+			require.Equal(t, file != "", hasConfigFile(ctx, config.SBOM{Cmd: "syft"}))
+		})
+	}
+	t.Run("unknown locations", func(t *testing.T) {
+		ctx := testctx.WrapWithCfg(t.Context(), config.Project{Dist: t.TempDir()})
+		require.True(t, hasConfigFile(ctx, config.SBOM{Cmd: "go"}))
+	})
+}
+
+func TestOnlyWritesDocument(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cfg      config.SBOM
+		expected bool
+	}{
+		"defaults":             {config.SBOM{}, true},
+		"scan":                 {config.SBOM{Args: []string{"scan", "${artifact}", "--output", "cyclonedx-json@1.5=${document}", "--enrich", "all"}}, true},
+		"short output":         {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json=$document"}}, true},
+		"boolean env":          {config.SBOM{Env: []string{"SYFT_GOLANG_SEARCH_REMOTE_LICENSES=true"}}, true},
+		"other command":        {config.SBOM{Cmd: "trivy", Args: []string{"$artifact"}}, false},
+		"second output":        {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json=$document", "-o", "cyclonedx-json=latest.json"}}, false},
+		"output in one arg":    {config.SBOM{Args: []string{"$artifact", "--output=spdx-json=latest.json"}}, false},
+		"output with a suffix": {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json=$documents"}}, false},
+		"file":                 {config.SBOM{Args: []string{"$artifact", "--file", "latest.json"}}, false},
+		"template":             {config.SBOM{Args: []string{"$artifact", "-o", "spdx-json={{ .ProjectName }}.json"}}, false},
+		"config file":          {config.SBOM{Args: []string{"$artifact", "-c", "syft.yaml", "-o", "spdx-json=$document"}}, false},
+		"file in env":          {config.SBOM{Env: []string{"SYFT_FILE=latest.json"}}, false},
+		"log file in env":      {config.SBOM{Env: []string{"SYFT_LOG_FILE=syft.log"}}, false},
+		"log file named true":  {config.SBOM{Env: []string{"SYFT_LOG_FILE=true"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, setConfigDefaults(&tt.cfg))
+			require.Equal(t, tt.expected, onlyWritesDocument(tt.cfg))
 		})
 	}
 }
