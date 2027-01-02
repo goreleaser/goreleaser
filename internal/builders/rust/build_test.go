@@ -272,12 +272,12 @@ func TestBuildWorkspaceRootPackage(t *testing.T) {
 		flags          []string
 		fails          bool
 	}{
-		"no default members":                {},
-		"default member is root":            {defaultMembers: `default-members = ["."]`},
-		"default members include root":      {defaultMembers: `default-members = ["lib", "./"]`},
-		"default member is another":         {defaultMembers: `default-members = ["lib"]`, fails: true},
-		"no package in default members":     {defaultMembers: `default-members = []`, fails: true},
-		"default member is another, -p=app": {defaultMembers: `default-members = ["lib"]`, flags: []string{"--release", "-p=app"}},
+		"no default members":                      {},
+		"default member is root":                  {defaultMembers: `default-members = ["./"]`},
+		"default members are root and another":    {defaultMembers: `default-members = [".", "lib"]`, fails: true},
+		"default member is another":               {defaultMembers: `default-members = ["lib"]`, fails: true},
+		"no package in default members":           {defaultMembers: `default-members = []`, fails: true},
+		"default members include another, -p=app": {defaultMembers: `default-members = [".", "lib"]`, flags: []string{"--release", "-p=app"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			testlib.Mktmp(t)

@@ -168,8 +168,8 @@ func (b *Builder) Build(ctx *context.Context, build config.Build, options api.Op
 	// command, and we currently don't support that either.
 	// We should build something generic enough for both cases, I think.
 	//
-	// The flag isn't needed if cargo builds the root package by default.
-	if len(cargot.Workspace.Members) > 0 && !isRootPackageDefault(cargot) && !isSettingPackage(build.Flags) {
+	// The flag isn't needed if cargo builds only the root package by default.
+	if len(cargot.Workspace.Members) > 0 && !isOnlyRootPackageDefault(cargot) && !isSettingPackage(build.Flags) {
 		return fmt.Errorf(
 			"you need to specify which workspace to build, please add '--package=[name]' to your build flags, setting name to one of the available workspaces: %v",
 			cargot.Workspace.Members,
@@ -257,16 +257,20 @@ func makeArtifact(build config.Build, options api.Options) *artifact.Artifact {
 	return a
 }
 
-// isRootPackageDefault reports whether cargo builds the root package of the
-// workspace when no package is selected. That is the case if there is one,
-// unless `default-members` is set and doesn't include it.
-func isRootPackageDefault(cargot cargo.Cargo) bool {
+// isOnlyRootPackageDefault reports whether cargo builds the root package of the
+// workspace, and nothing else, when no package is selected. That is the case if
+// there is one, unless `default-members` selects anything else: other members
+// could have a binary with the same name, which would end up in the same path.
+func isOnlyRootPackageDefault(cargot cargo.Cargo) bool {
 	if cargot.Package.Name == "" {
 		return false
 	}
 	members := cargot.Workspace.DefaultMembers
-	return members == nil || slices.ContainsFunc(members, func(member string) bool {
-		return path.Clean(member) == "."
+	if members == nil {
+		return true
+	}
+	return len(members) > 0 && !slices.ContainsFunc(members, func(member string) bool {
+		return path.Clean(member) != "."
 	})
 }
 
