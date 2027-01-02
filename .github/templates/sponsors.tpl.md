@@ -9,9 +9,11 @@
     <div class="goreleaser-sponsors-grid">
       {{- range $sponsors }}
         <a class="goreleaser-sponsor-item" 
+          {{- if .Website }} 
           href="{{ .Website }}?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content={{ .Source }}" 
           target="_blank" 
           rel="noopener sponsored"
+          {{- end }}
         >
           <img 
             src="{{ .LogoWithSize $size }}" 
@@ -39,7 +41,7 @@
 ### Backers
 {{- printf "\n" }}
 {{- range . }}
-- [{{ .Name }}]({{ .Website }}?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content={{ .Source }})
+- {{ if .Website }}[{{ .Name }}]({{ .Website }}?utm_source=goreleaser&utm_medium=sponsor&utm_campaign=homepage&utm_content={{ .Source }}){{ else }}{{ .Name }}{{ end }}
 {{- end }}
 {{- end }}
 

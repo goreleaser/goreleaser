@@ -222,6 +222,50 @@ members = ["crate-a", "crate-b", "crate-c"]
 	require.Contains(t, err.Error(), "crate-c")
 }
 
+func TestBuildWorkspacePackageFlag(t *testing.T) {
+	for name, flags := range map[string][]string{
+		"-p=app":        {"--release", "-p=app"},
+		"-p app":        {"--release", "-p", "app"},
+		"-papp":         {"--release", "-papp"},
+		"--package=app": {"--release", "--package=app"},
+		"--package app": {"--release", "--package", "app"},
+		"-rqp=app":      {"-rqp=app"},
+		"-rp app":       {"-rp", "app"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testlib.Mktmp(t)
+			require.NoError(t, os.WriteFile("Cargo.toml", []byte(`
+[workspace]
+members = ["app", "lib"]
+`), 0o644))
+			createFakeCargoBuild(t, filepath.Join("target", "aarch64-apple-darwin", "release", "app"), "built by cargo")
+
+			ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+				ProjectName: "app",
+			})
+			build, err := Default.WithDefaults(config.Build{
+				ID:      "default",
+				Dir:     ".",
+				Targets: []string{"aarch64-apple-darwin"},
+				Flags:   flags,
+			})
+			require.NoError(t, err)
+
+			target, err := Default.Parse("aarch64-apple-darwin")
+			require.NoError(t, err)
+			options := api.Options{
+				Name:   "app",
+				Path:   filepath.Join("dist", "app"),
+				Target: target,
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(options.Path), 0o755))
+
+			require.NoError(t, Default.Build(ctx, build, options))
+			require.Len(t, ctx.Artifacts.List(), 1)
+		})
+	}
+}
+
 func TestBuildCopiesCompilerBinaryBasename(t *testing.T) {
 	for name, tt := range map[string]struct {
 		binary string
@@ -561,9 +605,18 @@ func TestIsSettingPackage(t *testing.T) {
 		flags  []string
 		expect bool
 	}{
-		"not set":   {[]string{"--release", "--something-else", "--in-the-p=middle", "--something"}, false},
-		"-p":        {[]string{"--release", "-p=foo", "--something"}, true},
-		"--package": {[]string{"--release", "--package=foo", "--something"}, true},
+		"not set":                       {[]string{"--release", "--something-else", "--in-the-p=middle", "--something"}, false},
+		"-p":                            {[]string{"--release", "-p=foo", "--something"}, true},
+		"--package":                     {[]string{"--release", "--package=foo", "--something"}, true},
+		"-p with separate value":        {[]string{"--release", "-p", "foo"}, true},
+		"-p with attached value":        {[]string{"--release", "-pfoo"}, true},
+		"--package with separate value": {[]string{"--release", "--package", "foo"}, true},
+		"--profile":                     {[]string{"--profile", "release"}, false},
+		"grouped -p with value":         {[]string{"-rqp=foo"}, true},
+		"grouped -p separate value":     {[]string{"-rp", "foo"}, true},
+		"p inside -Z value":             {[]string{"-Zfoo=p"}, false},
+		"p inside -F value":             {[]string{"-Fpp"}, false},
+		"p as --config value":           {[]string{"--config", "p"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := isSettingPackage(tt.flags)

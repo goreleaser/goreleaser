@@ -58,8 +58,10 @@ func (Pipe) Run(ctx *context.Context) error {
 		WithField("current", info.CurrentTag).
 		Info("using tags")
 	ctx.Version = strings.TrimPrefix(ctx.Git.CurrentTag, "v")
-	if err := version.Check(ctx.Version); err != nil {
-		return err
+	if !skips.Any(ctx, skips.Validate) {
+		if err := version.Check(ctx.Version); err != nil {
+			return err
+		}
 	}
 	return validate(ctx)
 }

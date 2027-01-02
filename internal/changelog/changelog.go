@@ -29,7 +29,7 @@ type Author struct {
 	Username string
 }
 
-var coauthorRe = regexp.MustCompile(`(?i)^co-authored-by:\s*([^<]+[^<\s])\s*<([^>]+)>`)
+var coauthorRe = regexp.MustCompile(`(?i)^co-authored-by:\s*([^<]*[^<\s])\s*<([^>]+)>`)
 
 // ExtractCoAuthors extracts co-authors from a commit message.
 //
@@ -41,8 +41,12 @@ func ExtractCoAuthors(msg string) []Author {
 		if len(matches) != 3 {
 			continue
 		}
+		name := strings.TrimSpace(matches[1])
+		if name == "" {
+			continue
+		}
 		authors = append(authors, Author{
-			Name:  strings.TrimSpace(matches[1]),
+			Name:  name,
 			Email: strings.TrimSpace(matches[2]),
 		})
 	}
