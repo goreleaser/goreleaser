@@ -82,6 +82,7 @@ func splitChecksum(ctx *context.Context) error {
 	keys := checksumKeys(artifactList, filenames)
 	for i, art := range artifactList {
 		filename := filenames[i]
+		ext := filepath.Ext(filename)
 		filepath := filepath.Join(ctx.Config.Dist, filename)
 		if err := writeOne(ctx, *art, filepath, os.O_EXCL); err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -95,6 +96,7 @@ func splitChecksum(ctx *context.Context) error {
 			Name: filename,
 			Extra: map[string]any{
 				artifact.ExtraChecksumOf: keys[i],
+				artifact.ExtraExt:        ext,
 				artifact.ExtraRefresh: func() error {
 					log.WithField("file", filename).Debug("refreshing checksums")
 					return writeOne(ctx, *art, filepath, os.O_TRUNC)
@@ -149,6 +151,7 @@ func singleChecksum(ctx *context.Context) error {
 	if err != nil {
 		return err
 	}
+	ext := filepath.Ext(filename)
 	filepath := filepath.Join(ctx.Config.Dist, filename)
 	if err := refreshAll(ctx, filepath); err != nil {
 		if errors.Is(err, errNoArtifacts) {
@@ -161,6 +164,7 @@ func singleChecksum(ctx *context.Context) error {
 		Path: filepath,
 		Name: filename,
 		Extra: map[string]any{
+			artifact.ExtraExt: ext,
 			artifact.ExtraRefresh: func() error {
 				log.WithField("file", filename).Debug("refreshing checksums")
 				return refreshAll(ctx, filepath)

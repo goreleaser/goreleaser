@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,6 +99,10 @@ func TestPipe(t *testing.T) {
 				require.NoError(t, a.Refresh(), "refresh should not fail and yield same results as nothing changed")
 			}
 			require.Contains(t, artifacts, checksums, binary)
+			checks := ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List()
+			require.Len(t, checks, 1)
+			require.Equal(t, ".txt", checks[0].Ext())
+			require.Len(t, ctx.Artifacts.Filter(artifact.ByExts("txt")).List(), 1)
 			bts, err := os.ReadFile(filepath.Join(folder, checksums))
 			require.NoError(t, err)
 			require.Contains(t, tt.want, string(bts))
@@ -159,6 +164,7 @@ func TestPipeSplit(t *testing.T) {
 
 	for _, check := range checks {
 		require.Equal(t, strings.TrimSuffix(check.Name, ".sha256"), check.Extra[artifact.ExtraChecksumOf])
+		require.Equal(t, ".sha256", check.Ext())
 		bts, err := os.ReadFile(check.Path)
 		require.NoError(t, err)
 		require.Equal(t, sum, string(bts))
@@ -653,4 +659,36 @@ func TestChecksumExcludesSignaturesAndCertificates(t *testing.T) {
 	require.Contains(t, content, "binary")
 	require.NotContains(t, content, "binary.sig", "signatures must not be checksummed")
 	require.NotContains(t, content, "binary.pem", "certificates must not be checksummed")
+}
+
+func TestExtensionlessChecksumInDottedDir(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("backslash is only a path separator on Windows")
+	}
+	folder := t.TempDir()
+	file := filepath.Join(folder, "binary")
+	require.NoError(t, os.WriteFile(file, []byte("foo"), 0o644))
+	require.NoError(t, os.Mkdir(filepath.Join(folder, "out.v1"), 0o755))
+
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:        folder,
+		ProjectName: "foo",
+		Checksum: config.Checksum{
+			NameTemplate: `out.v1\checksums`,
+		},
+	})
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "binary",
+		Path: file,
+		Type: artifact.UploadableBinary,
+		Extra: map[string]any{
+			artifact.ExtraID: "id-1",
+		},
+	})
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Run(ctx))
+
+	checks := ctx.Artifacts.Filter(artifact.ByType(artifact.Checksum)).List()
+	require.Len(t, checks, 1)
+	require.Empty(t, checks[0].Ext())
 }
