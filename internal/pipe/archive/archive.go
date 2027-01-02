@@ -58,6 +58,29 @@ func (Pipe) Default(ctx *context.Context) error {
 	if len(ctx.Config.Archives) == 0 {
 		ctx.Config.Archives = append(ctx.Config.Archives, config.Archive{})
 	}
+	producerIDs := map[string]bool{}
+	for _, build := range ctx.Config.Builds {
+		producerIDs[build.ID] = true
+	}
+	if len(producerIDs) == 0 {
+		// the build pipe adds a single build with the default ID when none are
+		// configured.
+		producerIDs["default"] = true
+	}
+	// universal binaries are also archived, and they carry their own ID.
+	for _, unibin := range ctx.Config.UniversalBinaries {
+		producerIDs[unibin.ID] = true
+	}
+	// the Go builder names the artifacts after the discovered main packages when
+	// a build with a defaulted ID uses an ellipsis path, so the IDs an archive
+	// can select are only known once the build runs.
+	inferIDs := false
+	for _, build := range ctx.Config.Builds {
+		if build.InternalDefaults.ID && strings.Contains(build.Main, "...") {
+			inferIDs = true
+			break
+		}
+	}
 	for i := range ctx.Config.Archives {
 		archive := &ctx.Config.Archives[i]
 		if archive.Format != "" {
@@ -98,6 +121,17 @@ func (Pipe) Default(ctx *context.Context) error {
 			}
 		}
 		archive.BuildsInfo.Mode = 0o755
+		for _, id := range archive.IDs {
+			if inferIDs {
+				break
+			}
+			if !producerIDs[id] {
+				return fmt.Errorf(
+					"archive '%s': no build with the ID '%s', please fix your config",
+					archive.ID, id,
+				)
+			}
+		}
 		ids.Inc(archive.ID)
 	}
 	return ids.Validate()
