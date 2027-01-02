@@ -386,6 +386,7 @@ func TestRunPipeDifferentBinaryCount(t *testing.T) {
 		ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 			Dist:        dist,
 			ProjectName: "foobar",
+			Builds:      []config.Build{{ID: "default"}, {ID: "foobar"}},
 			Archives: []config.Archive{
 				{
 					ID:                        "myid",
@@ -664,6 +665,7 @@ func TestRunPipeNoBinaries(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
 		Dist:        dist,
 		ProjectName: "foobar",
+		Builds:      []config.Build{{ID: "default"}, {ID: "not-default"}},
 		Archives: []config.Archive{{
 			Builds: []string{"not-default"},
 		}},
@@ -761,7 +763,8 @@ func TestRunPipeBinary(t *testing.T) {
 	require.NoError(t, f.Close())
 	ctx := testctx.WrapWithCfg(t.Context(),
 		config.Project{
-			Dist: dist,
+			Dist:   dist,
+			Builds: []config.Build{{ID: "default"}, {ID: "default2"}},
 			Archives: []config.Archive{
 				{
 					Formats:      []string{"binary"},
@@ -1518,27 +1521,44 @@ func TestSeveralArchivesWithTheSameID(t *testing.T) {
 	require.EqualError(t, Pipe{}.Default(ctx), "found 2 archives with the ID 'a', please fix your config")
 }
 
-func TestRunNoArtifactsMatchIDs(t *testing.T) {
+func TestDefaultUnknownBuildID(t *testing.T) {
 	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
-		Dist: t.TempDir(),
+		Builds: []config.Build{{ID: "b"}},
 		Archives: []config.Archive{
 			{
-				ID:      "a",
-				IDs:     []string{"not-a-build"},
-				Formats: []string{"tar.gz"},
+				ID:  "a",
+				IDs: []string{"b", "not-a-build"},
 			},
 		},
 	})
-	ctx.Artifacts.Add(&artifact.Artifact{
-		Name:   "binary",
-		Path:   "archive.go",
-		Type:   artifact.Binary,
-		Goos:   "linux",
-		Goarch: "amd64",
-		Extra:  artifact.Extras{artifact.ExtraID: "default"},
+
+	require.EqualError(t, Pipe{}.Default(ctx), "archive 'a': no build with the ID 'not-a-build', please fix your config")
+}
+
+func TestDefaultUnknownBuildIDWithNoBuilds(t *testing.T) {
+	// with no builds configured the build pipe adds one with the default ID, so
+	// only that ID is valid.
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Archives: []config.Archive{
+			{
+				IDs: []string{"default", "not-a-build"},
+			},
+		},
 	})
 
-	require.EqualError(t, Pipe{}.Run(ctx), `archive 'a': no artifacts match the given ids ["not-a-build"], please fix your config`)
+	require.EqualError(t, Pipe{}.Default(ctx), "archive 'default': no build with the ID 'not-a-build', please fix your config")
+}
+
+func TestRunDefaultArchiveWithoutArtifacts(t *testing.T) {
+	// a library release skips every build, so there is nothing to archive; the
+	// default archive must not fail the release.
+	ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+		Dist:   t.TempDir(),
+		Builds: []config.Build{{ID: "default", Skip: "true"}},
+	})
+
+	require.NoError(t, Pipe{}.Default(ctx))
+	require.NoError(t, Pipe{}.Run(ctx))
 }
 
 func TestArchive_globbing(t *testing.T) {
