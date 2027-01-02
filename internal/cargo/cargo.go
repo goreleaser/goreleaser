@@ -13,7 +13,8 @@ type Cargo struct {
 		Name string
 	}
 	Workspace struct {
-		Members []string
+		Members        []string
+		DefaultMembers []string `toml:"default-members"`
 	}
 }
 
