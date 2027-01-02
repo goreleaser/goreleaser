@@ -58,6 +58,15 @@ func (Pipe) Default(ctx *context.Context) error {
 	if len(ctx.Config.Archives) == 0 {
 		ctx.Config.Archives = append(ctx.Config.Archives, config.Archive{})
 	}
+	buildIDs := map[string]bool{}
+	for _, build := range ctx.Config.Builds {
+		buildIDs[build.ID] = true
+	}
+	if len(buildIDs) == 0 {
+		// the build pipe adds a single build with the default ID when none are
+		// configured.
+		buildIDs["default"] = true
+	}
 	for i := range ctx.Config.Archives {
 		archive := &ctx.Config.Archives[i]
 		if archive.Format != "" {
@@ -98,6 +107,14 @@ func (Pipe) Default(ctx *context.Context) error {
 			}
 		}
 		archive.BuildsInfo.Mode = 0o755
+		for _, id := range archive.IDs {
+			if !buildIDs[id] {
+				return fmt.Errorf(
+					"archive '%s': no build with the ID '%s', please fix your config",
+					archive.ID, id,
+				)
+			}
+		}
 		ids.Inc(archive.ID)
 	}
 	return ids.Validate()
@@ -129,9 +146,6 @@ func (Pipe) Run(ctx *context.Context) error {
 
 		isBinary := slices.Contains(archive.Formats, "binary")
 		artifacts := ctx.Artifacts.Filter(artifact.And(filter...)).GroupByPlatform()
-		if len(artifacts) == 0 {
-			return fmt.Errorf("archive '%s': no artifacts match the given ids %q, please fix your config", archive.ID, archive.IDs)
-		}
 		if err := checkArtifacts(artifacts); err != nil && !isBinary && !archive.AllowDifferentBinaryCount {
 			return fmt.Errorf("invalid archive: %d: %w", i, ErrArchiveDifferentBinaryCount)
 		}
